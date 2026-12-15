@@ -1,3 +1,4 @@
+import base64
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
@@ -84,6 +85,31 @@ def normalize_tenant_slug(raw: str | None) -> str:
     return cleaned
 
 
+def _extract_bearer_token(request: Request) -> str | None:
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if not auth_header:
+        return None
+    parts = auth_header.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    return token or None
+
+
+def _decode_jwt_payload_unverified(token: str) -> dict[str, Any] | None:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload_b64 = parts[1]
+        padding = "=" * (-len(payload_b64) % 4)
+        decoded = base64.urlsafe_b64decode(payload_b64 + padding)
+        parsed = json.loads(decoded.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
 def get_verified_admin_email(request: Request) -> str | None:
     raw = (request.headers.get("X-Admin-Email") or "").strip().lower()
     if raw and raw == PLATFORM_SUPER_ADMIN_EMAIL:
@@ -96,6 +122,72 @@ def is_super_admin_scope(request: Request, scope: str | None = None) -> bool:
     h_scope = (request.headers.get("X-Eemp-Scope") or "").strip().lower()
     requested_super_admin = q_scope == "super_admin" or h_scope == "super_admin"
     return requested_super_admin and get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+
+
+def require_authenticated_scope(
+    request: Request,
+    tenant_slug: str | None = None,
+    scope: str | None = None,
+    allow_all: bool = True,
+) -> str:
+    token = _extract_bearer_token(request)
+    if not token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    jwt_payload = _decode_jwt_payload_unverified(token)
+    if jwt_payload is not None:
+        exp = jwt_payload.get("exp")
+        if isinstance(exp, (int, float)) and exp < int(time.time()):
+            raise HTTPException(status_code=401, detail="Authentication token expired")
+        firebase_claim = jwt_payload.get("firebase")
+        if (
+            isinstance(firebase_claim, dict)
+            and firebase_claim.get("sign_in_provider") == "anonymous"
+        ):
+            raise HTTPException(status_code=401, detail="Anonymous sessions are not permitted")
+
+    # 1. Super-admin path
+    admin_email = get_verified_admin_email(request)
+    if admin_email == PLATFORM_SUPER_ADMIN_EMAIL:
+        if jwt_payload is not None:
+            jwt_email = jwt_payload.get("email")
+            if isinstance(jwt_email, str) and jwt_email.strip().lower() != PLATFORM_SUPER_ADMIN_EMAIL:
+                raise HTTPException(status_code=403, detail="Token email does not match super-admin identity")
+        resolved = resolve_read_tenant_scope(request, tenant_slug, scope)
+        if not allow_all and resolved == "all":
+            return PLATFORM_SLUG
+        return resolved
+
+    # 2. Tenant-bound user path
+    raw_auth_slug = (request.headers.get("X-Tenant-Auth-Slug") or "").strip().lower()
+    client_email = (request.headers.get("X-Client-Email") or "").strip().lower()
+    if not raw_auth_slug or not client_email:
+        raise HTTPException(status_code=401, detail="Valid tenant or admin authentication required")
+
+    if raw_auth_slug in ("all", PLATFORM_SLUG, "eemp"):
+        raise HTTPException(status_code=403, detail="Invalid tenant binding")
+
+    auth_tenant_slug = normalize_tenant_slug(raw_auth_slug)
+
+    if jwt_payload is not None:
+        jwt_email = jwt_payload.get("email")
+        if isinstance(jwt_email, str) and jwt_email.strip().lower() != client_email:
+            raise HTTPException(status_code=403, detail="Token email does not match tenant user identity")
+
+    raw_requested = (
+        tenant_slug
+        if (tenant_slug is not None and tenant_slug.strip())
+        else request.headers.get("X-Tenant-Slug")
+    )
+    if raw_requested is not None and raw_requested.strip():
+        cleaned_req = raw_requested.strip().lower()
+        if cleaned_req == "all":
+            raise HTTPException(status_code=403, detail="Cross-tenant access denied")
+        req_norm = normalize_tenant_slug(cleaned_req)
+        if req_norm != auth_tenant_slug:
+            raise HTTPException(status_code=403, detail="Cross-tenant access denied")
+
+    return auth_tenant_slug
 
 
 def resolve_read_tenant_scope(
@@ -347,7 +439,7 @@ def list_offers(
     scope: str | None = None,
     limit: int = 20,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenant_slug or tenantSlug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenant_slug or tenantSlug, scope)
     db_url = get_db_url()
     safe_limit = max(1, min(limit, 100))
     try:
@@ -425,7 +517,7 @@ def get_offer(
     tenantSlug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenant_slug or tenantSlug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenant_slug or tenantSlug, scope)
     db_url = get_db_url()
     try:
         with psycopg.connect(db_url, connect_timeout=3) as conn:
@@ -469,7 +561,7 @@ def delete_offer(
     tenantSlug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenant_slug or tenantSlug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenant_slug or tenantSlug, scope)
     db_url = get_db_url()
     try:
         with psycopg.connect(db_url, connect_timeout=3) as conn:
@@ -572,7 +664,7 @@ def ops_overview(
     scope: str | None = None,
     rangeDays: int = 30,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     safe_days = max(0, min(365, rangeDays))
     db_url = get_db_url()
     try:
@@ -726,7 +818,7 @@ def list_ops_history(
     scope: str | None = None,
     limit: int = 100,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     safe_limit = max(1, min(200, limit))
     db_url = get_db_url()
     try:
@@ -768,7 +860,11 @@ def list_ops_history(
 async def create_ops_history(request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") if isinstance(body.get("tenantSlug"), str) else body.get("tenant_slug")
-    tenant_slug = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    tenant_slug = require_authenticated_scope(
+        request,
+        raw_slug if isinstance(raw_slug, str) else None,
+        allow_all=False,
+    )
     module = _clean_str(body.get("module"), "workspace", 80)
     raw_action = _clean_str(body.get("actionType") or body.get("action_type"), "update", 40)
     action_type = raw_action if raw_action in VALID_HISTORY_ACTIONS else "update"
@@ -830,7 +926,7 @@ def commerce_snapshot(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     return {
         "tenantSlug": resolved_tenant,
         "rootDomain": get_production_domain(),
@@ -854,7 +950,7 @@ def platform_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     domain = get_production_domain()
     return {
         "tenantSlug": resolved_tenant,
@@ -920,7 +1016,7 @@ def deals_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     return {
         "tenantSlug": resolved_tenant,
         "proposals": [],
@@ -938,7 +1034,7 @@ def e2e_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     return {
         "tenantSlug": resolved_tenant,
         "calendar": [],
@@ -970,7 +1066,7 @@ def direct_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     return {
         "tenantSlug": resolved_tenant,
         "customers": [],
@@ -995,7 +1091,7 @@ def id_engine_registry(
     status: str = "all",
     search: str = "",
 ):
-    resolved_tenant = resolve_read_tenant_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
     return {
         "tenantSlug": resolved_tenant,
         "sequences": [],

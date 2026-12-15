@@ -47,6 +47,12 @@ interface ClientPortalAccessProps {
   clientUser: PortalRegisteredUser | null;
   clientToken: string | null;
   uiLang: UiLanguage;
+  authGateNotice?: {
+    requestedView?: string;
+    requestedTenantName?: string;
+    unauthorizedEmail?: string;
+  } | null;
+  onSignOutGoogle?: () => Promise<void> | void;
   onChangeUiLang: (lang: UiLanguage) => void;
   onAuthSuccess: (user: PortalRegisteredUser, token: string, isNewRegistration?: boolean) => void;
   onUserUpdated: (user: PortalRegisteredUser, nextToken?: string) => void;
@@ -123,6 +129,8 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   clientUser,
   clientToken,
   uiLang,
+  authGateNotice = null,
+  onSignOutGoogle,
   onChangeUiLang,
   onAuthSuccess,
   onUserUpdated,
@@ -1211,6 +1219,60 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
 
         {/* Right: Auth Card (Sign In | Create Account | Self Password Reset) */}
         <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6">
+          {authGateNotice && (
+            <div className="space-y-3">
+              {authGateNotice.unauthorizedEmail ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 text-xs rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200">
+                  <div className="flex items-start gap-2.5">
+                    <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold">
+                        {isAr
+                          ? 'الحساب غير مخوّل لدخول مساحات عمل المنشآت'
+                          : 'Account Not Authorized for Workspace Access'}
+                      </p>
+                      <p className="mt-0.5 opacity-90">
+                        {isAr
+                          ? `الحساب (${authGateNotice.unauthorizedEmail}) غير مرتبط بمساحة عمل منشأة أو بصلاحية مدير النظام. سجّل الخروج ثم ادخل بحساب مصرح به.`
+                          : `The signed-in Google account (${authGateNotice.unauthorizedEmail}) is not assigned to an EEMP tenant workspace or super-admin role. Sign out and sign in with an authorized account.`}
+                      </p>
+                    </div>
+                  </div>
+                  {onSignOutGoogle && (
+                    <button
+                      type="button"
+                      onClick={() => void onSignOutGoogle()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg shrink-0 self-start sm:self-center"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-start gap-2.5 px-4 py-3 text-xs rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 text-amber-900 dark:text-amber-100">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div>
+                    <p className="font-semibold">
+                      {isAr
+                        ? 'يلزم تسجيل الدخول للوصول إلى لوحات التحكم ومساحات عمل المنشآت'
+                        : 'Authentication Required for Internal Control Panels & Tenant Workspaces'}
+                    </p>
+                    <p className="mt-0.5 opacity-90">
+                      {authGateNotice.requestedTenantName
+                        ? isAr
+                          ? `مساحة عمل «${authGateNotice.requestedTenantName}» محمية. يرجى تسجيل الدخول بحساب المنشأة أو حساب جوجل المصرح به للمتابعة.`
+                          : `The workspace for "${authGateNotice.requestedTenantName}" is protected. Sign in with your Tenant Portal credentials or authorized Google account to continue.`
+                        : isAr
+                        ? 'يرجى تسجيل الدخول بحساب بوابة المنشأة أو حساب جوجل المصرح به لفتح لوحات التحكم.'
+                        : 'Please sign in with your Tenant Portal credentials or authorized Google account to open the control panels.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Mode Tabs */}
           <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-medium">
             {(

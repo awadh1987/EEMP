@@ -39,6 +39,7 @@ import { exportE2eExecutiveExcel, exportE2eExecutivePdf } from '../utils/e2eExec
 interface EndToEndMarketingSuiteProps {
   uiLang: UiLanguage;
   selectedProduction: ProductionProfile;
+  authHeaders?: Record<string, string>;
   onNavigateView: (view: WorkspaceViewId) => void;
   onNotifyFeedback: (fb: BrandedFeedbackState) => void;
 }
@@ -70,6 +71,7 @@ function fmtUsd(value: number): string {
 export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   uiLang,
   selectedProduction,
+  authHeaders,
   onNavigateView,
   onNotifyFeedback,
 }) => {
@@ -150,16 +152,19 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/e2e/overview?tenantSlug=${encodeURIComponent(activeTenantSlug)}`);
+      const res = await fetch(
+        `/api/e2e/overview?tenantSlug=${encodeURIComponent(activeTenantSlug)}`,
+        { headers: { ...(authHeaders || {}), 'X-Tenant-Slug': activeTenantSlug } }
+      );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load End-to-End overview');
+      if (!res.ok) throw new Error(data.error || data.detail || 'Failed to load End-to-End overview');
       setSnapshot(data as E2eMarketingSnapshot);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load workspace');
     } finally {
       setLoading(false);
     }
-  }, [activeTenantSlug]);
+  }, [activeTenantSlug, authHeaders]);
 
   useEffect(() => {
     setRoasAdvice(null);

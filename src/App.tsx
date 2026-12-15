@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   onAuthStateChanged,
-  signInAnonymously,
   signInWithPopup,
   signOut,
   type User,
@@ -10,6 +9,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Headphones,
+  Shield,
   X,
 } from 'lucide-react';
 import { auth, googleProvider, isPlatformSuperAdminUser, PLATFORM_SUPER_ADMIN_EMAIL } from './firebase';
@@ -30,7 +30,6 @@ import {
   createLocalPlan,
   deleteLocalCustomProduction,
   deleteLocalPlan,
-  isLocalGuestActive,
   loadLocalCustomProductions,
   loadLocalPlans,
   loadLocalViewMode,
@@ -87,6 +86,11 @@ import { DEFAULT_CHART_OF_ACCOUNTS, DEFAULT_PAYMENT_METHODS } from './data/comme
 import { UI_STRINGS, type UiLanguage } from './i18n/uiStrings';
 import { triggerTextDownload } from './utils/brandDocExport';
 import { syncEempBrowserBrand } from './utils/imageUpload';
+import {
+  buildWorkspaceAuthHeaders,
+  parseWorkspaceUrlTarget,
+  PUBLIC_WORKSPACE_VIEWS,
+} from './utils/authHeaders';
 import type {
   CampaignGoal,
   LiveSiteAudit,
@@ -292,7 +296,7 @@ const DEFAULT_ADMIN_SETTINGS: StudioAdminSettings = {
   defaultUiLanguage: 'en',
   defaultSurfaceTheme: 'light',
   defaultAccentTheme: 'teal',
-  allowPasswordlessGuest: true,
+  allowPasswordlessGuest: false,
   enablePaidVideoAi: true,
   enableWebhookAutoPublish: true,
   clientPortalWhiteLabel: true,
@@ -542,6 +546,7 @@ function loadStoredAdminSettings(): StudioAdminSettings {
       const nextSettings: StudioAdminSettings = {
         ...DEFAULT_ADMIN_SETTINGS,
         ...parsed,
+        allowPasswordlessGuest: false,
         studioNameEn: migratedStudioEn,
         studioNameAr: migratedStudioAr,
         landingPageConfig: {
@@ -637,7 +642,7 @@ interface ActiveDraftPlan {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [localGuestMode, setLocalGuestMode] = useState<boolean>(() => isLocalGuestActive());
+  const [firebaseIdToken, setFirebaseIdToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const isSuperAdmin = isPlatformSuperAdminUser(user);
 
@@ -655,9 +660,32 @@ export default function App() {
   const [clientToken, setClientToken] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
 
-  const [workspaceView, setWorkspaceView] = useState<WorkspaceViewId>(() =>
-    loadStoredAdminSettings().landingPageConfig.enabled ? 'home' : 'overview'
-  );
+  const initialUrlTarget = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    return parseWorkspaceUrlTarget(
+      window.location.pathname,
+      window.location.hash,
+      DEFAULT_PRODUCTIONS.map((p) => p.slug)
+    );
+  }, []);
+
+  const [pendingAuthTarget, setPendingAuthTarget] = useState<{
+    view: WorkspaceViewId;
+    tenantSlug?: string;
+    graphicSeed?: GraphicQuickSeed;
+  } | null>(() => {
+    if (initialUrlTarget && !PUBLIC_WORKSPACE_VIEWS.has(initialUrlTarget.view)) {
+      return { view: initialUrlTarget.view, tenantSlug: initialUrlTarget.tenantSlug };
+    }
+    return null;
+  });
+
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceViewId>(() => {
+    if (!initialUrlTarget) return 'home';
+    if (initialUrlTarget.view === 'tenantHome') return 'tenantHome';
+    // Never open internal control panels or workspaces before valid authentication
+    return 'clientAuth';
+  });
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [dealsSnapshot, setDealsSnapshot] = useState<DealsAndLocationsSnapshot>(() => ({
     proposals: [],
@@ -893,19 +921,69 @@ export default function App() {
   const [savedPlans, setSavedPlans] = useState<SavedMarketingPlan[]>([]);
   const [loadingCloudData, setLoadingCloudData] = useState(false);
 
-  const isSessionActive = Boolean(user) || localGuestMode;
-
   const allProductions = useMemo(
     () => [...DEFAULT_PRODUCTIONS, ...customProductions],
     [customProductions]
   );
 
-  const [selectedSlug, setSelectedSlug] = useState<string>(DEFAULT_PRODUCTIONS[0].slug);
+  // Strict authentication & tenant-to-account binding
+  const isFirebaseVerifiedUser = Boolean(user && !user.isAnonymous && user.email);
+  const isClientAuthenticated = Boolean(clientUser && clientToken);
 
-  const selectedProduction = useMemo(
-    () => allProductions.find((p) => p.slug === selectedSlug) || allProductions[0],
-    [allProductions, selectedSlug]
+  const firebaseBoundTenantSlug = useMemo<string | null>(() => {
+    if (!isFirebaseVerifiedUser || isSuperAdmin || !user?.email) return null;
+    const emailLower = user.email.trim().toLowerCase();
+    const matchedClient = portalState.clients.find(
+      (c) => c.email.trim().toLowerCase() === emailLower && c.status !== 'paused'
+    );
+    if (matchedClient?.tenantSlug) {
+      return matchedClient.tenantSlug.trim().toLowerCase();
+    }
+    const matchedMember = adminSettings.teamMembers.find(
+      (m) => m.active && m.email.trim().toLowerCase() === emailLower
+    );
+    if (matchedMember) {
+      const specificTenant = matchedMember.assignedTenants.find((t) => t && t !== '*');
+      if (specificTenant) {
+        return specificTenant.trim().toLowerCase();
+      }
+    }
+    return null;
+  }, [isFirebaseVerifiedUser, isSuperAdmin, user?.email, portalState.clients, adminSettings.teamMembers]);
+
+  const lockedTenantSlug = useMemo<string | null>(() => {
+    if (isSuperAdmin) return null;
+    if (isClientAuthenticated && clientUser?.tenantSlug) {
+      return clientUser.tenantSlug.trim().toLowerCase();
+    }
+    return firebaseBoundTenantSlug;
+  }, [isSuperAdmin, isClientAuthenticated, clientUser?.tenantSlug, firebaseBoundTenantSlug]);
+
+  const isWorkspaceAuthenticated =
+    isSuperAdmin || isClientAuthenticated || Boolean(firebaseBoundTenantSlug);
+  const isUnauthorizedFirebaseUser =
+    isFirebaseVerifiedUser && !isSuperAdmin && !isClientAuthenticated && !firebaseBoundTenantSlug;
+  const isSessionActive = isWorkspaceAuthenticated;
+  const canSwitchTenants = isSuperAdmin;
+
+  const accessibleProductions = useMemo(() => {
+    if (isSuperAdmin) return allProductions;
+    if (!lockedTenantSlug) return [];
+    const matched = allProductions.filter((p) => p.slug === lockedTenantSlug);
+    return matched.length > 0 ? matched : [];
+  }, [isSuperAdmin, allProductions, lockedTenantSlug]);
+
+  const [selectedSlug, setSelectedSlug] = useState<string>(
+    () => initialUrlTarget?.tenantSlug || DEFAULT_PRODUCTIONS[0].slug
   );
+
+  const selectedProduction = useMemo(() => {
+    if (isWorkspaceAuthenticated && !isSuperAdmin && lockedTenantSlug) {
+      const bound = allProductions.find((p) => p.slug === lockedTenantSlug);
+      if (bound) return bound;
+    }
+    return allProductions.find((p) => p.slug === selectedSlug) || allProductions[0];
+  }, [allProductions, selectedSlug, isWorkspaceAuthenticated, isSuperAdmin, lockedTenantSlug]);
 
   // Brief state for active production
   const [campaignGoal, setCampaignGoal] = useState<CampaignGoal>('lead_gen');
@@ -975,25 +1053,38 @@ export default function App() {
     }
   }, [activeBrandSettings, uiLang]);
 
-  // Global Cmd/Ctrl + K shortcut for Multi-Tenant SaaS Command Palette
+  // Global Cmd/Ctrl + K shortcut for Multi-Tenant SaaS Command Palette (authenticated only)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (!isWorkspaceAuthenticated) return;
         e.preventDefault();
         setCommandPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [isWorkspaceAuthenticated]);
 
-  // Auth listener & session hydration
+  // Auth listener & session hydration (block anonymous/guest bypass)
   useEffect(() => {
+    setLocalGuestActive(false);
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (firebaseUser?.isAnonymous) {
+        setUser(null);
+        setFirebaseIdToken(null);
+        void signOut(auth);
+        setAuthReady(true);
+        return;
+      }
       setUser(firebaseUser);
       if (firebaseUser) {
-        setLocalGuestMode(false);
-        setLocalGuestActive(false);
+        firebaseUser
+          .getIdToken()
+          .then((tok) => setFirebaseIdToken(tok))
+          .catch(() => setFirebaseIdToken(null));
+      } else {
+        setFirebaseIdToken(null);
       }
       setAuthReady(true);
     });
@@ -1002,7 +1093,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady) return;
-    if (user) {
+    if (user && !user.isAnonymous && isWorkspaceAuthenticated) {
       let cancelled = false;
       setLoadingCloudData(true);
       (async () => {
@@ -1044,19 +1135,189 @@ export default function App() {
       };
     }
 
-    if (localGuestMode) {
-      setSavedPlans(loadLocalPlans());
-      setCustomProductions(loadLocalCustomProductions());
+    setSavedPlans([]);
+    setCustomProductions([]);
+  }, [authReady, user, isWorkspaceAuthenticated, showBanner]);
+
+  // Lock selectedSlug strictly to authorized tenant for non-super-admin accounts
+  useEffect(() => {
+    if (isWorkspaceAuthenticated && !isSuperAdmin && lockedTenantSlug && selectedSlug !== lockedTenantSlug) {
+      setSelectedSlug(lockedTenantSlug);
+    }
+  }, [isWorkspaceAuthenticated, isSuperAdmin, lockedTenantSlug, selectedSlug]);
+
+  const requestWorkspaceNavigation = useCallback(
+    (
+      targetView: WorkspaceViewId,
+      opts?: { tenantSlug?: string; graphicSeed?: GraphicQuickSeed }
+    ) => {
+      if (targetView === 'home') {
+        setWorkspaceView('home');
+        if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.history.replaceState(null, '', '/');
+        }
+        return;
+      }
+
+      if (targetView === 'tenantHome') {
+        if (opts?.tenantSlug) {
+          setSelectedSlug(opts.tenantSlug);
+        }
+        setWorkspaceView('tenantHome');
+        return;
+      }
+
+      if (targetView === 'clientAuth') {
+        setWorkspaceView('clientAuth');
+        setConciergeDrawerOpen(false);
+        setCommandPaletteOpen(false);
+        return;
+      }
+
+      // Protected internal control panel / workspace route
+      if (!isWorkspaceAuthenticated) {
+        setPendingAuthTarget({
+          view: targetView,
+          tenantSlug: opts?.tenantSlug,
+          graphicSeed: opts?.graphicSeed,
+        });
+        setConciergeDrawerOpen(false);
+        setCommandPaletteOpen(false);
+        setWorkspaceView('clientAuth');
+        return;
+      }
+
+      if (targetView === 'admin' && !isSuperAdmin) {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? `لوحة الإدارة العامة مخصصة لمدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}) فقط.`
+            : `The Admin Control Panel is restricted to platform super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+        );
+        return;
+      }
+
+      if (opts?.tenantSlug) {
+        const reqSlug = opts.tenantSlug.trim().toLowerCase();
+        if (!isSuperAdmin && lockedTenantSlug && reqSlug !== lockedTenantSlug) {
+          showBanner(
+            'error',
+            uiLang === 'ar'
+              ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) ولا يمكنه الدخول إلى منشآت أخرى.`
+              : `Your account is locked to tenant "${lockedTenantSlug}" and cannot open other tenants.`
+          );
+          setSelectedSlug(lockedTenantSlug);
+          return;
+        }
+        setSelectedSlug(reqSlug);
+      }
+
+      if (opts?.graphicSeed) {
+        setPendingGraphicSeed(opts.graphicSeed);
+      }
+      setWorkspaceView(targetView);
+    },
+    [isWorkspaceAuthenticated, isSuperAdmin, lockedTenantSlug, showBanner, uiLang]
+  );
+
+  // Sync direct URL / hash changes (e.g. /admin#contacts-map, #studio, /workspace/oxengl)
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const target = parseWorkspaceUrlTarget(
+        window.location.pathname,
+        window.location.hash,
+        allProductions.map((p) => p.slug)
+      );
+      if (!target) return;
+      requestWorkspaceNavigation(target.view, { tenantSlug: target.tenantSlug });
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('hashchange', syncFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('hashchange', syncFromUrl);
+    };
+  }, [allProductions, requestWorkspaceNavigation]);
+
+  // Auto-enter requested workspace after valid authentication completes
+  useEffect(() => {
+    if (!isWorkspaceAuthenticated) return;
+    if (pendingAuthTarget) {
+      const targetView: WorkspaceViewId =
+        pendingAuthTarget.view === 'admin' && !isSuperAdmin
+          ? 'overview'
+          : pendingAuthTarget.view;
+      if (pendingAuthTarget.view === 'admin' && !isSuperAdmin) {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? `تم توجيهك إلى مساحة منشأتك — لوحة الإدارة مخصصة لمدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+            : `Redirected to your tenant workspace — Admin Panel is restricted to super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+        );
+      }
+      if (pendingAuthTarget.tenantSlug) {
+        const reqSlug = pendingAuthTarget.tenantSlug.trim().toLowerCase();
+        if (isSuperAdmin || reqSlug === lockedTenantSlug) {
+          setSelectedSlug(reqSlug);
+        } else if (lockedTenantSlug) {
+          setSelectedSlug(lockedTenantSlug);
+          showBanner(
+            'error',
+            uiLang === 'ar'
+              ? `حسابك مقيّد بمنشأة (${lockedTenantSlug}) فقط.`
+              : `Your account is restricted to tenant "${lockedTenantSlug}".`
+          );
+        }
+      } else if (!isSuperAdmin && lockedTenantSlug) {
+        setSelectedSlug(lockedTenantSlug);
+      }
+      if (pendingAuthTarget.graphicSeed) {
+        setPendingGraphicSeed(pendingAuthTarget.graphicSeed);
+      }
+      setPendingAuthTarget(null);
+      setWorkspaceView(targetView);
       return;
     }
 
-    setSavedPlans([]);
-    setCustomProductions([]);
-  }, [authReady, user, localGuestMode, showBanner]);
+    // If a Google super-admin or Firebase-bound tenant user signed in while on clientAuth, enter workspace
+    if (workspaceView === 'clientAuth' && !clientUser) {
+      if (!isSuperAdmin && lockedTenantSlug) {
+        setSelectedSlug(lockedTenantSlug);
+      }
+      setWorkspaceView('e2ePlatform');
+    }
+  }, [
+    isWorkspaceAuthenticated,
+    isSuperAdmin,
+    lockedTenantSlug,
+    pendingAuthTarget,
+    workspaceView,
+    clientUser,
+    showBanner,
+    uiLang,
+  ]);
 
   const handleSelectProduction = (prod: ProductionProfile) => {
+    if (
+      workspaceView !== 'home' &&
+      workspaceView !== 'tenantHome' &&
+      !isSuperAdmin &&
+      lockedTenantSlug &&
+      prod.slug !== lockedTenantSlug
+    ) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) فقط.`
+          : `Your account is locked to tenant "${lockedTenantSlug}".`
+      );
+      return;
+    }
     setSelectedSlug(prod.slug);
-    if (workspaceView === 'library' || workspaceView === 'overview' || workspaceView === 'home') {
+    if (
+      isWorkspaceAuthenticated &&
+      (workspaceView === 'library' || workspaceView === 'overview')
+    ) {
       setWorkspaceView('studio');
     }
     setMonthlyBudgetUsd(prod.defaultBudgetUsd);
@@ -1093,39 +1354,18 @@ export default function App() {
     }
   };
 
-  const handleGuestSignIn = async (): Promise<'cloud' | 'local'> => {
-    setAuthLoading(true);
-    setBannerMessage(null);
-    try {
-      await signInAnonymously(auth);
-      showBanner(
-        'success',
-        'Signed in instantly without password. Your plans are saved privately to Firestore.'
-      );
-      return 'cloud';
-    } catch {
-      // Seamless fallback when Anonymous provider is not yet toggled in Firebase Console
-      setLocalGuestActive(true);
-      setLocalGuestMode(true);
-      setSavedPlans(loadLocalPlans());
-      setCustomProductions(loadLocalCustomProductions());
-      showBanner(
-        'success',
-        'Passwordless guest session active. Your plans save automatically in this browser (enable Anonymous Auth in Firebase Console for cloud sync without Google login).'
-      );
-      return 'local';
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   const handleSignIn = async (): Promise<User | null> => {
     setAuthLoading(true);
     setBannerMessage(null);
     try {
       const result = await signInWithPopup(auth, googleProvider);
       setLocalGuestActive(false);
-      setLocalGuestMode(false);
+      try {
+        const tok = await result.user.getIdToken();
+        setFirebaseIdToken(tok);
+      } catch {
+        setFirebaseIdToken(null);
+      }
       showBanner('success', `Signed in as ${result.user.displayName || result.user.email}.`);
       return result.user;
     } catch (err) {
@@ -1144,9 +1384,19 @@ export default function App() {
       await signOut(auth);
     }
     setLocalGuestActive(false);
-    setLocalGuestMode(false);
-    setActivePlan((prev) => (prev?.id ? null : prev));
-    showBanner('success', 'Signed out.');
+    setFirebaseIdToken(null);
+    setClientUser(null);
+    setClientToken(null);
+    setAdminToken(null);
+    setPendingAuthTarget(null);
+    setCommandPaletteOpen(false);
+    setConciergeDrawerOpen(false);
+    setActivePlan(null);
+    setWorkspaceView('home');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
+    }
+    showBanner('success', uiLang === 'ar' ? 'تم تسجيل الخروج بنجاح.' : 'Signed out.');
   };
 
   const handleChangeViewMode = async (mode: ViewLanguageMode) => {
@@ -1310,8 +1560,8 @@ export default function App() {
         planContent: data.planContent,
       };
 
-      // Auto-save when signed in (Firebase or Passwordless Guest)
-      if (user) {
+      // Auto-save when signed in with an authenticated account
+      if (user && !user.isAnonymous) {
         setIsSaving(true);
         try {
           const saved = await createMarketingPlan({
@@ -1336,7 +1586,7 @@ export default function App() {
         } finally {
           setIsSaving(false);
         }
-      } else if (localGuestMode) {
+      } else if (isClientAuthenticated) {
         const saved = createLocalPlan({
           production: selectedProduction,
           titleEn: draft.titleEn,
@@ -1353,13 +1603,13 @@ export default function App() {
         setActivePlan({ ...draft, id: saved.id });
         showBanner(
           'success',
-          `Bilingual plan generated and saved in your passwordless workspace for ${selectedProduction.nameEn}.`
+          `Bilingual plan generated and saved in your tenant workspace for ${selectedProduction.nameEn}.`
         );
       } else {
         setActivePlan(draft);
         showBanner(
           'success',
-          `Bilingual plan generated for ${selectedProduction.nameEn}. Click Save Plan to save without a password.`
+          `Bilingual plan generated for ${selectedProduction.nameEn}.`
         );
       }
     } catch (err) {
@@ -1373,24 +1623,17 @@ export default function App() {
 
   const handleSaveCurrentPlan = async () => {
     if (!activePlan) return;
-    let activeUser = user;
-    let useLocal = localGuestMode;
-
-    if (!activeUser && !useLocal) {
-      const mode = await handleGuestSignIn();
-      if (mode === 'cloud') {
-        activeUser = auth.currentUser;
-      } else {
-        useLocal = true;
-      }
+    if (!isWorkspaceAuthenticated) {
+      setWorkspaceView('clientAuth');
+      return;
     }
 
     setIsSaving(true);
     setBannerMessage(null);
     try {
-      if (activeUser) {
+      if (user && !user.isAnonymous) {
         const saved = await createMarketingPlan({
-          ownerId: activeUser.uid,
+          ownerId: user.uid,
           production: selectedProduction,
           titleEn: activePlan.titleEn,
           titleAr: activePlan.titleAr,
@@ -1405,7 +1648,7 @@ export default function App() {
         setSavedPlans((prev) => [saved, ...prev]);
         setActivePlan({ ...activePlan, id: saved.id });
         showBanner('success', 'Marketing plan saved to Firestore.');
-      } else if (useLocal) {
+      } else {
         const saved = createLocalPlan({
           production: selectedProduction,
           titleEn: activePlan.titleEn,
@@ -1420,7 +1663,7 @@ export default function App() {
         });
         setSavedPlans((prev) => [saved, ...prev]);
         setActivePlan({ ...activePlan, id: saved.id });
-        showBanner('success', 'Marketing plan saved to your passwordless workspace.');
+        showBanner('success', 'Marketing plan saved to your tenant workspace.');
       }
     } catch (err) {
       showBanner('error', err instanceof Error ? err.message : 'Failed to save plan.');
@@ -1675,16 +1918,40 @@ export default function App() {
     [isSuperAdmin, showBanner, uiLang]
   );
 
+  const activeTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
+
+  const workspaceAuthHeaders = useMemo(
+    () =>
+      buildWorkspaceAuthHeaders({
+        tenantSlug: activeTenantSlug,
+        firebaseUser: user,
+        firebaseIdToken,
+        clientUser,
+        clientToken,
+        isSuperAdmin,
+        lockedTenantSlug,
+      }),
+    [
+      activeTenantSlug,
+      user,
+      firebaseIdToken,
+      clientUser,
+      clientToken,
+      isSuperAdmin,
+      lockedTenantSlug,
+    ]
+  );
+
   const recordAuditEvent = useCallback(
     (action: string, details: string, severity: 'info' | 'warning' | 'critical' = 'info') => {
-      const actor = user?.email || user?.displayName || 'Studio Operator';
+      const actor = clientUser?.email || user?.email || user?.displayName || 'Studio Operator';
       setAdminSettings((prev) => {
         const event = {
           id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           timestampMs: Date.now(),
           actor,
-          role: 'super_admin' as const,
-          tenantSlug: selectedSlug,
+          role: isSuperAdmin ? ('super_admin' as const) : ('client_viewer' as const),
+          tenantSlug: lockedTenantSlug || selectedSlug,
           action,
           details,
           severity,
@@ -1701,7 +1968,10 @@ export default function App() {
         return next;
       });
 
-      // Mirror non-blockingly to PostgreSQL History & Records Vault
+      // Mirror non-blockingly to PostgreSQL History & Records Vault ONLY when authenticated
+      if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) {
+        return;
+      }
       const actionVerb = action.split('.')[1] || action;
       const mappedAction = actionVerb.includes('delete')
         ? 'delete'
@@ -1718,23 +1988,31 @@ export default function App() {
         : 'update';
       fetch('/api/ops/history', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...workspaceAuthHeaders },
         body: JSON.stringify({
-          tenantSlug: selectedSlug || '_platform',
+          tenantSlug: lockedTenantSlug || selectedSlug || '_platform',
           module: action.split('.')[0] || 'workspace',
           entityType: action.split('.')[0] || 'workspace',
           actionType: mappedAction,
           title: action,
           summary: details,
           actorName: actor,
-          actorRole: 'admin',
+          actorRole: isSuperAdmin ? 'admin' : 'tenant_member',
           severity,
         }),
       }).catch(() => {
         // Non-blocking audit mirror
       });
     },
-    [user, selectedSlug]
+    [
+      user,
+      clientUser,
+      selectedSlug,
+      lockedTenantSlug,
+      isSuperAdmin,
+      isWorkspaceAuthenticated,
+      workspaceAuthHeaders,
+    ]
   );
 
   const handleExportFullBackup = useCallback(() => {
@@ -1994,7 +2272,16 @@ export default function App() {
   const handleClientLogout = useCallback(() => {
     setClientUser(null);
     setClientToken(null);
-  }, []);
+    setPendingAuthTarget(null);
+    setCommandPaletteOpen(false);
+    setConciergeDrawerOpen(false);
+    if (!isSuperAdmin && !firebaseBoundTenantSlug) {
+      setWorkspaceView('home');
+      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+        window.history.replaceState(null, '', '/');
+      }
+    }
+  }, [isSuperAdmin, firebaseBoundTenantSlug]);
 
   const handleSaveGraphicAsset = useCallback((asset: GeneratedGraphicAsset) => {
     setSavedGraphics((prev) => {
@@ -2024,19 +2311,20 @@ export default function App() {
     });
   }, []);
 
-  const activeTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
   const activeAudit = auditBySlug[selectedProduction.slug] || activePlan?.liveAudit || null;
 
   const refreshOpsSnapshot = useCallback(
     async (tenantSlug?: string, rangeDays = 30) => {
-      const targetSlug = tenantSlug || activeTenantSlug;
+      if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) return;
+      const targetSlug =
+        !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : tenantSlug || activeTenantSlug;
       try {
         const qs = new URLSearchParams({
           tenantSlug: targetSlug,
           rangeDays: String(rangeDays),
         });
         const res = await fetch(`/api/ops/overview?${qs.toString()}`, {
-          headers: { 'X-Tenant-Slug': targetSlug },
+          headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': targetSlug },
         });
         if (res.ok) {
           const data = (await res.json()) as OpsSuiteSnapshot;
@@ -2048,13 +2336,18 @@ export default function App() {
         // ignore transient refresh failure
       }
     },
-    [activeTenantSlug]
+    [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]
   );
 
   useEffect(() => {
+    if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) {
+      return;
+    }
     let cancelled = false;
-    const tenantHeaders = { 'X-Tenant-Slug': activeTenantSlug };
-    const tenantParam = encodeURIComponent(activeTenantSlug);
+    const effectiveSlug =
+      !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
+    const tenantHeaders = { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug };
+    const tenantParam = encodeURIComponent(effectiveSlug);
 
     fetch(`/api/commerce/snapshot?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
       .then((res) => (res.ok ? res.json() : null))
@@ -2103,7 +2396,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTenantSlug]);
+  }, [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
 
   // Lightweight live UI Visitor / Viewer telemetry tracker per EEMP & per tenant
   useEffect(() => {
@@ -2215,10 +2508,13 @@ export default function App() {
   );
 
   const refreshDealsSnapshot = useCallback(async () => {
+    if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) return;
+    const effectiveSlug =
+      !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
     try {
       const res = await fetch(
-        `/api/deals/overview?tenantSlug=${encodeURIComponent(activeTenantSlug)}`,
-        { headers: { 'X-Tenant-Slug': activeTenantSlug } }
+        `/api/deals/overview?tenantSlug=${encodeURIComponent(effectiveSlug)}`,
+        { headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug } }
       );
       if (res.ok) {
         const data = (await res.json()) as DealsAndLocationsSnapshot;
@@ -2229,7 +2525,7 @@ export default function App() {
     } catch {
       // ignore transient refresh failure
     }
-  }, [activeTenantSlug]);
+  }, [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
 
   // Google Maps Platform Demo Key runtime quota listener (Tier 1 + Tier 2)
   useEffect(() => {
@@ -2354,10 +2650,13 @@ export default function App() {
     };
   }, [effectiveLightLineMode]);
 
-  const handleConciergeNavigate = useCallback((target: ConciergeActionTarget) => {
-    setWorkspaceView(target);
-    setConciergeDrawerOpen(false);
-  }, []);
+  const handleConciergeNavigate = useCallback(
+    (target: ConciergeActionTarget) => {
+      setConciergeDrawerOpen(false);
+      requestWorkspaceNavigation(target);
+    },
+    [requestWorkspaceNavigation]
+  );
 
   const handleProvisionedFromCommerce = useCallback(
     (result: {
@@ -2525,12 +2824,13 @@ export default function App() {
           studioName={studioBrandLabel}
           brandSettings={activeBrandSettings}
           clientUser={clientUser}
+          isAuthenticated={isWorkspaceAuthenticated}
           config={adminSettings.landingPageConfig || DEFAULT_LANDING_CONFIG}
           defaultCurrency={adminSettings.defaultCurrency}
           productions={allProductions}
           brandsBySlug={brandsBySlug}
           mediaPackagesBySlug={mediaPackagesBySlug}
-          savedGraphics={savedGraphics}
+          savedGraphics={isWorkspaceAuthenticated ? savedGraphics : []}
           locations={dealsSnapshot.locations}
           surfaceTheme={surfaceTheme}
           auroraPalette={auroraPalette}
@@ -2539,32 +2839,32 @@ export default function App() {
           clientsCount={portalState.clients.length}
           uiLang={uiLang}
           onChangeUiLang={setUiLang}
-          onEnterWorkspace={(targetView) => setWorkspaceView(targetView)}
+          onEnterWorkspace={(targetView) => requestWorkspaceNavigation(targetView)}
           onOpenTenantHome={(prod) => {
-            handleSelectProduction(prod);
+            setSelectedSlug(prod.slug);
             setWorkspaceView('tenantHome');
           }}
           onOpenSelfRegister={(model) => {
             setCommerceInitialModel(model);
-            setWorkspaceView('commerce');
+            requestWorkspaceNavigation('commerce');
           }}
           onOpenAiConcierge={() => setConciergeDrawerOpen(true)}
           onOpenGraphicWithSeed={(seed) => {
-            setPendingGraphicSeed(seed);
-            setWorkspaceView('graphics');
+            requestWorkspaceNavigation('graphics', { graphicSeed: seed });
           }}
           onOpenProduction={(prod, targetView) => {
-            handleSelectProduction(prod);
-            setWorkspaceView(targetView);
+            requestWorkspaceNavigation(targetView, { tenantSlug: prod.slug });
           }}
           onSubmitSalesInquiry={handleSubmitSalesInquiry}
         />
-        <AddProductionModal
-          isOpen={addModalOpen}
-          isSaving={isSaving}
-          onClose={() => setAddModalOpen(false)}
-          onAdd={handleAddProduction}
-        />
+        {isSuperAdmin && (
+          <AddProductionModal
+            isOpen={addModalOpen}
+            isSaving={isSaving}
+            onClose={() => setAddModalOpen(false)}
+            onAdd={handleAddProduction}
+          />
+        )}
         {renderGlobalConciergeOverlay()}
         <BrandedFeedbackOverlay
           state={brandedFeedback}
@@ -2584,19 +2884,26 @@ export default function App() {
           allTenants={allProductions}
           tenantBrand={brandsBySlug[selectedProduction.slug]}
           brandSettings={activeBrandSettings}
-          savedGraphics={savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)}
+          savedGraphics={
+            isWorkspaceAuthenticated
+              ? savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)
+              : []
+          }
           locations={dealsSnapshot.locations.filter(
             (l) => l.tenantSlug === selectedProduction.slug || l.tenantSlug === '_platform'
           )}
           defaultCurrency={adminSettings.defaultCurrency}
           surfaceTheme={surfaceTheme}
+          isAuthenticated={isWorkspaceAuthenticated}
           uiLang={uiLang}
           onChangeUiLang={setUiLang}
           onToggleSurfaceTheme={handleCycleNextGenTheme}
-          onSwitchTenant={(prod) => handleSelectProduction(prod)}
-          onBackToEempHome={() => setWorkspaceView('home')}
-          onOpenClientPortal={() => setWorkspaceView('clientAuth')}
-          onOpenTenantWorkspace={() => setWorkspaceView('overview')}
+          onSwitchTenant={(prod) => setSelectedSlug(prod.slug)}
+          onBackToEempHome={() => requestWorkspaceNavigation('home')}
+          onOpenClientPortal={() => requestWorkspaceNavigation('clientAuth')}
+          onOpenTenantWorkspace={() =>
+            requestWorkspaceNavigation('overview', { tenantSlug: selectedProduction.slug })
+          }
         />
         {renderGlobalConciergeOverlay()}
         <BrandedFeedbackOverlay
@@ -2608,7 +2915,26 @@ export default function App() {
     );
   }
 
-  if (workspaceView === 'clientAuth' && !clientUser) {
+  // STRICT AUTH GATE: Never mount WorkspaceLauncherNav or any internal control panel before valid login
+  if (!isWorkspaceAuthenticated || (workspaceView === 'clientAuth' && !clientUser)) {
+    const requestedTenantProfile = pendingAuthTarget?.tenantSlug
+      ? allProductions.find((p) => p.slug === pendingAuthTarget.tenantSlug)
+      : null;
+    const authGateNotice = isUnauthorizedFirebaseUser
+      ? {
+          unauthorizedEmail: user?.email || '',
+        }
+      : pendingAuthTarget
+      ? {
+          requestedView: pendingAuthTarget.view,
+          requestedTenantName: requestedTenantProfile
+            ? uiLang === 'ar'
+              ? requestedTenantProfile.nameAr
+              : requestedTenantProfile.nameEn
+            : undefined,
+        }
+      : null;
+
     return (
       <>
         <EempAuroraBackdrop
@@ -2626,6 +2952,8 @@ export default function App() {
           clientUser={clientUser}
           clientToken={clientToken}
           uiLang={uiLang}
+          authGateNotice={authGateNotice}
+          onSignOutGoogle={handleSignOut}
           onChangeUiLang={setUiLang}
           onAuthSuccess={handleClientAuthSuccess}
           onUserUpdated={(updatedUser, nextToken) => {
@@ -2634,9 +2962,9 @@ export default function App() {
           }}
           onLogout={handleClientLogout}
           onGoogleSignIn={handleSignIn}
-          onOpenHome={() => setWorkspaceView('home')}
-          onOpenSalesPortal={() => setWorkspaceView('portal')}
-          onOpenProposalsHub={() => setWorkspaceView('proposalsHub')}
+          onOpenHome={() => requestWorkspaceNavigation('home')}
+          onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
+          onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
           onNotify={showBanner}
         />
       </>
@@ -2662,7 +2990,7 @@ export default function App() {
         uiLang={uiLang}
         t={t}
         brandSettings={activeBrandSettings}
-        productions={allProductions}
+        productions={accessibleProductions}
         selectedProduction={selectedProduction}
         brandsBySlug={brandsBySlug}
         surfaceTheme={surfaceTheme}
@@ -2676,14 +3004,18 @@ export default function App() {
         activeTenantLightLineSetting={activeTenantLightLineSetting}
         effectiveLightLineMode={effectiveLightLineMode}
         isSessionActive={isSessionActive}
+        canSwitchTenants={canSwitchTenants}
+        isSuperAdmin={isSuperAdmin}
         authLoading={authLoading}
         isGenerating={isGenerating}
         activeAdminProfile={activeAdminProfile}
         clientUser={clientUser}
         firebaseUserLabel={user?.displayName || user?.email || null}
-        onSelectView={setWorkspaceView}
+        onSelectView={(nextView) => requestWorkspaceNavigation(nextView)}
         onSelectProduction={handleSelectProduction}
-        onAddProduction={() => setAddModalOpen(true)}
+        onAddProduction={() => {
+          if (isSuperAdmin) setAddModalOpen(true);
+        }}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onChangeUiLang={setUiLang}
         onChangeSurfaceTheme={setSurfaceTheme}
@@ -2695,15 +3027,14 @@ export default function App() {
         onCycleNextGenTheme={handleCycleNextGenTheme}
         onChangeEempLightLineMode={setEempLightLineMode}
         onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
-        onGuestSignIn={handleGuestSignIn}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         onPrimaryAction={
           workspaceView === 'studio'
             ? handleGeneratePlan
-            : workspaceView === 'graphics'
+            : workspaceView === 'graphics' && isSuperAdmin
             ? () => setAddModalOpen(true)
-            : () => setWorkspaceView('templatesHub')
+            : () => requestWorkspaceNavigation('templatesHub')
         }
       />
 
@@ -2740,7 +3071,7 @@ export default function App() {
 
           {workspaceView === 'overview' ? (
             <PortfolioCommandCenter
-              productions={allProductions}
+              productions={accessibleProductions}
               savedPlans={savedPlans}
               auditBySlug={auditBySlug}
               mediaPackagesBySlug={mediaPackagesBySlug}
@@ -2760,7 +3091,7 @@ export default function App() {
           ) : workspaceView === 'graphics' ? (
             <GraphicGeneratorStudio
               production={selectedProduction}
-              allProductions={allProductions}
+              allProductions={accessibleProductions}
               brandIdentity={brandsBySlug[selectedProduction.slug] || null}
               eempBrand={activeBrandSettings}
               savedGraphics={savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)}
@@ -2776,7 +3107,7 @@ export default function App() {
           ) : workspaceView === 'brand' ? (
             <BrandIdentityStudio
               production={selectedProduction}
-              allProductions={allProductions}
+              allProductions={accessibleProductions}
               brandIdentity={brandsBySlug[selectedProduction.slug] || null}
               brandsBySlug={brandsBySlug}
               viewMode={viewMode}
@@ -2789,7 +3120,7 @@ export default function App() {
             />
           ) : workspaceView === 'portal' ? (
             <SalesClientPortal
-              productions={allProductions}
+              productions={accessibleProductions}
               selectedProduction={selectedProduction}
               portalState={portalState}
               brandsBySlug={brandsBySlug}
@@ -2798,13 +3129,13 @@ export default function App() {
               onUpdatePortalState={handleUpdatePortalState}
               onAuditEvent={recordAuditEvent}
               onNotify={showBanner}
-              onOpenProposalsHub={() => setWorkspaceView('proposalsHub')}
-              onOpenLocationsMap={() => setWorkspaceView('locationsMap')}
+              onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
+              onOpenLocationsMap={() => requestWorkspaceNavigation('locationsMap')}
             />
           ) : workspaceView === 'clientAuth' ? (
             <ClientPortalAccess
               brandSettings={activeBrandSettings}
-              productions={allProductions}
+              productions={accessibleProductions}
               portalState={portalState}
               locations={dealsSnapshot.locations}
               clientUser={clientUser}
@@ -2818,15 +3149,15 @@ export default function App() {
               }}
               onLogout={handleClientLogout}
               onGoogleSignIn={handleSignIn}
-              onOpenHome={() => setWorkspaceView('home')}
-              onOpenSalesPortal={() => setWorkspaceView('portal')}
-              onOpenProposalsHub={() => setWorkspaceView('proposalsHub')}
+              onOpenHome={() => requestWorkspaceNavigation('home')}
+              onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
+              onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
               onNotify={showBanner}
             />
           ) : workspaceView === 'proposalsHub' ? (
             <ProposalsDealsHub
               snapshot={dealsSnapshot}
-              productions={allProductions}
+              productions={accessibleProductions}
               brandSettings={activeBrandSettings}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
@@ -2837,7 +3168,7 @@ export default function App() {
           ) : workspaceView === 'locationsMap' ? (
             <GoogleMapsContactsSection
               locations={dealsSnapshot.locations}
-              productions={allProductions}
+              productions={accessibleProductions}
               uiLang={uiLang}
               mode="portal"
               defaultTenantSlug={selectedProduction.slug}
@@ -2847,7 +3178,7 @@ export default function App() {
           ) : workspaceView === 'analyticsHub' ? (
             <VisitorAnalyticsHub
               analytics={opsSnapshot.analytics}
-              productions={allProductions}
+              productions={accessibleProductions}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
               onRefresh={refreshOpsSnapshot}
@@ -2857,7 +3188,7 @@ export default function App() {
           ) : workspaceView === 'historyHub' ? (
             <HistoryRecordsHub
               records={opsSnapshot.history}
-              productions={allProductions}
+              productions={accessibleProductions}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
               onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
@@ -2868,7 +3199,7 @@ export default function App() {
               backups={opsSnapshot.backups}
               policies={opsSnapshot.backupPolicies}
               cleanerMeta={opsSnapshot.cleanerMeta}
-              productions={allProductions}
+              productions={accessibleProductions}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
               onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
@@ -2878,7 +3209,7 @@ export default function App() {
           ) : workspaceView === 'templatesHub' ? (
             <AiTemplatesHub
               templates={opsSnapshot.templates}
-              productions={allProductions}
+              productions={accessibleProductions}
               selectedProduction={selectedProduction}
               uiLang={uiLang}
               onLaunchTemplate={handleLaunchAiTemplate}
@@ -2890,84 +3221,111 @@ export default function App() {
             <EndToEndMarketingSuite
               uiLang={uiLang}
               selectedProduction={selectedProduction}
-              onNavigateView={(nextView) => setWorkspaceView(nextView)}
+              authHeaders={workspaceAuthHeaders}
+              onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
               onNotifyFeedback={setBrandedFeedback}
             />
           ) : workspaceView === 'directAgency' ? (
             <DirectMarketingAgencyHub
               uiLang={uiLang}
               activeTenantSlug={selectedProduction.slug}
-              onOpenIdControlPanel={() => setWorkspaceView('idControlHub')}
+              authHeaders={workspaceAuthHeaders}
+              onOpenIdControlPanel={() => requestWorkspaceNavigation('idControlHub')}
               onNotifyFeedback={setBrandedFeedback}
             />
           ) : workspaceView === 'idControlHub' ? (
             <UniversalIdControlPanel
               uiLang={uiLang}
               activeTenantSlug={selectedProduction.slug}
-              onOpenDirectAgency={() => setWorkspaceView('directAgency')}
+              authHeaders={workspaceAuthHeaders}
+              onOpenDirectAgency={() => requestWorkspaceNavigation('directAgency')}
               onNotifyFeedback={setBrandedFeedback}
             />
           ) : workspaceView === 'admin' ? (
-            <AdminControlPanel
-              productions={allProductions}
-              adminSettings={adminSettings}
-              portalState={portalState}
-              adminToken={adminToken}
-              stats={{
-                savedPlans: savedPlans.length,
-                brands: Object.keys(brandsBySlug).length,
-                mediaKits: Object.keys(mediaPackagesBySlug).length,
-                adsKits: Object.keys(adsKitsBySlug).length,
-                funnels: Object.keys(funnelKitsBySlug).length,
-                leads: crmLeads.length,
-                learningHubs: Object.keys(learningHubsBySlug).length,
-                manuals: Object.keys(manualsBySlug).length,
-              }}
-              currentUserEmail={isSuperAdmin && user?.email ? user.email : ''}
-              isAuthenticatedAdmin={isSuperAdmin}
-              authUserEmail={user && !user.isAnonymous ? user.email || '' : ''}
-              isAnonymousSession={Boolean(user?.isAnonymous) || localGuestMode}
-              authLoading={authLoading}
-              uiLang={uiLang}
-              surfaceTheme={surfaceTheme}
-              accentTheme={accentTheme}
-              accentOptions={ACCENT_THEMES}
-              eempLightLineMode={eempLightLineMode}
-              tenantLightLineOverrides={tenantLightLineOverrides}
-              onUpdateAdminSettings={handleUpdateAdminSettings}
-              onSetAdminToken={setAdminToken}
-              onSignInWithGoogle={handleSignIn}
-              onSignOut={handleSignOut}
-              onChangeUiLang={setUiLang}
-              onChangeSurfaceTheme={setSurfaceTheme}
-              onChangeAccentTheme={setAccentTheme}
-              onChangeEempLightLineMode={setEempLightLineMode}
-              onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
-              onOpenAddProduction={() => setAddModalOpen(true)}
-              onOpenLandingPage={() => setWorkspaceView('home')}
-              onExportFullBackup={handleExportFullBackup}
-              onImportFullBackup={handleImportFullBackup}
-              onAuditEvent={recordAuditEvent}
-              onNotify={showBanner}
-            />
+            isSuperAdmin ? (
+              <AdminControlPanel
+                productions={allProductions}
+                adminSettings={adminSettings}
+                portalState={portalState}
+                adminToken={adminToken}
+                stats={{
+                  savedPlans: savedPlans.length,
+                  brands: Object.keys(brandsBySlug).length,
+                  mediaKits: Object.keys(mediaPackagesBySlug).length,
+                  adsKits: Object.keys(adsKitsBySlug).length,
+                  funnels: Object.keys(funnelKitsBySlug).length,
+                  leads: crmLeads.length,
+                  learningHubs: Object.keys(learningHubsBySlug).length,
+                  manuals: Object.keys(manualsBySlug).length,
+                }}
+                currentUserEmail={isSuperAdmin && user?.email ? user.email : ''}
+                isAuthenticatedAdmin={isSuperAdmin}
+                authUserEmail={user && !user.isAnonymous ? user.email || '' : ''}
+                isAnonymousSession={false}
+                authLoading={authLoading}
+                uiLang={uiLang}
+                surfaceTheme={surfaceTheme}
+                accentTheme={accentTheme}
+                accentOptions={ACCENT_THEMES}
+                eempLightLineMode={eempLightLineMode}
+                tenantLightLineOverrides={tenantLightLineOverrides}
+                onUpdateAdminSettings={handleUpdateAdminSettings}
+                onSetAdminToken={setAdminToken}
+                onSignInWithGoogle={handleSignIn}
+                onSignOut={handleSignOut}
+                onChangeUiLang={setUiLang}
+                onChangeSurfaceTheme={setSurfaceTheme}
+                onChangeAccentTheme={setAccentTheme}
+                onChangeEempLightLineMode={setEempLightLineMode}
+                onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
+                onOpenAddProduction={() => setAddModalOpen(true)}
+                onOpenLandingPage={() => requestWorkspaceNavigation('home')}
+                onExportFullBackup={handleExportFullBackup}
+                onImportFullBackup={handleImportFullBackup}
+                onAuditEvent={recordAuditEvent}
+                onNotify={showBanner}
+              />
+            ) : (
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+                <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 flex items-center justify-center">
+                  <Shield className="w-6 h-6" />
+                </div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {uiLang === 'ar'
+                    ? 'لوحة الإدارة العامة مخصصة لمدير النظام فقط'
+                    : 'Super-Admin Access Required'}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                  {uiLang === 'ar'
+                    ? `يتطلب الدخول إلى لوحة التحكم الإدارية حساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+                    : `The global Admin Control Panel is restricted to ${PLATFORM_SUPER_ADMIN_EMAIL}.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => requestWorkspaceNavigation('overview')}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                >
+                  {uiLang === 'ar' ? 'العودة لمساحة منشأتي' : 'Return to My Tenant Workspace'}
+                </button>
+              </section>
+            )
           ) : workspaceView === 'library' ? (
             <SavedPlansView
               plans={savedPlans}
-              productions={allProductions}
+              productions={accessibleProductions}
               viewMode={viewMode}
               isSignedIn={isSessionActive}
-              storageLabel={user ? 'Firestore cloud sync' : 'Local browser storage'}
+              storageLabel={user ? 'Firestore cloud sync' : 'Local tenant workspace'}
               isLoading={loadingCloudData}
-              onGuestSignIn={handleGuestSignIn}
               onSignIn={handleSignIn}
               onOpenPlan={handleOpenSavedPlan}
               onDeletePlan={handleDeletePlan}
-              onStartNewPlan={() => setWorkspaceView('studio')}
+              onStartNewPlan={() => requestWorkspaceNavigation('studio')}
             />
           ) : workspaceView === 'campaigns' ? (
             <MultiCampaignAdsStudio
               production={selectedProduction}
-              allProductions={allProductions}
+              allProductions={accessibleProductions}
               multiCampaignPlan={multiCampaignPlan}
               adsKit={adsKitsBySlug[selectedProduction.slug] || null}
               viewMode={viewMode}
@@ -2990,7 +3348,7 @@ export default function App() {
           ) : workspaceView === 'funnel' ? (
             <EndToEndGrowthHub
               production={selectedProduction}
-              allProductions={allProductions}
+              allProductions={accessibleProductions}
               funnelKit={funnelKitsBySlug[selectedProduction.slug] || null}
               leads={crmLeads}
               viewMode={viewMode}
@@ -3026,8 +3384,8 @@ export default function App() {
               }
               tenantSlug={selectedProduction.slug}
               rootDomain={commerceSnapshot.rootDomain}
-              isVisitor={!clientUser}
-              totalTenants={allProductions.length}
+              isVisitor={!isWorkspaceAuthenticated}
+              totalTenants={accessibleProductions.length}
               activeSubscriptions={
                 commerceSnapshot.subscriptions.filter((s) => s.status === 'active').length
               }
@@ -3040,7 +3398,7 @@ export default function App() {
             <DomainHierarchyStudio
               uiLang={uiLang}
               snapshot={commerceSnapshot}
-              productions={allProductions}
+              productions={accessibleProductions}
               selectedTenantSlug={selectedProduction.slug}
               onSnapshotUpdated={setCommerceSnapshot}
               onNavigateView={handleConciergeNavigate}
@@ -3069,7 +3427,7 @@ export default function App() {
             <CommsWebhookInfraHub
               uiLang={uiLang}
               snapshot={platformSnapshot}
-              productions={allProductions}
+              productions={accessibleProductions}
               selectedTenantSlug={selectedProduction.slug}
               onSnapshotUpdated={setPlatformSnapshot}
               onFeedback={setBrandedFeedback}
@@ -3185,17 +3543,19 @@ export default function App() {
           )}
         </main>
 
-      <AddProductionModal
-        isOpen={addModalOpen}
-        isSaving={isSaving}
-        onClose={() => setAddModalOpen(false)}
-        onAdd={handleAddProduction}
-      />
+      {isSuperAdmin && (
+        <AddProductionModal
+          isOpen={addModalOpen}
+          isSaving={isSaving}
+          onClose={() => setAddModalOpen(false)}
+          onAdd={handleAddProduction}
+        />
+      )}
 
       <SaasCommandPalette
         isOpen={commandPaletteOpen}
         uiLang={uiLang}
-        productions={allProductions}
+        productions={accessibleProductions}
         selectedSlug={selectedProduction.slug}
         navTargets={[
           { id: 'home', label: t.nav.home, section: t.sections.studioCore, keywords: 'landing pricing showcase' },
@@ -3227,13 +3587,17 @@ export default function App() {
           { id: 'learning', label: t.nav.learning, section: t.sections.operations, keywords: 'academy courses lessons' },
           { id: 'manual', label: t.nav.manual, section: t.sections.operations, keywords: 'user guide manual docs' },
           { id: 'library', label: t.nav.library, section: t.sections.operations, keywords: 'saved archive' },
-          { id: 'admin', label: t.nav.admin, section: t.sections.operations, keywords: 'settings brand security vault' },
+          ...(isSuperAdmin
+            ? [{ id: 'admin', label: t.nav.admin, section: t.sections.operations, keywords: 'settings brand security vault' }]
+            : []),
         ]}
         onClose={() => setCommandPaletteOpen(false)}
-        onNavigate={(viewId) => setWorkspaceView(viewId as WorkspaceViewId)}
+        onNavigate={(viewId) => requestWorkspaceNavigation(viewId as WorkspaceViewId)}
         onSelectProduction={handleSelectProduction}
         onToggleLanguage={() => setUiLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
-        onAddProduction={() => setAddModalOpen(true)}
+        onAddProduction={() => {
+          if (isSuperAdmin) setAddModalOpen(true);
+        }}
       />
 
       {renderGlobalConciergeOverlay()}

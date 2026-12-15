@@ -6,6 +6,7 @@ import {
   Check,
   Globe,
   Languages,
+  Lock,
   Moon,
   Sparkles,
   Sun,
@@ -32,6 +33,7 @@ interface TenantHomeLandingProps {
   locations: OfficeLocationRecord[];
   defaultCurrency: StudioAdminSettings['defaultCurrency'];
   surfaceTheme: string;
+  isAuthenticated?: boolean;
   uiLang: UiLanguage;
   onChangeUiLang: (lang: UiLanguage) => void;
   onToggleSurfaceTheme: () => void;
@@ -50,6 +52,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
   locations,
   defaultCurrency,
   surfaceTheme,
+  isAuthenticated = false,
   uiLang,
   onChangeUiLang,
   onToggleSurfaceTheme,
@@ -164,9 +167,10 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
               <button
                 type="button"
                 onClick={onOpenTenantWorkspace}
-                className="hover:text-amber-600 dark:hover:text-amber-400 font-medium whitespace-nowrap"
+                className="inline-flex items-center gap-1 hover:text-amber-600 dark:hover:text-amber-400 font-medium whitespace-nowrap"
               >
-                {isAr ? 'مساحة عمل الفريق' : 'Team Workspace'}
+                {!isAuthenticated && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
+                <span>{isAr ? 'مساحة عمل الفريق' : 'Team Workspace'}</span>
               </button>
             </div>
             <button
@@ -236,6 +240,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
                   onClick={onOpenTenantWorkspace}
                   className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-[#161411] border border-slate-300 dark:border-[#322c23] hover:border-amber-500/60 rounded-xl transition-colors whitespace-nowrap"
                 >
+                  {!isAuthenticated && <Lock className="w-3.5 h-3.5 shrink-0 opacity-75" />}
                   <span>{isAr ? 'دخول مساحة عمل الفريق' : 'Team Workspace'}</span>
                   <ForwardIcon className="w-4 h-4" />
                 </button>
@@ -357,7 +362,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
             ))}
           </div>
 
-          {tenantGraphics.length > 0 && (
+          {isAuthenticated && tenantGraphics.length > 0 && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
               {tenantGraphics.map((gfx) => (
                 <div

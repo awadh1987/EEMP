@@ -13,6 +13,7 @@ import {
   Languages,
   Layers,
   LayoutGrid,
+  Lock,
   LogIn,
   Megaphone,
   Moon,
@@ -51,6 +52,7 @@ interface StudioHomeLandingProps {
   studioName: string;
   brandSettings: EempBrandSettings;
   clientUser: PortalRegisteredUser | null;
+  isAuthenticated?: boolean;
   config: LandingPageCmsConfig;
   defaultCurrency: StudioAdminSettings['defaultCurrency'];
   productions: ProductionProfile[];
@@ -269,6 +271,7 @@ const MARKETING_SHOWS: MarketingShowItem[] = [
 export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
   brandSettings,
   clientUser,
+  isAuthenticated = false,
   config,
   defaultCurrency,
   productions,
@@ -582,7 +585,11 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               onClick={() => onEnterWorkspace('e2ePlatform')}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap shadow-xs"
             >
-              <LogIn className="w-3.5 h-3.5 shrink-0" />
+              {isAuthenticated ? (
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+              )}
               <span>{isAr ? 'دخول' : 'Enter EEMP'}</span>
             </button>
           </div>
@@ -884,8 +891,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             ))}
           </div>
 
-          {/* Live User-Generated Studio Creations Strip (if any exist) */}
-          {recentGraphics.length > 0 && (
+          {/* Live User-Generated Studio Creations Strip (authenticated sessions only) */}
+          {isAuthenticated && recentGraphics.length > 0 && (
             <div className="pt-4 space-y-3">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
@@ -1158,9 +1165,10 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenProduction(prod, 'studio')}
-                        className="w-full px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
                       >
-                        {isAr ? 'دخول مساحة عمل المنشأة' : 'Open Tenant Workspace'}
+                        {!isAuthenticated && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
+                        <span>{isAr ? 'دخول مساحة عمل المنشأة' : 'Open Tenant Workspace'}</span>
                       </button>
                     </div>
                   </div>

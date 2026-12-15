@@ -32,6 +32,7 @@ import { exportUniversalIdRegistryExcel } from '../utils/directProposalExport';
 interface UniversalIdControlPanelProps {
   uiLang: UiLanguage;
   activeTenantSlug?: string;
+  authHeaders?: Record<string, string>;
   onOpenDirectAgency: () => void;
   onNotifyFeedback: (fb: BrandedFeedbackState) => void;
 }
@@ -60,6 +61,7 @@ const STATUS_STYLES: Record<UniversalLifecycleStatus, string> = {
 export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = ({
   uiLang,
   activeTenantSlug,
+  authHeaders,
   onOpenDirectAgency,
   onNotifyFeedback,
 }) => {
@@ -127,7 +129,7 @@ export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = (
         search: searchQuery,
       });
       const res = await fetch(`/api/id-engine/registry?${qs.toString()}`, {
-        headers: { 'X-Tenant-Slug': scopedTenantSlug },
+        headers: { ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
       });
       if (res.ok) {
         const data = (await res.json()) as UniversalIdRegistrySnapshot;
@@ -136,7 +138,7 @@ export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = (
     } finally {
       setLoading(false);
     }
-  }, [scopedTenantSlug, typeFilter, statusFilter, searchQuery]);
+  }, [scopedTenantSlug, typeFilter, statusFilter, searchQuery, authHeaders]);
 
   useEffect(() => {
     void fetchRegistry();

@@ -22,6 +22,7 @@ import {
   Layers,
   LayoutDashboard,
   LayoutGrid,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -113,6 +114,8 @@ interface WorkspaceLauncherNavProps {
   activeTenantLightLineSetting: TenantLightLineSetting;
   effectiveLightLineMode: StudioLightLineMode;
   isSessionActive: boolean;
+  canSwitchTenants?: boolean;
+  isSuperAdmin?: boolean;
   authLoading: boolean;
   isGenerating: boolean;
   activeAdminProfile: AdminUserProfile;
@@ -132,7 +135,6 @@ interface WorkspaceLauncherNavProps {
   onCycleNextGenTheme: () => void;
   onChangeEempLightLineMode: (mode: StudioLightLineMode) => void;
   onChangeTenantLightLineMode: (tenantSlug: string, setting: TenantLightLineSetting) => void;
-  onGuestSignIn: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onPrimaryAction: () => void;
@@ -156,6 +158,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   activeTenantLightLineSetting,
   effectiveLightLineMode,
   isSessionActive,
+  canSwitchTenants = false,
+  isSuperAdmin = false,
   authLoading,
   isGenerating,
   activeAdminProfile,
@@ -175,7 +179,6 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   onCycleNextGenTheme,
   onChangeEempLightLineMode,
   onChangeTenantLightLineMode,
-  onGuestSignIn,
   onSignIn,
   onSignOut,
   onPrimaryAction,
@@ -278,7 +281,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
         { id: 'accounting', label: t.nav.accounting, icon: Landmark },
         { id: 'learning', label: t.nav.learning, icon: GraduationCap },
         { id: 'manual', label: t.nav.manual, icon: BookOpen },
-        { id: 'admin', label: t.nav.admin, icon: Shield },
+        ...(isSuperAdmin ? [{ id: 'admin' as WorkspaceViewId, label: t.nav.admin, icon: Shield }] : []),
       ],
     },
   ];
@@ -345,77 +348,89 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
               <ChevronDown className="w-3 h-3 opacity-70" />
             </button>
 
-            {/* Compact Tenant Switcher Dropdown */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setTenantMenuOpen((v) => !v);
-                  setLauncherOpen(false);
-                  setPrefsOpen(false);
-                }}
-                aria-expanded={tenantMenuOpen}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors max-w-[155px] sm:max-w-[200px]"
+            {/* Compact Tenant Switcher Dropdown (Super-Admin only; locked badge for tenant accounts) */}
+            {canSwitchTenants ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTenantMenuOpen((v) => !v);
+                    setLauncherOpen(false);
+                    setPrefsOpen(false);
+                  }}
+                  aria-expanded={tenantMenuOpen}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors max-w-[155px] sm:max-w-[200px]"
+                >
+                  <span className="truncate">
+                    {isAr ? selectedProduction.nameAr : selectedProduction.nameEn}
+                  </span>
+                  <ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
+                </button>
+
+                {tenantMenuOpen && (
+                  <div className="absolute start-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2 z-50">
+                    <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>{isAr ? 'المنشآت وعملاء المنصة' : 'Switch Active Tenant'}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTenantMenuOpen(false);
+                          onAddProduction();
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{isAr ? 'إضافة' : 'New'}</span>
+                      </button>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {productions.map((prod) => {
+                        const active = prod.slug === selectedProduction.slug;
+                        return (
+                          <button
+                            key={prod.slug}
+                            type="button"
+                            onClick={() => {
+                              onSelectProduction(prod);
+                              setTenantMenuOpen(false);
+                            }}
+                            className={`w-full px-2.5 py-2 text-start rounded-lg transition-colors flex items-center justify-between gap-2 ${
+                              active
+                                ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-900 dark:text-teal-100'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold truncate">
+                                {isAr ? prod.nameAr : prod.nameEn}
+                              </div>
+                              <div className="text-[10px] font-mono-tabular text-slate-400 truncate">
+                                {prod.slug}
+                              </div>
+                            </div>
+                            {active && (
+                              <span className="text-[10px] font-semibold text-teal-700 dark:text-teal-300 shrink-0">
+                                {isAr ? 'نشط' : 'Active'}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                title={isAr ? 'مساحة عمل المنشأة المربوطة بحسابك' : 'Authorized tenant workspace'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-200 bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/70 rounded-lg max-w-[165px] sm:max-w-[210px]"
               >
+                <Lock className="w-3 h-3 shrink-0 opacity-75" />
                 <span className="truncate">
                   {isAr ? selectedProduction.nameAr : selectedProduction.nameEn}
                 </span>
-                <ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
-              </button>
-
-              {tenantMenuOpen && (
-                <div className="absolute start-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2 z-50">
-                  <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                    <span>{isAr ? 'المنشآت وعملاء المنصة' : 'Switch Active Tenant'}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTenantMenuOpen(false);
-                        onAddProduction();
-                      }}
-                      className="inline-flex items-center gap-1 font-semibold text-teal-700 dark:text-teal-300 hover:underline"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>{isAr ? 'إضافة' : 'New'}</span>
-                    </button>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {productions.map((prod) => {
-                      const active = prod.slug === selectedProduction.slug;
-                      return (
-                        <button
-                          key={prod.slug}
-                          type="button"
-                          onClick={() => {
-                            onSelectProduction(prod);
-                            setTenantMenuOpen(false);
-                          }}
-                          className={`w-full px-2.5 py-2 text-start rounded-lg transition-colors flex items-center justify-between gap-2 ${
-                            active
-                              ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-900 dark:text-teal-100'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold truncate">
-                              {isAr ? prod.nameAr : prod.nameEn}
-                            </div>
-                            <div className="text-[10px] font-mono-tabular text-slate-400 truncate">
-                              {prod.slug}
-                            </div>
-                          </div>
-                          {active && (
-                            <span className="text-[10px] font-semibold text-teal-700 dark:text-teal-300 shrink-0">
-                              {isAr ? 'نشط' : 'Active'}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Zone 2: Clean Single-Line Text Links (No Capsules, No Wrapping) */}
@@ -801,19 +816,30 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
 
                     {isSessionActive ? (
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => jumpTo('admin')}
-                          className="min-w-0 text-start hover:underline"
-                        >
-                          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {firebaseUserLabel ||
-                              (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)}
+                        {isSuperAdmin ? (
+                          <button
+                            type="button"
+                            onClick={() => jumpTo('admin')}
+                            className="min-w-0 text-start hover:underline"
+                          >
+                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {firebaseUserLabel ||
+                                (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {isAr ? 'لوحة تحكم الإدارة' : 'Admin Profile & Controls'}
+                            </div>
+                          </button>
+                        ) : (
+                          <div className="min-w-0 text-start">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {clientUser?.fullName || firebaseUserLabel || selectedProduction.nameEn}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {isAr ? 'حساب منشأة موثّق' : 'Verified Tenant Account'}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-500">
-                            {isAr ? 'لوحة تحكم الإدارة' : 'Admin Profile & Controls'}
-                          </div>
-                        </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -827,32 +853,20 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPrefsOpen(false);
-                            onGuestSignIn();
-                          }}
-                          disabled={authLoading}
-                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                        >
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span className="truncate">{isAr ? 'دخول سريع' : 'Quick Guest'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPrefsOpen(false);
-                            onSignIn();
-                          }}
-                          disabled={authLoading}
-                          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
-                        >
-                          <LogIn className="w-3.5 h-3.5" />
-                          <span className="truncate">Google</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrefsOpen(false);
+                          onSignIn();
+                        }}
+                        disabled={authLoading}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span className="truncate">
+                          {isAr ? 'تسجيل الدخول بحساب جوجل' : 'Sign in with Google'}
+                        </span>
+                      </button>
                     )}
                   </div>
                 </div>

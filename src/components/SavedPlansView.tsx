@@ -21,7 +21,6 @@ interface SavedPlansViewProps {
   isSignedIn: boolean;
   storageLabel: string;
   isLoading: boolean;
-  onGuestSignIn: () => void;
   onSignIn: () => void;
   onOpenPlan: (plan: SavedMarketingPlan) => void;
   onDeletePlan: (planId: string) => Promise<void>;
@@ -35,7 +34,6 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
   isSignedIn,
   storageLabel,
   isLoading,
-  onGuestSignIn,
   onSignIn,
   onOpenPlan,
   onDeletePlan,
@@ -73,24 +71,20 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
   if (!isSignedIn) {
     return (
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+        <div className="mx-auto w-10 h-10 rounded-full bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 flex items-center justify-center">
+          <Lock className="w-5 h-5" />
+        </div>
         <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-          Enter your workspace without username or password
+          Sign in required to access saved marketing plans
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-          Start an instant passwordless session to save, edit, and revisit bilingual marketing plans across all six live productions—or sign in with Google for cross-device sync.
+          Sign in with your authorized Google account to save, edit, and revisit bilingual marketing plans synced privately to your workspace.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
           <button
             type="button"
-            onClick={onGuestSignIn}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
-          >
-            Continue Without Password
-          </button>
-          <button
-            type="button"
             onClick={onSignIn}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
           >
             Sign in with Google
           </button>
