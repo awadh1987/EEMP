@@ -54,6 +54,7 @@ interface AdminControlPanelProps {
   adminSettings: StudioAdminSettings;
   portalState: SalesClientPortalState;
   adminToken: string | null;
+  authHeaders?: Record<string, string>;
   stats: {
     savedPlans: number;
     brands: number;
@@ -113,6 +114,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   adminSettings,
   portalState,
   adminToken,
+  authHeaders,
   stats,
   currentUserEmail,
   isAuthenticatedAdmin,
@@ -1045,6 +1047,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
           adminProfile={adminProfile}
           brandSettings={brandSettings}
           adminToken={adminToken}
+          authHeaders={authHeaders}
           uiLang={uiLang}
           onUpdateProfile={(nextProfile) =>
             onUpdateAdminSettings({ ...adminSettings, adminProfile: nextProfile })

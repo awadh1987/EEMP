@@ -25,6 +25,7 @@ interface AdminProfilePanelProps {
   adminProfile: AdminUserProfile;
   brandSettings: EempBrandSettings;
   adminToken: string | null;
+  authHeaders?: Record<string, string>;
   uiLang: UiLanguage;
   onUpdateProfile: (next: AdminUserProfile) => void;
   onSetAdminToken: (token: string | null) => void;
@@ -43,6 +44,7 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
   adminProfile,
   brandSettings,
   adminToken,
+  authHeaders,
   uiLang,
   onUpdateProfile,
   onSetAdminToken,
@@ -83,8 +85,12 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
 
   const fetchAdminStatus = useCallback(async () => {
     try {
+      const statusHeaders: Record<string, string> = { ...(authHeaders || {}) };
+      if (adminToken && !statusHeaders.Authorization) {
+        statusHeaders.Authorization = `Bearer ${adminToken}`;
+      }
       const res = await fetch('/api/admin-auth/status', {
-        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
+        headers: statusHeaders,
       });
       if (res.ok) {
         const data = await res.json();
@@ -97,7 +103,7 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
     } catch {
       // non-blocking
     }
-  }, [adminToken]);
+  }, [adminToken, authHeaders]);
 
   const fetchPortalUsers = useCallback(async () => {
     if (!adminToken) return;

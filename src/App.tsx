@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -12,7 +14,13 @@ import {
   Shield,
   X,
 } from 'lucide-react';
-import { auth, googleProvider, isPlatformSuperAdminUser, PLATFORM_SUPER_ADMIN_EMAIL } from './firebase';
+import {
+  auth,
+  formatFirebaseAuthError,
+  googleProvider,
+  isPlatformSuperAdminUser,
+  PLATFORM_SUPER_ADMIN_EMAIL,
+} from './firebase';
 import { DEFAULT_PRODUCTIONS } from './data/productions';
 import {
   createMarketingPlan,
@@ -644,6 +652,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [firebaseIdToken, setFirebaseIdToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
   const isSuperAdmin = isPlatformSuperAdminUser(user);
 
   const [uiLang, setUiLang] = useState<UiLanguage>(() => loadStoredUiLanguage());
@@ -1066,9 +1075,31 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isWorkspaceAuthenticated]);
 
-  // Auth listener & session hydration (block anonymous/guest bypass)
+  // Auth listener & session hydration (block anonymous/guest bypass + handle redirect fallback)
   useEffect(() => {
     setLocalGuestActive(false);
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user && !result.user.isAnonymous) {
+          setGoogleAuthError(null);
+          result.user
+            .getIdToken()
+            .then((tok) => setFirebaseIdToken(tok))
+            .catch(() => setFirebaseIdToken(null));
+          showBanner(
+            'success',
+            uiLang === 'ar'
+              ? `تم تسجيل الدخول بحساب ${result.user.displayName || result.user.email}.`
+              : `Signed in as ${result.user.displayName || result.user.email}.`
+          );
+        }
+      })
+      .catch((err) => {
+        const msg = formatFirebaseAuthError(err, uiLang);
+        setGoogleAuthError(msg);
+        showBanner('error', msg);
+      });
+
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (firebaseUser?.isAnonymous) {
         setUser(null);
@@ -1079,6 +1110,7 @@ export default function App() {
       }
       setUser(firebaseUser);
       if (firebaseUser) {
+        setGoogleAuthError(null);
         firebaseUser
           .getIdToken()
           .then((tok) => setFirebaseIdToken(tok))
@@ -1089,7 +1121,7 @@ export default function App() {
       setAuthReady(true);
     });
     return unsubscribe;
-  }, []);
+  }, [showBanner, uiLang]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -1357,6 +1389,7 @@ export default function App() {
   const handleSignIn = async (): Promise<User | null> => {
     setAuthLoading(true);
     setBannerMessage(null);
+    setGoogleAuthError(null);
     try {
       const result = await signInWithPopup(auth, googleProvider);
       setLocalGuestActive(false);
@@ -1366,11 +1399,35 @@ export default function App() {
       } catch {
         setFirebaseIdToken(null);
       }
-      showBanner('success', `Signed in as ${result.user.displayName || result.user.email}.`);
+      showBanner(
+        'success',
+        uiLang === 'ar'
+          ? `تم تسجيل الدخول بحساب ${result.user.displayName || result.user.email}.`
+          : `Signed in as ${result.user.displayName || result.user.email}.`
+      );
       return result.user;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      if (!msg.includes('popup-closed-by-user')) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return null;
+        } catch (redirectErr) {
+          const redirectMsg = formatFirebaseAuthError(redirectErr, uiLang);
+          setGoogleAuthError(redirectMsg);
+          showBanner('error', redirectMsg);
+          return null;
+        }
+      }
+      const msg = formatFirebaseAuthError(err, uiLang);
+      setGoogleAuthError(msg);
+      if (code !== 'auth/popup-closed-by-user') {
         showBanner('error', msg);
       }
       return null;
@@ -2953,6 +3010,9 @@ export default function App() {
           clientToken={clientToken}
           uiLang={uiLang}
           authGateNotice={authGateNotice}
+          googleAuthError={googleAuthError}
+          authLoading={authLoading}
+          onClearGoogleAuthError={() => setGoogleAuthError(null)}
           onSignOutGoogle={handleSignOut}
           onChangeUiLang={setUiLang}
           onAuthSuccess={handleClientAuthSuccess}
@@ -3248,6 +3308,7 @@ export default function App() {
                 adminSettings={adminSettings}
                 portalState={portalState}
                 adminToken={adminToken}
+                authHeaders={workspaceAuthHeaders}
                 stats={{
                   savedPlans: savedPlans.length,
                   brands: Object.keys(brandsBySlug).length,

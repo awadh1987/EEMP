@@ -114,9 +114,37 @@ def _decode_jwt_payload_unverified(token: str) -> dict[str, Any] | None:
 
 
 def get_verified_admin_email(request: Request) -> str | None:
-    raw = (request.headers.get("X-Admin-Email") or "").strip().lower()
-    if raw and raw == PLATFORM_SUPER_ADMIN_EMAIL:
-        return raw
+    token = _extract_bearer_token(request)
+    if not token:
+        return None
+
+    jwt_payload = _decode_jwt_payload_unverified(token)
+    jwt_email: str | None = None
+    if jwt_payload is not None:
+        exp = jwt_payload.get("exp")
+        if isinstance(exp, (int, float)) and exp < int(time.time()):
+            return None
+        firebase_claim = jwt_payload.get("firebase")
+        if (
+            isinstance(firebase_claim, dict)
+            and firebase_claim.get("sign_in_provider") == "anonymous"
+        ):
+            return None
+        raw_jwt_email = jwt_payload.get("email")
+        if isinstance(raw_jwt_email, str) and raw_jwt_email.strip():
+            jwt_email = raw_jwt_email.strip().lower()
+
+    header_email = (request.headers.get("X-Admin-Email") or "").strip().lower()
+    if header_email:
+        if header_email != PLATFORM_SUPER_ADMIN_EMAIL:
+            return None
+        if jwt_email is not None and jwt_email != PLATFORM_SUPER_ADMIN_EMAIL:
+            return None
+        return PLATFORM_SUPER_ADMIN_EMAIL
+
+    if jwt_email == PLATFORM_SUPER_ADMIN_EMAIL:
+        return PLATFORM_SUPER_ADMIN_EMAIL
+
     return None
 
 
