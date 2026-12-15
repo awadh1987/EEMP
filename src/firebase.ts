@@ -1,5 +1,5 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, type User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -8,6 +8,16 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const PLATFORM_SUPER_ADMIN_EMAIL = 'awadh.a.1987@gmail.com';
+
+export function isPlatformSuperAdminUser(user: User | null | undefined): boolean {
+  if (!user || user.isAnonymous || !user.email) {
+    return false;
+  }
+  return user.email.trim().toLowerCase() === PLATFORM_SUPER_ADMIN_EMAIL;
+}
 
 export enum OperationType {
   CREATE = 'create',

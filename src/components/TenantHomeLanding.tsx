@@ -69,7 +69,8 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
     .slice(0, 4);
 
   const tenantLocations = locations.filter((l) => l.tenantSlug === tenant.slug);
-  const displayLocations = tenantLocations.length > 0 ? tenantLocations : locations;
+  const platformLocations = locations.filter((l) => l.tenantSlug === '_platform');
+  const displayLocations = tenantLocations.length > 0 ? tenantLocations : platformLocations;
 
   return (
     <div

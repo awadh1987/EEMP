@@ -1118,13 +1118,31 @@ export async function updateDirectPriceRequest(
   return mapPriceRequest(updated);
 }
 
-export async function deleteDirectPriceRequest(id: number): Promise<boolean> {
+export async function deleteDirectPriceRequest(
+  id: number,
+  tenantSlug?: string
+): Promise<boolean> {
   const [existing] = await db
     .select()
     .from(eempDirectPriceRequests)
     .where(eq(eempDirectPriceRequests.id, id))
     .limit(1);
   if (!existing) return false;
+
+  let resolvedTenantSlug = 'direct_customer';
+  if (tenantSlug && tenantSlug !== 'all') {
+    const normalizedFilter = tenantSlug === 'eemp' ? '_platform' : tenantSlug.trim();
+    const [cust] = await db
+      .select()
+      .from(eempDirectCustomers)
+      .where(eq(eempDirectCustomers.customerId, existing.customerId))
+      .limit(1);
+    const scope = parseScopeTag(cust?.notes || '');
+    if (scope.tenantSlug !== normalizedFilter) {
+      return false;
+    }
+    resolvedTenantSlug = scope.tenantSlug;
+  }
 
   await db.delete(eempDirectPriceRequests).where(eq(eempDirectPriceRequests.id, id));
   await db
@@ -1133,7 +1151,7 @@ export async function deleteDirectPriceRequest(id: number): Promise<boolean> {
     .where(eq(eempIdRegistry.entityId, existing.requestId));
 
   await logAudit({
-    tenantSlug: 'direct_customer',
+    tenantSlug: resolvedTenantSlug,
     actionType: 'delete',
     entityType: 'request',
     entityId: existing.requestId,
@@ -1245,12 +1263,22 @@ export async function getUniversalIdRegistrySnapshot(filters?: {
   entityType?: string;
   status?: string;
   search?: string;
+  tenantSlug?: string;
 }): Promise<UniversalIdRegistrySnapshot> {
   await ensureDirectAgencyAndIdEngineSeeded();
 
+  const scopedTenant =
+    filters?.tenantSlug && filters.tenantSlug !== 'all' ? filters.tenantSlug.trim() : null;
+
   const [sequencesDb, allRecordsDb] = await Promise.all([
     db.select().from(eempIdSequences).orderBy(asc(eempIdSequences.prefix)),
-    db.select().from(eempIdRegistry).orderBy(desc(eempIdRegistry.updatedAt)),
+    scopedTenant
+      ? db
+          .select()
+          .from(eempIdRegistry)
+          .where(eq(eempIdRegistry.tenantSlug, scopedTenant))
+          .orderBy(desc(eempIdRegistry.updatedAt))
+      : db.select().from(eempIdRegistry).orderBy(desc(eempIdRegistry.updatedAt)),
   ]);
 
   const countsByType: Record<string, number> = {};
@@ -1304,7 +1332,8 @@ export async function updateUniversalIdRecord(
     stageLabel: string;
     notes: string;
     metadata: Record<string, unknown>;
-  }>
+  }>,
+  tenantSlug?: string
 ): Promise<UniversalIdRecord | null> {
   const values: Record<string, unknown> = { updatedAt: new Date() };
   if (patch.titleEn !== undefined) values.titleEn = patch.titleEn;
@@ -1317,10 +1346,15 @@ export async function updateUniversalIdRecord(
   if (patch.notes !== undefined) values.notes = patch.notes;
   if (patch.metadata !== undefined) values.metadataJson = JSON.stringify(patch.metadata);
 
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempIdRegistry.id, id), eq(eempIdRegistry.tenantSlug, tenantSlug))
+      : eq(eempIdRegistry.id, id);
+
   const [updated] = await db
     .update(eempIdRegistry)
     .set(values)
-    .where(eq(eempIdRegistry.id, id))
+    .where(cond)
     .returning();
 
   if (!updated) return null;
@@ -1353,15 +1387,22 @@ export async function updateUniversalIdRecord(
   return mapIdRecord(updated);
 }
 
-export async function deleteUniversalIdRecord(id: number): Promise<boolean> {
+export async function deleteUniversalIdRecord(
+  id: number,
+  tenantSlug?: string
+): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempIdRegistry.id, id), eq(eempIdRegistry.tenantSlug, tenantSlug))
+      : eq(eempIdRegistry.id, id);
   const [existing] = await db
     .select()
     .from(eempIdRegistry)
-    .where(eq(eempIdRegistry.id, id))
+    .where(cond)
     .limit(1);
 
   if (!existing) return false;
-  await db.delete(eempIdRegistry).where(eq(eempIdRegistry.id, id));
+  await db.delete(eempIdRegistry).where(cond);
 
   await logAudit({
     tenantSlug: existing.tenantSlug,

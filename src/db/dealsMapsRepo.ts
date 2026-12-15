@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, or } from 'drizzle-orm';
 import { db } from './index.ts';
 
 const getDb = () => db;
@@ -477,39 +477,44 @@ export async function getDealsAndLocationsSnapshot(
 ): Promise<DealsAndLocationsSnapshot> {
   await ensureDealsAndLocationsSeeded();
   const db = getDb();
+  const filterSlug = tenantFilter && tenantFilter !== 'all' ? tenantFilter.trim() : null;
 
-  const allProposals = await db
-    .select()
-    .from(eempProposals)
-    .orderBy(desc(eempProposals.updatedAt));
-  const allMessages = await db
-    .select()
-    .from(eempRfpMessages)
-    .orderBy(eempRfpMessages.createdAt);
-  const allContracts = await db
-    .select()
-    .from(eempContracts)
-    .orderBy(desc(eempContracts.updatedAt));
-  const allLocations = await db
-    .select()
-    .from(eempLocations)
-    .orderBy(desc(eempLocations.isPrimary), eempLocations.id);
-
-  const filterSlug = tenantFilter && tenantFilter !== 'all' ? tenantFilter : null;
+  const [allProposals, allMessages, allContracts, allLocations] = await Promise.all([
+    filterSlug
+      ? db
+          .select()
+          .from(eempProposals)
+          .where(eq(eempProposals.tenantSlug, filterSlug))
+          .orderBy(desc(eempProposals.updatedAt))
+      : db.select().from(eempProposals).orderBy(desc(eempProposals.updatedAt)),
+    filterSlug
+      ? db
+          .select()
+          .from(eempRfpMessages)
+          .where(eq(eempRfpMessages.tenantSlug, filterSlug))
+          .orderBy(eempRfpMessages.createdAt)
+      : db.select().from(eempRfpMessages).orderBy(eempRfpMessages.createdAt),
+    filterSlug
+      ? db
+          .select()
+          .from(eempContracts)
+          .where(eq(eempContracts.tenantSlug, filterSlug))
+          .orderBy(desc(eempContracts.updatedAt))
+      : db.select().from(eempContracts).orderBy(desc(eempContracts.updatedAt)),
+    filterSlug
+      ? db
+          .select()
+          .from(eempLocations)
+          .where(or(eq(eempLocations.tenantSlug, filterSlug), eq(eempLocations.tenantSlug, '_platform')))
+          .orderBy(desc(eempLocations.isPrimary), eempLocations.id)
+      : db.select().from(eempLocations).orderBy(desc(eempLocations.isPrimary), eempLocations.id),
+  ]);
 
   return {
-    proposals: allProposals
-      .filter((r) => !filterSlug || r.tenantSlug === filterSlug)
-      .map(mapProposal),
-    messages: allMessages
-      .filter((r) => !filterSlug || r.tenantSlug === filterSlug)
-      .map(mapMessage),
-    contracts: allContracts
-      .filter((r) => !filterSlug || r.tenantSlug === filterSlug)
-      .map(mapContract),
-    locations: allLocations
-      .filter((r) => !filterSlug || r.tenantSlug === filterSlug || r.tenantSlug === '_platform')
-      .map(mapLocation),
+    proposals: allProposals.map(mapProposal),
+    messages: allMessages.map(mapMessage),
+    contracts: allContracts.map(mapContract),
+    locations: allLocations.map(mapLocation),
   };
 }
 
@@ -627,9 +632,16 @@ export async function upsertProposalRecord(input: {
   return mapProposal(created);
 }
 
-export async function getProposalById(id: number): Promise<ProposalRecord | null> {
+export async function getProposalById(
+  id: number,
+  tenantSlug?: string
+): Promise<ProposalRecord | null> {
   const db = getDb();
-  const [row] = await db.select().from(eempProposals).where(eq(eempProposals.id, id)).limit(1);
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempProposals.id, id), eq(eempProposals.tenantSlug, tenantSlug))
+      : eq(eempProposals.id, id);
+  const [row] = await db.select().from(eempProposals).where(cond).limit(1);
   return row ? mapProposal(row) : null;
 }
 
@@ -666,11 +678,15 @@ export async function markProposalShared(
   return updated ? mapProposal(updated) : null;
 }
 
-export async function deleteProposalRecord(id: number): Promise<boolean> {
+export async function deleteProposalRecord(id: number, tenantSlug?: string): Promise<boolean> {
   const db = getDb();
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempProposals.id, id), eq(eempProposals.tenantSlug, tenantSlug))
+      : eq(eempProposals.id, id);
   const deleted = await db
     .delete(eempProposals)
-    .where(eq(eempProposals.id, id))
+    .where(cond)
     .returning({ id: eempProposals.id });
   return deleted.length > 0;
 }
@@ -969,11 +985,15 @@ export async function upsertOfficeLocation(input: {
   return mapLocation(created);
 }
 
-export async function deleteOfficeLocation(id: number): Promise<boolean> {
+export async function deleteOfficeLocation(id: number, tenantSlug?: string): Promise<boolean> {
   const db = getDb();
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempLocations.id, id), eq(eempLocations.tenantSlug, tenantSlug))
+      : eq(eempLocations.id, id);
   const deleted = await db
     .delete(eempLocations)
-    .where(eq(eempLocations.id, id))
+    .where(cond)
     .returning({ id: eempLocations.id });
   return deleted.length > 0;
 }

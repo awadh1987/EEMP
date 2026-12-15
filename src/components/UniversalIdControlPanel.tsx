@@ -31,6 +31,7 @@ import { exportUniversalIdRegistryExcel } from '../utils/directProposalExport';
 
 interface UniversalIdControlPanelProps {
   uiLang: UiLanguage;
+  activeTenantSlug?: string;
   onOpenDirectAgency: () => void;
   onNotifyFeedback: (fb: BrandedFeedbackState) => void;
 }
@@ -58,6 +59,7 @@ const STATUS_STYLES: Record<UniversalLifecycleStatus, string> = {
 
 export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = ({
   uiLang,
+  activeTenantSlug,
   onOpenDirectAgency,
   onNotifyFeedback,
 }) => {
@@ -71,9 +73,14 @@ export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = (
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // Mint New ID Form
+  const scopedTenantSlug = activeTenantSlug || '_platform';
   const [mintOpen, setMintOpen] = useState<boolean>(false);
   const [mintType, setMintType] = useState<UniversalIdEntityType>('operation');
-  const [mintTenantSlug, setMintTenantSlug] = useState<string>('_platform');
+  const [mintTenantSlug, setMintTenantSlug] = useState<string>(scopedTenantSlug);
+
+  useEffect(() => {
+    setMintTenantSlug(scopedTenantSlug);
+  }, [scopedTenantSlug]);
   const [mintParentId, setMintParentId] = useState<string>('');
   const [mintTitleEn, setMintTitleEn] = useState<string>('');
   const [mintTitleAr, setMintTitleAr] = useState<string>('');
@@ -114,11 +121,14 @@ export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = (
     setLoading(true);
     try {
       const qs = new URLSearchParams({
+        tenantSlug: scopedTenantSlug,
         entityType: typeFilter,
         status: statusFilter,
         search: searchQuery,
       });
-      const res = await fetch(`/api/id-engine/registry?${qs.toString()}`);
+      const res = await fetch(`/api/id-engine/registry?${qs.toString()}`, {
+        headers: { 'X-Tenant-Slug': scopedTenantSlug },
+      });
       if (res.ok) {
         const data = (await res.json()) as UniversalIdRegistrySnapshot;
         setSnapshot(data);
@@ -126,7 +136,7 @@ export const UniversalIdControlPanel: React.FC<UniversalIdControlPanelProps> = (
     } finally {
       setLoading(false);
     }
-  }, [typeFilter, statusFilter, searchQuery]);
+  }, [scopedTenantSlug, typeFilter, statusFilter, searchQuery]);
 
   useEffect(() => {
     void fetchRegistry();

@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Globe,
   Lock,
+  LogOut,
   Palette,
   Plus,
   RotateCcw,
@@ -46,6 +47,7 @@ import { triggerTextDownload } from '../utils/brandDocExport';
 import { isSafeImageDataUrl } from '../utils/imageUpload';
 import { AdminProfilePanel } from './AdminProfilePanel';
 import { EempBrandSettingsPanel } from './EempBrandSettingsPanel';
+import { PLATFORM_SUPER_ADMIN_EMAIL } from '../firebase';
 
 interface AdminControlPanelProps {
   productions: ProductionProfile[];
@@ -63,6 +65,10 @@ interface AdminControlPanelProps {
     manuals: number;
   };
   currentUserEmail: string;
+  isAuthenticatedAdmin: boolean;
+  authUserEmail: string;
+  isAnonymousSession?: boolean;
+  authLoading?: boolean;
   uiLang: UiLanguage;
   surfaceTheme: StudioSurfaceTheme;
   accentTheme: StudioAccentTheme;
@@ -71,6 +77,8 @@ interface AdminControlPanelProps {
   tenantLightLineOverrides: Record<string, TenantLightLineSetting>;
   onUpdateAdminSettings: (next: StudioAdminSettings) => void;
   onSetAdminToken: (token: string | null) => void;
+  onSignInWithGoogle: () => Promise<unknown> | void;
+  onSignOut: () => Promise<unknown> | void;
   onChangeUiLang: (lang: UiLanguage) => void;
   onChangeSurfaceTheme: (surface: StudioSurfaceTheme) => void;
   onChangeAccentTheme: (accent: StudioAccentTheme) => void;
@@ -107,6 +115,10 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   adminToken,
   stats,
   currentUserEmail,
+  isAuthenticatedAdmin,
+  authUserEmail,
+  isAnonymousSession = false,
+  authLoading = false,
   uiLang,
   surfaceTheme,
   accentTheme,
@@ -115,6 +127,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   tenantLightLineOverrides,
   onUpdateAdminSettings,
   onSetAdminToken,
+  onSignInWithGoogle,
+  onSignOut,
   onChangeUiLang,
   onChangeSurfaceTheme,
   onChangeAccentTheme,
@@ -419,6 +433,111 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  const normalizedAuthEmail = (authUserEmail || '').trim().toLowerCase();
+  const hasSuperAdminAccess = Boolean(
+    isAuthenticatedAdmin &&
+      !isAnonymousSession &&
+      normalizedAuthEmail === PLATFORM_SUPER_ADMIN_EMAIL
+  );
+
+  if (!hasSuperAdminAccess) {
+    const isWrongAccount = Boolean(normalizedAuthEmail) && normalizedAuthEmail !== PLATFORM_SUPER_ADMIN_EMAIL;
+    return (
+      <div
+        dir={isAr ? 'rtl' : 'ltr'}
+        className="max-w-2xl mx-auto my-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-sm space-y-6"
+      >
+        <div className="flex items-start gap-4">
+          <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <Shield className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>{isAr ? 'لوحة تحكم مدير النظام العام (مغلقة)' : 'Platform Super-Admin Console (Locked)'}</span>
+            </div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              {isAr
+                ? 'مطلوب تسجيل الدخول بحساب مدير النظام العام'
+                : 'Super-Admin Authentication Required'}
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isAr
+                ? `الوصول إلى لوحة التحكم وإعدادات المنصة والنسخ الاحتياطي مقصور حصرياً على حساب مدير النظام العام المعتمد (${PLATFORM_SUPER_ADMIN_EMAIL}). لا يُسمح بوضع الضيف أو الحسابات الأخرى.`
+                : `Access to the EEMP Admin Control Panel, platform governance, and full backups is strictly restricted to the authorized super-admin account (${PLATFORM_SUPER_ADMIN_EMAIL}). Anonymous, guest, and non-admin sessions are blocked.`}
+            </p>
+          </div>
+        </div>
+
+        {(isWrongAccount || isAnonymousSession) && (
+          <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-4 text-sm text-rose-800 dark:text-rose-200 space-y-1">
+            <p className="font-semibold">
+              {isWrongAccount
+                ? isAr
+                  ? 'الحساب الحالي غير مصرح له بالدخول'
+                  : 'Current account is not authorized'
+                : isAr
+                ? 'جلسة الضيف / مجهول الهوية غير مسموح بها'
+                : 'Guest / Anonymous session is not permitted'}
+            </p>
+            <p className="text-xs opacity-90">
+              {isWrongAccount
+                ? isAr
+                  ? `مسجل الدخول حالياً بحساب: ${authUserEmail}`
+                  : `Currently signed in as: ${authUserEmail}`
+                : isAr
+                ? 'يرجى تسجيل الخروج من وضع الضيف وتسجيل الدخول بحساب Google المعتمد.'
+                : 'Please sign in with the authorized Google account to unlock platform administration.'}
+            </p>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            disabled={authLoading}
+            onClick={() => {
+              void onSignInWithGoogle();
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
+          >
+            <Shield className="w-4 h-4" />
+            <span>
+              {authLoading
+                ? isAr
+                  ? 'جاري تسجيل الدخول...'
+                  : 'Signing in...'
+                : isAr
+                ? `تسجيل الدخول بحساب Google (${PLATFORM_SUPER_ADMIN_EMAIL})`
+                : `Sign in with Google (${PLATFORM_SUPER_ADMIN_EMAIL})`}
+            </span>
+          </button>
+
+          {(isWrongAccount || isAnonymousSession) && (
+            <button
+              type="button"
+              onClick={() => {
+                void onSignOut();
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-sm font-semibold border border-slate-200 dark:border-slate-700 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenLandingPage}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-sm font-medium border border-slate-200 dark:border-slate-700 transition-colors"
+          >
+            <span>{isAr ? 'العودة للرئيسية' : 'Back to Home'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

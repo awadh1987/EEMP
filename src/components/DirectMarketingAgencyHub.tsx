@@ -41,6 +41,7 @@ import {
 
 interface DirectMarketingAgencyHubProps {
   uiLang: UiLanguage;
+  activeTenantSlug?: string;
   onOpenIdControlPanel: () => void;
   onNotifyFeedback: (fb: BrandedFeedbackState) => void;
 }
@@ -66,6 +67,7 @@ function fmtCurr(amount: number, currency = 'USD'): string {
 
 export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> = ({
   uiLang,
+  activeTenantSlug,
   onOpenIdControlPanel,
   onNotifyFeedback,
 }) => {
@@ -156,10 +158,15 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
     }
   };
 
+  const scopedTenantSlug = activeTenantSlug || '_platform';
+
   const fetchOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/direct/overview');
+      const res = await fetch(
+        `/api/direct/overview?tenantSlug=${encodeURIComponent(scopedTenantSlug)}`,
+        { headers: { 'X-Tenant-Slug': scopedTenantSlug } }
+      );
       const data = (await res.json()) as DirectAgencySnapshot;
       if (res.ok) {
         setSnapshot(data);
@@ -192,11 +199,11 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
     } finally {
       setLoading(false);
     }
-  }, [selectedDeskRequestId, chatCustomerId, portalCustomer]);
+  }, [scopedTenantSlug, selectedDeskRequestId, chatCustomerId, portalCustomer]);
 
   useEffect(() => {
     void fetchOverview();
-  }, []);
+  }, [scopedTenantSlug]);
 
   const selectedDeskRequest = useMemo(() => {
     return snapshot?.requests.find((r) => r.requestId === selectedDeskRequestId) || null;

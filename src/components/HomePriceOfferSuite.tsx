@@ -31,6 +31,10 @@ import {
   exportDirectProposalExcel,
   exportDirectProposalPdf,
 } from '../utils/directProposalExport';
+import {
+  DEFAULT_EEMP_WHATSAPP,
+  submitEempPriceOffer,
+} from '../utils/eempOffersClient';
 
 interface HomePriceOfferSuiteProps {
   scope: 'eemp' | 'tenant';
@@ -312,7 +316,7 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
           contactName: contactName.trim(),
           email: email.trim(),
           phone: phone.trim(),
-          whatsapp: whatsapp.trim() || phone.trim(),
+          whatsapp: whatsapp.trim() || phone.trim() || whatsappNumber?.trim() || DEFAULT_EEMP_WHATSAPP,
           industry: industry.trim() || 'Commercial',
           countryCity: countryCity.trim(),
           websiteUrl: websiteUrl.trim(),
@@ -331,6 +335,19 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
         setFormError(data?.error || (isAr ? 'تعذر إرسال الطلب.' : 'Failed to submit price offer request.'));
         return;
       }
+
+      // Sync direct price offer to EEMP PostgreSQL API without blocking primary flow
+      submitEempPriceOffer({
+        company_name: companyName.trim(),
+        contact_name: contactName.trim(),
+        email: email.trim(),
+        whatsapp: whatsapp.trim() || phone.trim() || whatsappNumber?.trim() || DEFAULT_EEMP_WHATSAPP,
+        tenant_slug: scope === 'eemp' ? '_platform' : tenantSlug,
+        currency,
+        notes: [projectTitle.trim(), budgetRange, deadlineDate, requirementsBrief.trim()]
+          .filter(Boolean)
+          .join(' | '),
+      }).catch((err) => console.warn('EEMP offer sync skipped:', err));
 
       // If client attached brief PDFs/photos, post them directly into the Request In-App Chat
       if (briefAttachments.length > 0 && data.customer?.customerId && data.request?.requestId) {

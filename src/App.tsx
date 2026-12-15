@@ -12,7 +12,7 @@ import {
   Headphones,
   X,
 } from 'lucide-react';
-import { auth, googleProvider } from './firebase';
+import { auth, googleProvider, isPlatformSuperAdminUser, PLATFORM_SUPER_ADMIN_EMAIL } from './firebase';
 import { DEFAULT_PRODUCTIONS } from './data/productions';
 import {
   createMarketingPlan,
@@ -639,6 +639,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [localGuestMode, setLocalGuestMode] = useState<boolean>(() => isLocalGuestActive());
   const [authLoading, setAuthLoading] = useState(false);
+  const isSuperAdmin = isPlatformSuperAdminUser(user);
 
   const [uiLang, setUiLang] = useState<UiLanguage>(() => loadStoredUiLanguage());
   const [viewMode, setViewMode] = useState<ViewLanguageMode>(() => loadLocalViewMode());
@@ -1061,6 +1062,7 @@ export default function App() {
     setMonthlyBudgetUsd(prod.defaultBudgetUsd);
     setTargetMarketsText(prod.targetMarkets.join(', '));
     setStrategistContext('');
+    setPendingGraphicSeed(null);
     setBannerMessage(null);
 
     const existingForProd = savedPlans.find((p) => p.productionSlug === prod.slug);
@@ -1652,14 +1654,26 @@ export default function App() {
     }
   }, []);
 
-  const handleUpdateAdminSettings = useCallback((next: StudioAdminSettings) => {
-    setAdminSettings(next);
-    try {
-      localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, []);
+  const handleUpdateAdminSettings = useCallback(
+    (next: StudioAdminSettings) => {
+      if (!isSuperAdmin) {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? `يتطلب هذا الإجراء تسجيل الدخول بحساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+            : `Super-admin authentication as ${PLATFORM_SUPER_ADMIN_EMAIL} is required.`
+        );
+        return;
+      }
+      setAdminSettings(next);
+      try {
+        localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [isSuperAdmin, showBanner, uiLang]
+  );
 
   const recordAuditEvent = useCallback(
     (action: string, details: string, severity: 'info' | 'warning' | 'critical' = 'info') => {
@@ -1724,6 +1738,15 @@ export default function App() {
   );
 
   const handleExportFullBackup = useCallback(() => {
+    if (!isSuperAdmin) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? `يتطلب تصدير النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+          : `Super-admin authentication as ${PLATFORM_SUPER_ADMIN_EMAIL} is required to export full backups.`
+      );
+      return;
+    }
     const snapshot = {
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -1772,10 +1795,20 @@ export default function App() {
     multiCampaignPlan,
     recordAuditEvent,
     showBanner,
+    isSuperAdmin,
   ]);
 
   const handleImportFullBackup = useCallback(
     (jsonText: string) => {
+      if (!isSuperAdmin) {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? `يتطلب استيراد النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+            : `Super-admin authentication as ${PLATFORM_SUPER_ADMIN_EMAIL} is required to restore backups.`
+        );
+        return;
+      }
       try {
         const parsed = JSON.parse(jsonText);
         if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
@@ -1808,7 +1841,7 @@ export default function App() {
         );
       }
     },
-    [handleUpdatePortalState, handleUpdateAdminSettings, handleSaveLeads, recordAuditEvent, showBanner, uiLang]
+    [handleUpdatePortalState, handleUpdateAdminSettings, handleSaveLeads, recordAuditEvent, showBanner, uiLang, isSuperAdmin]
   );
 
   const handleSubmitSalesInquiry = useCallback(
@@ -1991,16 +2024,20 @@ export default function App() {
     });
   }, []);
 
+  const activeTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
   const activeAudit = auditBySlug[selectedProduction.slug] || activePlan?.liveAudit || null;
 
   const refreshOpsSnapshot = useCallback(
-    async (tenantSlug = 'all', rangeDays = 30) => {
+    async (tenantSlug?: string, rangeDays = 30) => {
+      const targetSlug = tenantSlug || activeTenantSlug;
       try {
         const qs = new URLSearchParams({
-          tenantSlug,
+          tenantSlug: targetSlug,
           rangeDays: String(rangeDays),
         });
-        const res = await fetch(`/api/ops/overview?${qs.toString()}`);
+        const res = await fetch(`/api/ops/overview?${qs.toString()}`, {
+          headers: { 'X-Tenant-Slug': targetSlug },
+        });
         if (res.ok) {
           const data = (await res.json()) as OpsSuiteSnapshot;
           if (data && data.analytics && Array.isArray(data.templates)) {
@@ -2011,12 +2048,15 @@ export default function App() {
         // ignore transient refresh failure
       }
     },
-    []
+    [activeTenantSlug]
   );
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/commerce/snapshot')
+    const tenantHeaders = { 'X-Tenant-Slug': activeTenantSlug };
+    const tenantParam = encodeURIComponent(activeTenantSlug);
+
+    fetch(`/api/commerce/snapshot?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         const snap = data?.snapshot || data;
@@ -2028,7 +2068,7 @@ export default function App() {
         // Keep fallback initial snapshot if backend is still starting
       });
 
-    fetch('/api/platform/overview')
+    fetch(`/api/platform/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.tenants)) {
@@ -2039,7 +2079,7 @@ export default function App() {
         // Keep fallback platform snapshot if PostgreSQL is warming up
       });
 
-    fetch('/api/deals/overview')
+    fetch(`/api/deals/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.locations)) {
@@ -2050,7 +2090,7 @@ export default function App() {
         // Keep fallback deals snapshot while PostgreSQL warms up
       });
 
-    fetch('/api/ops/overview?tenantSlug=all&rangeDays=30')
+    fetch(`/api/ops/overview?tenantSlug=${tenantParam}&rangeDays=30`, { headers: tenantHeaders })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && data.analytics && Array.isArray(data.templates)) {
@@ -2063,7 +2103,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeTenantSlug]);
 
   // Lightweight live UI Visitor / Viewer telemetry tracker per EEMP & per tenant
   useEffect(() => {
@@ -2090,7 +2130,10 @@ export default function App() {
 
     fetch('/api/ops/analytics/track', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Tenant-Slug': targetTenantSlug,
+      },
       body: JSON.stringify({
         tenantSlug: targetTenantSlug,
         sessionId,
@@ -2173,7 +2216,10 @@ export default function App() {
 
   const refreshDealsSnapshot = useCallback(async () => {
     try {
-      const res = await fetch('/api/deals/overview');
+      const res = await fetch(
+        `/api/deals/overview?tenantSlug=${encodeURIComponent(activeTenantSlug)}`,
+        { headers: { 'X-Tenant-Slug': activeTenantSlug } }
+      );
       if (res.ok) {
         const data = (await res.json()) as DealsAndLocationsSnapshot;
         if (Array.isArray(data.locations)) {
@@ -2183,7 +2229,7 @@ export default function App() {
     } catch {
       // ignore transient refresh failure
     }
-  }, []);
+  }, [activeTenantSlug]);
 
   // Google Maps Platform Demo Key runtime quota listener (Tier 1 + Tier 2)
   useEffect(() => {
@@ -2538,8 +2584,10 @@ export default function App() {
           allTenants={allProductions}
           tenantBrand={brandsBySlug[selectedProduction.slug]}
           brandSettings={activeBrandSettings}
-          savedGraphics={savedGraphics}
-          locations={dealsSnapshot.locations}
+          savedGraphics={savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)}
+          locations={dealsSnapshot.locations.filter(
+            (l) => l.tenantSlug === selectedProduction.slug || l.tenantSlug === '_platform'
+          )}
           defaultCurrency={adminSettings.defaultCurrency}
           surfaceTheme={surfaceTheme}
           uiLang={uiLang}
@@ -2715,7 +2763,7 @@ export default function App() {
               allProductions={allProductions}
               brandIdentity={brandsBySlug[selectedProduction.slug] || null}
               eempBrand={activeBrandSettings}
-              savedGraphics={savedGraphics}
+              savedGraphics={savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)}
               initialSeed={pendingGraphicSeed}
               uiLang={uiLang}
               onSelectProduction={handleSelectProduction}
@@ -2812,7 +2860,7 @@ export default function App() {
               productions={allProductions}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
-              onRefresh={() => refreshOpsSnapshot('all', 30)}
+              onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
               onNotify={showBanner}
             />
           ) : workspaceView === 'backupsHub' ? (
@@ -2823,7 +2871,7 @@ export default function App() {
               productions={allProductions}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
-              onRefresh={() => refreshOpsSnapshot('all', 30)}
+              onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
               onFeedback={setBrandedFeedback}
               onNotify={showBanner}
             />
@@ -2834,7 +2882,7 @@ export default function App() {
               selectedProduction={selectedProduction}
               uiLang={uiLang}
               onLaunchTemplate={handleLaunchAiTemplate}
-              onRefresh={() => refreshOpsSnapshot('all', 30)}
+              onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
               onFeedback={setBrandedFeedback}
               onNotify={showBanner}
             />
@@ -2848,12 +2896,14 @@ export default function App() {
           ) : workspaceView === 'directAgency' ? (
             <DirectMarketingAgencyHub
               uiLang={uiLang}
+              activeTenantSlug={selectedProduction.slug}
               onOpenIdControlPanel={() => setWorkspaceView('idControlHub')}
               onNotifyFeedback={setBrandedFeedback}
             />
           ) : workspaceView === 'idControlHub' ? (
             <UniversalIdControlPanel
               uiLang={uiLang}
+              activeTenantSlug={selectedProduction.slug}
               onOpenDirectAgency={() => setWorkspaceView('directAgency')}
               onNotifyFeedback={setBrandedFeedback}
             />
@@ -2873,7 +2923,11 @@ export default function App() {
                 learningHubs: Object.keys(learningHubsBySlug).length,
                 manuals: Object.keys(manualsBySlug).length,
               }}
-              currentUserEmail={user?.email || activeAdminProfile.email || 'awadh.a.1987@gmail.com'}
+              currentUserEmail={isSuperAdmin && user?.email ? user.email : ''}
+              isAuthenticatedAdmin={isSuperAdmin}
+              authUserEmail={user && !user.isAnonymous ? user.email || '' : ''}
+              isAnonymousSession={Boolean(user?.isAnonymous) || localGuestMode}
+              authLoading={authLoading}
               uiLang={uiLang}
               surfaceTheme={surfaceTheme}
               accentTheme={accentTheme}
@@ -2882,6 +2936,8 @@ export default function App() {
               tenantLightLineOverrides={tenantLightLineOverrides}
               onUpdateAdminSettings={handleUpdateAdminSettings}
               onSetAdminToken={setAdminToken}
+              onSignInWithGoogle={handleSignIn}
+              onSignOut={handleSignOut}
               onChangeUiLang={setUiLang}
               onChangeSurfaceTheme={setSurfaceTheme}
               onChangeAccentTheme={setAccentTheme}

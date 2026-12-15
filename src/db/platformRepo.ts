@@ -403,42 +403,77 @@ export async function getPlatformSnapshot(tenantFilter?: string): Promise<Platfo
   try {
     await ensurePlatformSeeded();
 
-    const tenantsRows = await db.select().from(eempTenants).orderBy(desc(eempTenants.createdAt));
-    const usersRows = tenantFilter && tenantFilter !== 'all'
+    const scopedSlug = tenantFilter && tenantFilter !== 'all' ? tenantFilter.trim() : null;
+
+    const tenantsRows = scopedSlug
+      ? await db
+          .select()
+          .from(eempTenants)
+          .where(eq(eempTenants.slug, scopedSlug))
+          .orderBy(desc(eempTenants.createdAt))
+      : await db.select().from(eempTenants).orderBy(desc(eempTenants.createdAt));
+
+    const usersRows = scopedSlug
       ? await db
           .select()
           .from(eempUsers)
-          .where(eq(eempUsers.tenantSlug, tenantFilter))
+          .where(eq(eempUsers.tenantSlug, scopedSlug))
           .orderBy(desc(eempUsers.createdAt))
       : await db.select().from(eempUsers).orderBy(desc(eempUsers.createdAt));
 
-    const channelsRows = await db
-      .select()
-      .from(eempCommChannels)
-      .orderBy(eempCommChannels.tenantSlug, eempCommChannels.channelType);
+    const channelsRows = scopedSlug
+      ? await db
+          .select()
+          .from(eempCommChannels)
+          .where(eq(eempCommChannels.tenantSlug, scopedSlug))
+          .orderBy(eempCommChannels.tenantSlug, eempCommChannels.channelType)
+      : await db
+          .select()
+          .from(eempCommChannels)
+          .orderBy(eempCommChannels.tenantSlug, eempCommChannels.channelType);
 
-    const messagesRows = await db
-      .select()
-      .from(eempCommMessages)
-      .orderBy(desc(eempCommMessages.createdAt))
-      .limit(80);
+    const messagesRows = scopedSlug
+      ? await db
+          .select()
+          .from(eempCommMessages)
+          .where(eq(eempCommMessages.tenantSlug, scopedSlug))
+          .orderBy(desc(eempCommMessages.createdAt))
+          .limit(80)
+      : await db
+          .select()
+          .from(eempCommMessages)
+          .orderBy(desc(eempCommMessages.createdAt))
+          .limit(80);
 
-    const webhooksRows = await db
-      .select()
-      .from(eempWebhooks)
-      .orderBy(desc(eempWebhooks.createdAt));
+    const webhooksRows = scopedSlug
+      ? await db
+          .select()
+          .from(eempWebhooks)
+          .where(eq(eempWebhooks.tenantSlug, scopedSlug))
+          .orderBy(desc(eempWebhooks.createdAt))
+      : await db.select().from(eempWebhooks).orderBy(desc(eempWebhooks.createdAt));
 
-    const deliveriesRows = await db
-      .select()
-      .from(eempWebhookDeliveries)
-      .orderBy(desc(eempWebhookDeliveries.createdAt))
-      .limit(60);
+    const deliveriesRows = scopedSlug
+      ? await db
+          .select()
+          .from(eempWebhookDeliveries)
+          .where(eq(eempWebhookDeliveries.tenantSlug, scopedSlug))
+          .orderBy(desc(eempWebhookDeliveries.createdAt))
+          .limit(60)
+      : await db
+          .select()
+          .from(eempWebhookDeliveries)
+          .orderBy(desc(eempWebhookDeliveries.createdAt))
+          .limit(60);
 
-    const docsRows = await db
-      .select()
-      .from(eempDocuments)
-      .orderBy(desc(eempDocuments.createdAt))
-      .limit(60);
+    const docsRows = scopedSlug
+      ? await db
+          .select()
+          .from(eempDocuments)
+          .where(eq(eempDocuments.tenantSlug, scopedSlug))
+          .orderBy(desc(eempDocuments.createdAt))
+          .limit(60)
+      : await db.select().from(eempDocuments).orderBy(desc(eempDocuments.createdAt)).limit(60);
 
     const tenants: PlatformTenantRecord[] = tenantsRows.map((r) => ({
       id: r.id,
@@ -841,27 +876,43 @@ export async function createWebhookRecord(input: {
   }
 }
 
-export async function toggleWebhookRecord(id: number, isActive: boolean): Promise<void> {
+export async function toggleWebhookRecord(
+  id: number,
+  isActive: boolean,
+  tenantSlug?: string
+): Promise<void> {
   try {
-    await db.update(eempWebhooks).set({ isActive }).where(eq(eempWebhooks.id, id));
+    const cond =
+      tenantSlug && tenantSlug !== 'all'
+        ? and(eq(eempWebhooks.id, id), eq(eempWebhooks.tenantSlug, tenantSlug))
+        : eq(eempWebhooks.id, id);
+    await db.update(eempWebhooks).set({ isActive }).where(cond);
   } catch (error) {
     console.error('Toggle webhook failed:', error);
     throw new Error('Failed to update webhook status.', { cause: error });
   }
 }
 
-export async function deleteWebhookRecord(id: number): Promise<void> {
+export async function deleteWebhookRecord(id: number, tenantSlug?: string): Promise<void> {
   try {
-    await db.delete(eempWebhooks).where(eq(eempWebhooks.id, id));
+    const cond =
+      tenantSlug && tenantSlug !== 'all'
+        ? and(eq(eempWebhooks.id, id), eq(eempWebhooks.tenantSlug, tenantSlug))
+        : eq(eempWebhooks.id, id);
+    await db.delete(eempWebhooks).where(cond);
   } catch (error) {
     console.error('Delete webhook failed:', error);
     throw new Error('Failed to remove webhook endpoint.', { cause: error });
   }
 }
 
-export async function getWebhookById(id: number) {
+export async function getWebhookById(id: number, tenantSlug?: string) {
   try {
-    const [row] = await db.select().from(eempWebhooks).where(eq(eempWebhooks.id, id)).limit(1);
+    const cond =
+      tenantSlug && tenantSlug !== 'all'
+        ? and(eq(eempWebhooks.id, id), eq(eempWebhooks.tenantSlug, tenantSlug))
+        : eq(eempWebhooks.id, id);
+    const [row] = await db.select().from(eempWebhooks).where(cond).limit(1);
     return row || null;
   } catch (error) {
     console.error('Get webhook failed:', error);
@@ -981,9 +1032,13 @@ export async function upsertTenantUserProfile(input: {
   }
 }
 
-export async function deleteTenantUser(id: number): Promise<void> {
+export async function deleteTenantUser(id: number, tenantSlug?: string): Promise<void> {
   try {
-    await db.delete(eempUsers).where(eq(eempUsers.id, id));
+    const cond =
+      tenantSlug && tenantSlug !== 'all'
+        ? and(eq(eempUsers.id, id), eq(eempUsers.tenantSlug, tenantSlug))
+        : eq(eempUsers.id, id);
+    await db.delete(eempUsers).where(cond);
   } catch (error) {
     console.error('Delete user failed:', error);
     throw new Error('Failed to remove user account.', { cause: error });
@@ -1024,9 +1079,13 @@ export async function createDocumentLog(input: {
   }
 }
 
-export async function deleteDocumentLog(id: number): Promise<void> {
+export async function deleteDocumentLog(id: number, tenantSlug?: string): Promise<void> {
   try {
-    await db.delete(eempDocuments).where(eq(eempDocuments.id, id));
+    const cond =
+      tenantSlug && tenantSlug !== 'all'
+        ? and(eq(eempDocuments.id, id), eq(eempDocuments.tenantSlug, tenantSlug))
+        : eq(eempDocuments.id, id);
+    await db.delete(eempDocuments).where(cond);
   } catch (error) {
     console.error('Delete document log failed:', error);
     throw new Error('Failed to delete document record.', { cause: error });

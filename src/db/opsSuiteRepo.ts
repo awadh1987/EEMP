@@ -743,13 +743,20 @@ export async function upsertBackupPolicy(input: {
   return mapPolicyRow(created);
 }
 
-export async function getBackupPayloadForDownload(id: number): Promise<{
+export async function getBackupPayloadForDownload(
+  id: number,
+  tenantSlug?: string
+): Promise<{
   backup: BackupRecordItem;
   payloadJson: string;
   integrityValid: boolean;
 } | null> {
   await ensureOpsSuiteSeeded();
-  const [row] = await db.select().from(eempBackups).where(eq(eempBackups.id, id)).limit(1);
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempBackups.id, id), eq(eempBackups.tenantSlug, tenantSlug))
+      : eq(eempBackups.id, id);
+  const [row] = await db.select().from(eempBackups).where(cond).limit(1);
   if (!row) return null;
   const computedHash = crypto.createHash('sha256').update(row.payloadJson).digest('hex');
   return {
@@ -846,10 +853,14 @@ export async function restoreBackupSnapshot(
   };
 }
 
-export async function deleteBackupById(id: number): Promise<boolean> {
+export async function deleteBackupById(id: number, tenantSlug?: string): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempBackups.id, id), eq(eempBackups.tenantSlug, tenantSlug))
+      : eq(eempBackups.id, id);
   const deleted = await db
     .delete(eempBackups)
-    .where(eq(eempBackups.id, id))
+    .where(cond)
     .returning({ id: eempBackups.id });
   return deleted.length > 0;
 }
@@ -950,10 +961,14 @@ export async function incrementTemplateUsage(id: number): Promise<AiTemplateItem
   return updated ? mapTemplateRow(updated) : null;
 }
 
-export async function deleteAiTemplate(id: number): Promise<boolean> {
+export async function deleteAiTemplate(id: number, tenantSlug?: string): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempAiTemplates.id, id), eq(eempAiTemplates.tenantSlug, tenantSlug))
+      : eq(eempAiTemplates.id, id);
   const deleted = await db
     .delete(eempAiTemplates)
-    .where(eq(eempAiTemplates.id, id))
+    .where(cond)
     .returning({ id: eempAiTemplates.id });
   return deleted.length > 0;
 }
@@ -975,26 +990,44 @@ export async function getOpsSuiteSnapshot(
   // Always enforce the 1-week cleaner whenever overview loads
   await runBackupSevenDayCleaner();
 
-  const filterSlug = tenantSlug && tenantSlug !== 'all' ? tenantSlug : null;
+  const filterSlug = tenantSlug && tenantSlug !== 'all' ? tenantSlug.trim() : null;
 
   const [analytics, history, allBackups, allPolicies, allTemplates] = await Promise.all([
     getVisitorAnalyticsSummary(filterSlug || 'all', rangeDays),
     listHistoryRecords(filterSlug || 'all', 120),
-    db.select().from(eempBackups).orderBy(desc(eempBackups.createdAt)).limit(60),
-    db.select().from(eempBackupPolicies).orderBy(eempBackupPolicies.id),
-    db.select().from(eempAiTemplates).orderBy(desc(eempAiTemplates.isFeatured), desc(eempAiTemplates.usageCount), eempAiTemplates.id),
+    filterSlug
+      ? db
+          .select()
+          .from(eempBackups)
+          .where(eq(eempBackups.tenantSlug, filterSlug))
+          .orderBy(desc(eempBackups.createdAt))
+          .limit(60)
+      : db.select().from(eempBackups).orderBy(desc(eempBackups.createdAt)).limit(60),
+    filterSlug
+      ? db
+          .select()
+          .from(eempBackupPolicies)
+          .where(eq(eempBackupPolicies.tenantSlug, filterSlug))
+          .orderBy(eempBackupPolicies.id)
+      : db.select().from(eempBackupPolicies).orderBy(eempBackupPolicies.id),
+    filterSlug
+      ? db
+          .select()
+          .from(eempAiTemplates)
+          .where(or(eq(eempAiTemplates.tenantSlug, filterSlug), eq(eempAiTemplates.tenantSlug, '_platform')))
+          .orderBy(desc(eempAiTemplates.isFeatured), desc(eempAiTemplates.usageCount), eempAiTemplates.id)
+      : db
+          .select()
+          .from(eempAiTemplates)
+          .orderBy(desc(eempAiTemplates.isFeatured), desc(eempAiTemplates.usageCount), eempAiTemplates.id),
   ]);
 
   return {
     analytics,
     history,
-    backups: allBackups
-      .filter((b) => !filterSlug || b.tenantSlug === filterSlug || b.tenantSlug === '_platform')
-      .map(mapBackupRow),
+    backups: allBackups.map(mapBackupRow),
     backupPolicies: allPolicies.map(mapPolicyRow),
-    templates: allTemplates
-      .filter((t) => !filterSlug || t.tenantSlug === filterSlug || t.tenantSlug === '_platform')
-      .map(mapTemplateRow),
+    templates: allTemplates.map(mapTemplateRow),
     cleanerMeta: {
       retentionDays: ONE_WEEK_DAYS,
       lastSweepAt: lastSweptAtIso,

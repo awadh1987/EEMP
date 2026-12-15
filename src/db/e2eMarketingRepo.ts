@@ -841,7 +841,8 @@ export async function updateCalendarPost(
     titleAr: string;
     captionEn: string;
     captionAr: string;
-  }>
+  }>,
+  tenantSlug?: string
 ): Promise<ContentCalendarItem | null> {
   const values: Record<string, unknown> = { updatedAt: new Date() };
   if (patch.status) values.status = patch.status;
@@ -858,10 +859,15 @@ export async function updateCalendarPost(
     values.engagementScore = 92;
   }
 
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempContentCalendar.id, id), eq(eempContentCalendar.tenantSlug, tenantSlug))
+      : eq(eempContentCalendar.id, id);
+
   const [updated] = await db
     .update(eempContentCalendar)
     .set(values)
-    .where(eq(eempContentCalendar.id, id))
+    .where(cond)
     .returning();
 
   if (!updated) return null;
@@ -878,10 +884,14 @@ export async function updateCalendarPost(
   return mapCalendarRow(updated);
 }
 
-export async function deleteCalendarPost(id: number): Promise<boolean> {
+export async function deleteCalendarPost(id: number, tenantSlug?: string): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempContentCalendar.id, id), eq(eempContentCalendar.tenantSlug, tenantSlug))
+      : eq(eempContentCalendar.id, id);
   const deleted = await db
     .delete(eempContentCalendar)
-    .where(eq(eempContentCalendar.id, id))
+    .where(cond)
     .returning({ id: eempContentCalendar.id });
   return deleted.length > 0;
 }
@@ -930,12 +940,17 @@ export async function createAutomationWorkflow(input: {
 
 export async function updateAutomationWorkflowStatus(
   id: number,
-  status: WorkflowStatus
+  status: WorkflowStatus,
+  tenantSlug?: string
 ): Promise<AutomationWorkflowItem | null> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempAutomationWorkflows.id, id), eq(eempAutomationWorkflows.tenantSlug, tenantSlug))
+      : eq(eempAutomationWorkflows.id, id);
   const [updated] = await db
     .update(eempAutomationWorkflows)
     .set({ status, updatedAt: new Date() })
-    .where(eq(eempAutomationWorkflows.id, id))
+    .where(cond)
     .returning();
 
   if (!updated) return null;
@@ -944,12 +959,17 @@ export async function updateAutomationWorkflowStatus(
 
 export async function executeAutomationWorkflowRun(
   id: number,
-  actorName?: string
+  actorName?: string,
+  tenantSlug?: string
 ): Promise<AutomationWorkflowItem | null> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempAutomationWorkflows.id, id), eq(eempAutomationWorkflows.tenantSlug, tenantSlug))
+      : eq(eempAutomationWorkflows.id, id);
   const [existing] = await db
     .select()
     .from(eempAutomationWorkflows)
-    .where(eq(eempAutomationWorkflows.id, id))
+    .where(cond)
     .limit(1);
 
   if (!existing) return null;
@@ -968,7 +988,7 @@ export async function executeAutomationWorkflowRun(
       lastRunAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(eq(eempAutomationWorkflows.id, id))
+    .where(cond)
     .returning();
 
   await logE2eHistory({
@@ -984,10 +1004,14 @@ export async function executeAutomationWorkflowRun(
   return mapWorkflowRow(updated);
 }
 
-export async function deleteAutomationWorkflow(id: number): Promise<boolean> {
+export async function deleteAutomationWorkflow(id: number, tenantSlug?: string): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempAutomationWorkflows.id, id), eq(eempAutomationWorkflows.tenantSlug, tenantSlug))
+      : eq(eempAutomationWorkflows.id, id);
   const deleted = await db
     .delete(eempAutomationWorkflows)
-    .where(eq(eempAutomationWorkflows.id, id))
+    .where(cond)
     .returning({ id: eempAutomationWorkflows.id });
   return deleted.length > 0;
 }
@@ -1037,10 +1061,14 @@ export async function createMarketIntel(input: {
   return mapIntelRow(created);
 }
 
-export async function deleteMarketIntel(id: number): Promise<boolean> {
+export async function deleteMarketIntel(id: number, tenantSlug?: string): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempMarketIntel.id, id), eq(eempMarketIntel.tenantSlug, tenantSlug))
+      : eq(eempMarketIntel.id, id);
   const deleted = await db
     .delete(eempMarketIntel)
-    .where(eq(eempMarketIntel.id, id))
+    .where(cond)
     .returning({ id: eempMarketIntel.id });
   return deleted.length > 0;
 }
@@ -1103,7 +1131,8 @@ export async function updateMarketingExperiment(
     spendUsd: number;
     revenueUsd: number;
     winnerNotes: string;
-  }>
+  }>,
+  tenantSlug?: string
 ): Promise<MarketingExperimentItem | null> {
   const values: Record<string, unknown> = { updatedAt: new Date() };
   if (patch.status) values.status = patch.status;
@@ -1115,10 +1144,15 @@ export async function updateMarketingExperiment(
   if (typeof patch.revenueUsd === 'number') values.revenueUsd = patch.revenueUsd;
   if (typeof patch.winnerNotes === 'string') values.winnerNotes = patch.winnerNotes;
 
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempMarketingExperiments.id, id), eq(eempMarketingExperiments.tenantSlug, tenantSlug))
+      : eq(eempMarketingExperiments.id, id);
+
   const [updated] = await db
     .update(eempMarketingExperiments)
     .set(values)
-    .where(eq(eempMarketingExperiments.id, id))
+    .where(cond)
     .returning();
 
   if (!updated) return null;
@@ -1135,10 +1169,14 @@ export async function updateMarketingExperiment(
   return mapExperimentRow(updated);
 }
 
-export async function deleteMarketingExperiment(id: number): Promise<boolean> {
+export async function deleteMarketingExperiment(id: number, tenantSlug?: string): Promise<boolean> {
+  const cond =
+    tenantSlug && tenantSlug !== 'all'
+      ? and(eq(eempMarketingExperiments.id, id), eq(eempMarketingExperiments.tenantSlug, tenantSlug))
+      : eq(eempMarketingExperiments.id, id);
   const deleted = await db
     .delete(eempMarketingExperiments)
-    .where(eq(eempMarketingExperiments.id, id))
+    .where(cond)
     .returning({ id: eempMarketingExperiments.id });
   return deleted.length > 0;
 }
