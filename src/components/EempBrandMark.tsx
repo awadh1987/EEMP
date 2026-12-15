@@ -1,0 +1,98 @@
+import React from 'react';
+import type { EempBrandSettings } from '../types/enterpriseStudio';
+import type { UiLanguage } from '../i18n/uiStrings';
+import { isSafeImageDataUrl } from '../utils/imageUpload';
+
+interface EempBrandMarkProps {
+  brand: EempBrandSettings;
+  uiLang: UiLanguage;
+  size?: 'sm' | 'md' | 'lg';
+  showTagline?: boolean;
+  iconOnly?: boolean;
+}
+
+export const EempBrandMark: React.FC<EempBrandMarkProps> = ({
+  brand,
+  uiLang,
+  size = 'md',
+  showTagline = false,
+  iconOnly = false,
+}) => {
+  const isAr = uiLang === 'ar';
+  const name = isAr ? brand.brandNameAr : brand.brandNameEn;
+  const tagline = isAr ? brand.taglineAr : brand.taglineEn;
+  const primaryHex =
+    brand.primaryColorHex && brand.primaryColorHex !== '#0f766e'
+      ? brand.primaryColorHex
+      : '#f59e0b';
+  const secondaryHex =
+    brand.secondaryColorHex && brand.secondaryColorHex !== '#0f172a'
+      ? brand.secondaryColorHex
+      : '#0e0d0b';
+
+  const boxSize =
+    size === 'sm' ? 'w-9 h-9 rounded-xl' : size === 'lg' ? 'w-12 h-12 rounded-2xl' : 'w-10 h-10 rounded-xl';
+  const titleSize =
+    size === 'sm' ? 'text-sm' : size === 'lg' ? 'text-lg' : 'text-[15px]';
+
+  return (
+    <div className="group inline-flex items-center gap-2.5 min-w-0">
+      <div
+        className={`${boxSize} eemp-logo-luminous shrink-0 overflow-hidden flex items-center justify-center border border-amber-500/75 shadow-sm`}
+        style={{
+          backgroundColor: isSafeImageDataUrl(brand.customLogoDataUrl)
+            ? undefined
+            : secondaryHex,
+        }}
+      >
+        {isSafeImageDataUrl(brand.customLogoDataUrl) ? (
+          <img
+            src={brand.customLogoDataUrl}
+            alt={name}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <svg
+            viewBox="0 0 64 64"
+            className="w-7 h-7 transition-transform duration-200 group-hover:scale-105"
+            aria-hidden="true"
+          >
+            <path
+              d="M15 19h18M15 32h13M15 45h18M15 19v26"
+              fill="none"
+              stroke="#f5f2eb"
+              strokeWidth="4.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M35 45l14-26M40 19h9v9"
+              fill="none"
+              stroke={primaryHex}
+              strokeWidth="3.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <circle cx="49" cy="44" r="3.2" fill={primaryHex} />
+          </svg>
+        )}
+      </div>
+
+      {!iconOnly && (
+        <div className="min-w-0 leading-tight">
+          <span
+            className={`block font-display font-bold tracking-tight text-slate-900 dark:text-[#f5f2eb] truncate whitespace-nowrap ${titleSize}`}
+          >
+            {name}
+          </span>
+          {showTagline && tagline && (
+            <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              {tagline}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,31 @@
+[
+  {
+    "id": "pusr_1797350691825_508609a4",
+    "email": "smoke.test@eemp-verify.local",
+    "fullName": "Smoke Test Client",
+    "jobTitle": "Client Stakeholder",
+    "companyName": "EEMP Verify Co",
+    "whatsapp": "+966500000000",
+    "city": "Riyadh",
+    "tenantSlug": "oxengl",
+    "tier": "growth",
+    "avatarDataUrl": "",
+    "bio": "",
+    "preferredLang": "en",
+    "securityQuestion": "In what city were you born?",
+    "securityAnswerHash": "2498820f0fb89e4e2084e7c95a366a9f:3e15348f0248c2788809cb77fcec8791a51cd6cf721b3b78c3f1d17dcdda2b5eeaa95c62656bff94deac6cb02098bedf47f7e428f274bd563444873c67f52cab",
+    "passwordHash": "5a492405e1a45ed95facd74a5b80c81a:c5e6b904ee8d428e91ed6499eca360f9f1dfb91b8dcdf7d48616630f085f82a4fc65dc9611e8273f8c206aaae9691722c575dce496df0a4826e2e152788a751f",
+    "tokenVersion": 1,
+    "recoveryCodeHash": null,
+    "recoveryCodeExpiresAtMs": null,
+    "notifications": {
+      "emailUpdates": true,
+      "whatsappAlerts": true,
+      "invoiceReminders": true,
+      "campaignReports": true
+    },
+    "status": "active",
+    "createdAtMs": 1797350691825,
+    "lastLoginAtMs": 1797350691825
+  }
+]

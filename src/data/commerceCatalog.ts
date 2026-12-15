@@ -1,0 +1,195 @@
+import type {
+  ChartOfAccountItem,
+  OneTimePackageCatalogItem,
+  PaymentMethodConfig,
+} from '../types/enterpriseOps';
+
+export const ONE_TIME_PACKAGE_CATALOG: OneTimePackageCatalogItem[] = [
+  {
+    id: 'otp_brand_kit',
+    code: 'OT-BRAND-01',
+    nameEn: 'Complete Brand Identity & Official Docs Kit',
+    nameAr: 'حزمة الهوية البصرية الكاملة والوثائق الرسمية',
+    taglineEn: 'One-time engagement · No recurring subscription',
+    taglineAr: 'مشروع لمرة واحدة · بدون اشتراك شهري',
+    priceUsd: 1250,
+    deliveryDays: 7,
+    depositPercent: 50,
+    deliverablesEn: [
+      'Master vector logo system, favicons & bilingual brand guidelines',
+      'A4 Letterhead, Commercial Proposal & Invoice templates (EN/AR)',
+      'Email signatures & 8-slide executive pitch deck architecture',
+      'Dedicated client handoff portal subdomain for 12 months',
+    ],
+    deliverablesAr: [
+      'نظام شعارات فيكتور متكامل وأيقونات ودليل هوية ثنائي اللغة',
+      'قوالب الورق الرسمي A4 والعرض التجاري والفاتورة بالعربية والإنجليزية',
+      'توقيعات البريد الإلكتروني وهيكل عرض استثماري من 8 شرائح',
+      'نطاق فرعي مخصص لتسليم الملفات للعميل لمدة 12 شهراً',
+    ],
+  },
+  {
+    id: 'otp_launch_campaign',
+    code: 'OT-LAUNCH-02',
+    nameEn: '30-Day Launch Campaign & AI Media Pack',
+    nameAr: 'حملة إطلاق 30 يوماً وحزمة الميديا الإعلانية',
+    taglineEn: 'Best for product launches, events & seasonal offers',
+    taglineAr: 'الأمثل لإطلاق المنتجات والمواسم والعروض الكبرى',
+    priceUsd: 1850,
+    deliveryDays: 10,
+    depositPercent: 50,
+    highlighted: true,
+    deliverablesEn: [
+      'Full bilingual marketing strategy & live website SEO audit',
+      '12 multi-format AI campaign graphics & 2 promo video reels',
+      '7-network paid ad copy matrix & WhatsApp sales funnel scripts',
+      '1-click ZIP media package ready for X, Instagram, TikTok & Meta',
+    ],
+    deliverablesAr: [
+      'خطة تسويقية ثنائية اللغة مع فحص سيو شامل للموقع المباشر',
+      '12 تصميماً إعلانياً متعدد المقاسات وفيديوهان ترويجيان بالذكاء الاصطناعي',
+      'مصفوفة إعلانات لـ 7 منصات ونصوص مبيعات واتساب جاهزة',
+      'حزمة وسائط مضغوطة ZIP جاهزة للنشر على إكس وإنستغرام وتيك توك وميتا',
+    ],
+  },
+  {
+    id: 'otp_audit_manual',
+    code: 'OT-DOCS-03',
+    nameEn: 'Website Audit, User Manual & Public Academy',
+    nameAr: 'تدقيق الموقع ودليل المستخدم والأكاديمية العامة',
+    taglineEn: 'Fixed-price documentation & growth conversion audit',
+    taglineAr: 'توثيق احترافي وتدقيق نمو بسعر ثابت لمرة واحدة',
+    priceUsd: 890,
+    deliveryDays: 5,
+    depositPercent: 100,
+    deliverablesEn: [
+      'Technical & messaging audit across desktop and mobile journeys',
+      'Standalone bilingual HTML/PDF User Manual & SOP playbook',
+      'Interactive Public Learning microsite for customer onboarding',
+      'Voiceover walkthrough scripts in Arabic and English',
+    ],
+    deliverablesAr: [
+      'تدقيق تقني وتسويقي شامل لرحلة المستخدم على الحاسوب والجوال',
+      'دليل مستخدم وإجراءات تشغيل ثنائي اللغة بصيغة HTML وPDF',
+      'بوابة تعليم عام تفاعلية لتأهيل العملاء والزوار',
+      'نصوص شرح صوتي احترافية باللغتين العربية والإنجليزية',
+    ],
+  },
+  {
+    id: 'otp_turnkey_enterprise',
+    code: 'OT-TURNKEY-04',
+    nameEn: 'Turnkey Enterprise Launch Bundle',
+    nameAr: 'باقة الإطلاق المؤسسي الشاملة (مرة واحدة)',
+    taglineEn: 'Full Brand + Media + Campaign + Custom Subdomain Suite',
+    taglineAr: 'الهوية + الميديا + الحملات + النطاقات الفرعية في عقد واحد',
+    priceUsd: 3600,
+    deliveryDays: 14,
+    depositPercent: 40,
+    deliverablesEn: [
+      'Complete Brand Identity, Official Stationery & Pitch Deck',
+      'Full 90-day Bilingual Marketing Plan + Multi-Campaign Ads',
+      '20 Pro 2K Graphics, 4 Commercial Videos & Voiceover Kit',
+      'Custom Domain & Subdomain Hierarchy Setup + 60-Day Advisory',
+    ],
+    deliverablesAr: [
+      'هوية بصرية كاملة وقرطاسية رسمية وعرض تقديمي تنفيذي',
+      'خطة تسويقية لـ 90 يوماً وحملات إعلانية مدفوعة متعددة القنوات',
+      '20 تصميماً بدقة 2K و4 فيديوهات إعلانية وحزمة تعليق صوتي',
+      'تجهيز النطاقات والنطاقات الفرعية المخصصة مع استشارات لـ 60 يوماً',
+    ],
+  },
+];
+
+export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
+  {
+    id: 'card_gateway',
+    nameEn: 'Credit / Debit Card (Hosted Checkout)',
+    nameAr: 'بطاقة ائتمان / خصم (دفع آمن)',
+    subtitleEn: 'Visa, Mastercard, Amex · Tokenized Checkout',
+    subtitleAr: 'فيزا، ماستركارد، أميكس · بوابة دفع مشفرة',
+    settlementWindowEn: 'Instant activation',
+    settlementWindowAr: 'تفعيل فوري',
+    feePercent: 2.9,
+    enabled: true,
+    instructionsEn:
+      'Tokenized hosted checkout intent (PCI-safe, no raw card numbers stored). Supports Stripe / PayTabs live webhook keys when configured on the server.',
+    instructionsAr:
+      'دفع إلكتروني مشفر وآمن بدون حفظ أرقام البطاقات، ويدعم ربط بوابات Stripe وPayTabs عبر خادم المنصة.',
+  },
+  {
+    id: 'mada_apple_pay',
+    nameEn: 'Mada / Apple Pay / STC Pay (GCC)',
+    nameAr: 'مدى / Apple Pay / STC Pay (الخليج)',
+    subtitleEn: 'Instant KSA & GCC local rail settlement',
+    subtitleAr: 'تسوية فورية داخل السعودية والخليج',
+    settlementWindowEn: 'Instant activation',
+    settlementWindowAr: 'تفعيل فوري',
+    feePercent: 1.75,
+    enabled: true,
+    instructionsEn:
+      'Optimized for Saudi Arabia & GCC corporate cards via Moyasar / Tap Payments rail with automatic SAR VAT invoicing.',
+    instructionsAr:
+      'مخصص لبطاقات مدى ومدفوعات الخليج مع إصدار فواتير ضريبية فورية بالريال السعودي أو الدولار.',
+  },
+  {
+    id: 'bank_transfer',
+    nameEn: 'Bank Wire / Local GCC & Yemen Transfer',
+    nameAr: 'تحويل بنكي / الحوالات المحلية (الكريمي / الراجحي)',
+    subtitleEn: 'Al-Rajhi, Emirates NBD, Al-Kuraimi Islamic Bank',
+    subtitleAr: 'مصرف الراجحي، بنك الإمارات دبي، بنك الكريمي',
+    settlementWindowEn: 'Verified within 2–6 hours',
+    settlementWindowAr: 'توثيق خلال 2–6 ساعات',
+    feePercent: 0,
+    enabled: true,
+    instructionsEn:
+      'Zero gateway fees. Enter your wire / Al-Kuraimi transfer reference number to auto-issue a receipt and trigger instant provisional workspace activation.',
+    instructionsAr:
+      'بدون عمولة بوابة دفع. أدخل رقم مرجع الحوالة أو التحويل البنكي لإصدار إيصال رسمي وتفعيل مساحة العمل فوراً.',
+  },
+  {
+    id: 'usdt_trc20',
+    nameEn: 'USDT (TRC-20) Digital Settlement',
+    nameAr: 'تسوية رقمية USDT (TRC-20)',
+    subtitleEn: 'Borderless instant USD stablecoin settlement',
+    subtitleAr: 'تحويل دولي فوري بدون قيود بنكية',
+    settlementWindowEn: 'Instant (10–60 sec)',
+    settlementWindowAr: 'فوري (10–60 ثانية)',
+    feePercent: 0.5,
+    enabled: true,
+    instructionsEn:
+      'Provide the TRC-20 transaction hash (TXID) for automated accounting reconciliation in USD.',
+    instructionsAr:
+      'أدخل رقم المعاملة (TXID) على شبكة TRC-20 للمطابقة المحاسبية الفورية بالدولار الأمريكي.',
+  },
+  {
+    id: 'corporate_po',
+    nameEn: 'Corporate Purchase Order (Net-15 Invoice)',
+    nameAr: 'أمر شراء مؤسسي (فاتورة آجلة 15 يوماً)',
+    subtitleEn: 'For approved enterprises, agencies & holding groups',
+    subtitleAr: 'للشركات المعتمدة والمؤسسات والوكالات الكبرى',
+    settlementWindowEn: 'Net-15 invoice terms',
+    settlementWindowAr: 'سداد خلال 15 يوماً',
+    feePercent: 0,
+    enabled: true,
+    instructionsEn:
+      'Generates a formal Net-15 Accounts Receivable tax invoice and immediately provisions your workspace and subdomains.',
+    instructionsAr:
+      'يصدر فاتورة ضريبية رسمية مستحقة خلال 15 يوماً ضمن الذمم المدينة مع تفعيل فوري لمساحة العمل والنطاقات.',
+  },
+];
+
+export const DEFAULT_CHART_OF_ACCOUNTS: ChartOfAccountItem[] = [
+  { code: '1010', nameEn: 'Cash & Operating Bank Accounts', nameAr: 'النقدية والحسابات البنكية', type: 'asset', normalSide: 'debit' },
+  { code: '1020', nameEn: 'Payment Gateway Clearing (Card / Mada / USDT)', nameAr: 'حساب مقاصة بوابات الدفع الإلكتروني', type: 'asset', normalSide: 'debit' },
+  { code: '1100', nameEn: 'Accounts Receivable (Client Invoices)', nameAr: 'الذمم المدينة (فواتير العملاء)', type: 'asset', normalSide: 'debit' },
+  { code: '2100', nameEn: 'VAT / Sales Tax Payable', nameAr: 'ضريبة القيمة المضافة المستحقة', type: 'liability', normalSide: 'credit' },
+  { code: '2200', nameEn: 'Deferred SaaS Subscription Revenue', nameAr: 'إيرادات اشتراكات SaaS المؤجلة', type: 'liability', normalSide: 'credit' },
+  { code: '3010', nameEn: 'Owner Equity & Retained Earnings', nameAr: 'حقوق الملكية والأرباح المحتجزة', type: 'equity', normalSide: 'credit' },
+  { code: '4010', nameEn: 'SaaS Recurring Subscription Revenue', nameAr: 'إيرادات اشتراكات SaaS المتكررة', type: 'revenue', normalSide: 'credit' },
+  { code: '4020', nameEn: 'One-Time Client Project Revenue', nameAr: 'إيرادات مشاريع العملاء (المرة الواحدة)', type: 'revenue', normalSide: 'credit' },
+  { code: '5010', nameEn: 'AI Compute, Models & Media API Costs', nameAr: 'تكاليف الحوسبة والذكاء الاصطناعي', type: 'expense', normalSide: 'debit' },
+  { code: '5020', nameEn: 'Cloud Infrastructure, Domains & SSL', nameAr: 'البنية السحابية والنطاقات وشهادات SSL', type: 'expense', normalSide: 'debit' },
+  { code: '5030', nameEn: 'Creative Contractors & Agency Delivery', nameAr: 'تكاليف الإنتاج والمتعاقدين الإبداعيين', type: 'expense', normalSide: 'debit' },
+  { code: '5040', nameEn: 'Payment Gateway & Banking Fees', nameAr: 'رسوم بوابات الدفع والعمولات البنكية', type: 'expense', normalSide: 'debit' },
+  { code: '5050', nameEn: 'Marketing, Operations & Support', nameAr: 'التسويق والتشغيل وخدمة العملاء', type: 'expense', normalSide: 'debit' },
+];

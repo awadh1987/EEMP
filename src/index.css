@@ -1,0 +1,432 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@property --eemp-light-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+    --font-arabic: 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Strict Two-Color EEMP Brand Tokens (Adapted to Sovereign Amber + Warm Obsidian):
+       Color 1 = Sovereign Amber Gold (#f59e0b / #d97706)
+       Color 2 = Warm Obsidian Carbon (#0e0d0b) / Warm Alabaster Paper (#faf9f6) */
+    --eemp-brand-primary: #f59e0b;
+    --eemp-brand-primary-light: #fbbf24;
+    --eemp-brand-secondary: #0e0d0b;
+    --eemp-light-accent: #f59e0b;
+    --eemp-light-secondary: #d97706;
+    --eemp-glass-alpha: 0.94;
+    --eemp-glass-blur: 14px;
+
+    /* Harmonize warm stone light neutrals & brand accent tokens globally */
+    --color-slate-50: #faf9f6;
+    --color-slate-100: #f3f1ec;
+    --color-slate-200: #e5e1d8;
+    --color-slate-300: #d1cbc0;
+    --color-slate-900: #161411;
+    --color-slate-950: #0e0d0b;
+
+    --color-teal-50: #fffbeb;
+    --color-teal-100: #fef3c7;
+    --color-teal-200: #fde68a;
+    --color-teal-300: #fcd34d;
+    --color-teal-400: #fbbf24;
+    --color-teal-500: #f59e0b;
+    --color-teal-600: #d97706;
+    --color-teal-700: #b45309;
+    --color-teal-800: #92400e;
+    --color-teal-900: #78350f;
+    --color-teal-950: #271a06;
+  }
+
+  :root[data-font="jakarta_plex"] {
+    --font-display: 'Outfit', 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+  }
+
+  :root[data-font="inter_plex"] {
+    --font-display: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+  }
+
+  :root[data-font="editorial_serif"] {
+    --font-display: Georgia, 'Times New Roman', 'IBM Plex Sans Arabic', serif;
+    --font-sans: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  }
+
+  :root[data-radius="sharp"] {
+    --radius-lg: 0.375rem;
+    --radius-xl: 0.5rem;
+    --radius-2xl: 0.625rem;
+  }
+
+  :root[data-radius="soft"] {
+    --radius-lg: 0.75rem;
+    --radius-xl: 1rem;
+    --radius-2xl: 1.375rem;
+  }
+
+  /* Warm Obsidian Carbon Dark Surfaces (matching reference layout) */
+  :root.dark {
+    --color-slate-950: #0e0d0b;
+    --color-slate-900: #161411;
+    --color-slate-800: #26221c;
+    --color-slate-700: #3a342b;
+    --color-slate-600: #575046;
+    --color-slate-500: #78716c;
+    --color-slate-400: #a8a29e;
+    --color-slate-300: #d6d3d1;
+    --color-slate-200: #e7e5e4;
+    --color-slate-100: #f3f1ec;
+    --color-slate-50: #f5f2eb;
+  }
+
+  /* Subtle optional frosted depth on explicit header / drawer surfaces */
+  :root[data-glass="true"] .eemp-glass-surface {
+    background-color: rgba(255, 255, 255, var(--eemp-glass-alpha, 0.94));
+    backdrop-filter: blur(var(--eemp-glass-blur, 14px));
+    -webkit-backdrop-filter: blur(var(--eemp-glass-blur, 14px));
+  }
+
+  :root.dark[data-glass="true"] .eemp-glass-surface {
+    background-color: rgba(22, 20, 17, var(--eemp-glass-alpha, 0.92));
+    backdrop-filter: blur(var(--eemp-glass-blur, 14px));
+    -webkit-backdrop-filter: blur(var(--eemp-glass-blur, 14px));
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #faf9f6;
+    color: #161411;
+    transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+  }
+
+  html[dir="rtl"] body,
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3 {
+    font-family: var(--font-arabic);
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.dark body {
+    background-color: #0e0d0b;
+    color: #f5f2eb;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #f59e0b;
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+ * Optional Theme: Two-Color Brand Light-Hover & Cards Cycle Light-Line
+ * Strictly uses Sovereign Amber Gold (#f59e0b / #d97706) — zero rainbow colors
+ * ========================================================================== */
+@keyframes eemp-cycle-border {
+  0% {
+    --eemp-light-angle: 0deg;
+  }
+  100% {
+    --eemp-light-angle: 360deg;
+  }
+}
+
+.eemp-light-card {
+  position: relative;
+  isolation: isolate;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root:not([data-light-theme="off"]) :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"]) {
+  position: relative;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Subtle Sovereign Amber cursor spotlight inside cards */
+:root:not([data-light-theme="off"]) :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"])::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  background: radial-gradient(
+    260px circle at var(--eemp-mx, 50%) var(--eemp-my, 50%),
+    rgba(245, 158, 11, 0.1),
+    transparent 68%
+  );
+}
+
+/* Perimeter Sovereign Amber hairline light-line */
+:root:not([data-light-theme="off"]) :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+:root[data-light-theme="hover_spotlight"] :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"])::after {
+  background: radial-gradient(
+    200px circle at var(--eemp-mx, 50%) var(--eemp-my, 50%),
+    rgba(245, 158, 11, 0.92),
+    rgba(217, 119, 6, 0.4) 48%,
+    transparent 74%
+  );
+}
+
+:root:is([data-light-theme="cycle_hover"], [data-light-theme="cycle_always"]) :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"])::after {
+  background:
+    radial-gradient(
+      195px circle at var(--eemp-mx, 50%) var(--eemp-my, 50%),
+      rgba(251, 191, 36, 0.92),
+      rgba(217, 119, 6, 0.35) 45%,
+      transparent 74%
+    ),
+    conic-gradient(
+      from var(--eemp-light-angle),
+      transparent 0deg,
+      rgba(245, 158, 11, 0.72) 60deg,
+      rgba(217, 119, 6, 0.45) 105deg,
+      transparent 150deg,
+      transparent 360deg
+    );
+}
+
+:root:not([data-light-theme="off"]) :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"]):hover::before,
+:root:not([data-light-theme="off"]) :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"]):hover::after {
+  opacity: 1;
+}
+
+:root[data-light-theme="cycle_hover"] :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"]):hover::after {
+  animation: eemp-cycle-border 3.4s linear infinite;
+}
+
+:root[data-light-theme="cycle_always"] :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"])::after {
+  opacity: 0.35;
+  animation: eemp-cycle-border 4.8s linear infinite;
+}
+
+:root[data-light-theme="cycle_always"] :is(
+  .eemp-light-card,
+  [data-light-card="true"],
+  main section.border[class*="rounded-"],
+  main article.border[class*="rounded-"],
+  main div.border.rounded-xl,
+  main div.border.rounded-2xl,
+  [data-eemp-landing="true"] section.border[class*="rounded-"],
+  [data-eemp-landing="true"] article.border[class*="rounded-"],
+  [data-eemp-landing="true"] div.border.rounded-xl,
+  [data-eemp-landing="true"] div.border.rounded-2xl
+):not(.no-light-card):not(.fixed):not(.absolute):not(.sticky):not([role="dialog"]):not([role="menu"]):hover::after {
+  opacity: 1;
+  animation: eemp-cycle-border 3s linear infinite;
+}
+
+/* Subtle Two-Color Brand Logo Hover */
+.eemp-logo-luminous {
+  position: relative;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 200ms ease;
+}
+
+.group:hover .eemp-logo-luminous,
+.eemp-logo-luminous:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.25);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-arabic {
+  font-family: var(--font-arabic);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body,
+  html.dark body {
+    background: #ffffff !important;
+    color: #0e0d0b !important;
+  }
+  .print-full {
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+  }
+}

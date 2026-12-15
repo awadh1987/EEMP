@@ -1,0 +1,1325 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Bot,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  FileText,
+  Globe,
+  Headphones,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  Mic,
+  Paperclip,
+  Receipt,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type {
+  ConciergeActionTarget,
+  ConciergeAttachment,
+  ConciergeMessage,
+  ConciergeSubagentId,
+} from '../types/enterpriseOps';
+import type { UiLanguage } from '../i18n/uiStrings';
+
+interface AiConciergeHubProps {
+  mode: 'page' | 'drawer';
+  uiLang: UiLanguage;
+  currentView: string;
+  tenantName: string;
+  tenantSlug: string;
+  rootDomain: string;
+  isVisitor: boolean;
+  totalTenants: number;
+  activeSubscriptions: number;
+  activeOneTimeProjects: number;
+  onNavigateView: (target: ConciergeActionTarget) => void;
+  onCloseDrawer?: () => void;
+}
+
+const SUBAGENT_META: Record<
+  ConciergeSubagentId,
+  {
+    nameEn: string;
+    nameAr: string;
+    roleEn: string;
+    roleAr: string;
+    icon: typeof Compass;
+  }
+> = {
+  concierge_guide: {
+    nameEn: 'Visitor & User Guider',
+    nameAr: 'مرشد الزوار والمستخدمين',
+    roleEn: 'Interactive tours & workspace navigation',
+    roleAr: 'جولات تفاعلية وتوجيه داخل المنصة',
+    icon: Compass,
+  },
+  sales_advisor: {
+    nameEn: 'Sales & Package Advisor',
+    nameAr: 'مستشار المبيعات والباقات',
+    roleEn: 'SaaS plans vs. One-Time fixed projects',
+    roleAr: 'مقارنة اشتراكات SaaS ومشاريع المرة الواحدة',
+    icon: Layers,
+  },
+  domain_architect: {
+    nameEn: 'Domains & DNS Architect',
+    nameAr: 'مهندس النطاقات والـ DNS',
+    roleEn: 'Subdomain trees, CNAME/TXT & SSL setup',
+    roleAr: 'شجرة النطاقات الفرعية وسجلات DNS وSSL',
+    icon: Globe,
+  },
+  accounting_billing: {
+    nameEn: 'Accounting & Billing Specialist',
+    nameAr: 'أخصائي المحاسبة والفوترة',
+    roleEn: 'Payments, VAT invoices & double-entry ledger',
+    roleAr: 'طرق الدفع والفواتير الضريبية والقيود المحاسبية',
+    icon: Receipt,
+  },
+  creative_media: {
+    nameEn: 'PDF, Image & Camera Analyst',
+    nameAr: 'محلل PDF والصور والكاميرا',
+    roleEn: 'Visual audits, briefs, receipts & brand reviews',
+    roleAr: 'تحليل المستندات والتصاميم والإيصالات والكاميرا',
+    icon: Sparkles,
+  },
+};
+
+const GUIDED_TOURS: Array<{
+  id: string;
+  titleEn: string;
+  titleAr: string;
+  descEn: string;
+  descAr: string;
+  promptEn: string;
+  promptAr: string;
+  steps: Array<{ labelEn: string; labelAr: string; target: ConciergeActionTarget }>;
+}> = [
+  {
+    id: 'visitor_start',
+    titleEn: 'New Visitor Discovery Tour',
+    titleAr: 'جولة تعريفية للزوار الجدد',
+    descEn: 'Understand how EEMP unifies AI marketing, branding, domains, and client portals.',
+    descAr: 'تعرّف على كيفية دمج EEMP للتسويق والهوية والنطاقات وبوابات العملاء.',
+    promptEn:
+      'Give me a warm 60-second guided walkthrough of End-to-End Marketing Platform (EEMP) as a new visitor and tell me the best place to start.',
+    promptAr:
+      'قدّم لي جولة تعريفية ودودة وسريعة داخل منصة التسويق المتكاملة (EEMP) كزائر جديد وأرشدني لأفضل نقطة بداية.',
+    steps: [
+      { labelEn: '1. Showcase & Pricing', labelAr: '1. العرض والباقات', target: 'home' },
+      { labelEn: '2. Graphic Studio', labelAr: '2. مولد الجرافيك', target: 'graphics' },
+      { labelEn: '3. Register & Checkout', labelAr: '3. التسجيل والدفع', target: 'commerce' },
+    ],
+  },
+  {
+    id: 'saas_vs_onetime',
+    titleEn: 'SaaS vs. One-Time Client Guide',
+    titleAr: 'دليل مقارنة SaaS ومشاريع المرة الواحدة',
+    descEn: 'Decide between monthly multi-tenant SaaS or a fixed-price one-time project.',
+    descAr: 'اختر الأنسب بين اشتراك SaaS المتكرر أو مشروع عميل لمرة واحدة بسعر ثابت.',
+    promptEn:
+      'Compare EEMP SaaS subscriptions versus One-Time Client Project packages and recommend the right option with multi-currency pricing.',
+    promptAr:
+      'قارن لي بين اشتراكات SaaS الشهرية ومشاريع العملاء لمرة واحدة في EEMP واقترح الخيار الأنسب مع طرق الدفع المتاحة.',
+    steps: [
+      { labelEn: '1. Compare Dual Models', labelAr: '1. مقارنة النظامين', target: 'commerce' },
+      { labelEn: '2. Review Ledger & Tax', labelAr: '2. الفواتير والمحاسبة', target: 'accounting' },
+    ],
+  },
+  {
+    id: 'domain_setup',
+    titleEn: 'Subdomain & Custom Domain Setup',
+    titleAr: 'إعداد النطاقات والنطاقات الفرعية',
+    descEn: 'Map <tenant>.marketing-ye.online portals and verify custom domain DNS records.',
+    descAr: 'ربط النطاقات الفرعية للمنشآت وتوثيق سجلات DNS وشهادات SSL.',
+    promptEn:
+      'Explain the EEMP structured domain and subdomain hierarchy for my tenant and give me exact CNAME and TXT setup guidance.',
+    promptAr:
+      'اشرح لي هيكل النطاقات والنطاقات الفرعية في EEMP لمنشأتي وأعطني خطوات إعداد سجلات CNAME وTXT بدقة.',
+    steps: [
+      { labelEn: '1. Domain Tree', labelAr: '1. شجرة النطاقات', target: 'domains' },
+      { labelEn: '2. Client Portal', labelAr: '2. بوابة العملاء', target: 'portal' },
+    ],
+  },
+  {
+    id: 'finance_ops',
+    titleEn: 'Payments & Double-Entry Accounting',
+    titleAr: 'المدفوعات والنظام المحاسبي',
+    descEn: 'See how self-registrations auto-post tax invoices and balanced journal entries.',
+    descAr: 'شاهد كيف يُسجل كل دفع تلقائياً في الفواتير ودفتر الأستاذ وميزان المراجعة.',
+    promptEn:
+      'Walk me through how EEMP payments, VAT invoices, and double-entry general ledger accounting connect together.',
+    promptAr:
+      'اشرح لي كيف ترتبط طرق الدفع والفواتير الضريبية والقيود المحاسبية المزدوجة وميزان المراجعة داخل EEMP.',
+    steps: [
+      { labelEn: '1. Checkout Methods', labelAr: '1. بوابات وطرق الدفع', target: 'commerce' },
+      { labelEn: '2. Accounting Ledger', labelAr: '2. دفتر الأستاذ والميزان', target: 'accounting' },
+    ],
+  },
+];
+
+const VOICE_OPTIONS = [
+  { id: 'Kore', labelEn: 'Kore · Warm Executive', labelAr: 'Kore · صوت تنفيذي دافئ' },
+  { id: 'Zephyr', labelEn: 'Zephyr · Friendly Guide', labelAr: 'Zephyr · مرشد ودود' },
+  { id: 'Puck', labelEn: 'Puck · Energetic Advisor', labelAr: 'Puck · مستشار نشيط' },
+  { id: 'Charon', labelEn: 'Charon · Calm Analyst', labelAr: 'Charon · محلل هادئ' },
+] as const;
+
+export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
+  mode,
+  uiLang,
+  currentView,
+  tenantName,
+  tenantSlug,
+  rootDomain,
+  isVisitor,
+  totalTenants,
+  activeSubscriptions,
+  activeOneTimeProjects,
+  onNavigateView,
+  onCloseDrawer,
+}) => {
+  const isAr = uiLang === 'ar';
+
+  const [messages, setMessages] = useState<ConciergeMessage[]>([
+    {
+      id: 'welcome_msg',
+      role: 'assistant',
+      timestampMs: Date.now(),
+      primarySubagent: 'concierge_guide',
+      consultingSubagents: ['sales_advisor', 'domain_architect'],
+      text: isAr
+        ? `مرحباً بك في خدمة العملاء الذكية لـ End-to-End Marketing Platform (EEMP). أنا هنا مع فريق من 5 وكلاء متخصصين لإرشادك صوتياً أو كتابياً، وتحليل ملفات PDF والصور ولقطات الكاميرا المباشرة، ومساعدتك في اختيار باقات SaaS أو مشاريع المرة الواحدة، وبناء شجرة النطاقات، وإدارة المحاسبة. كيف يمكنني خدمتك الآن؟`
+        : `Welcome to End-to-End Marketing Platform (EEMP) AI Customer Care. Together with 5 specialist subagents, I can guide you by text or voice, inspect uploaded PDFs, images, or live camera captures, compare SaaS vs. One-Time client packages, architect your subdomains, and walk you through billing and double-entry accounting. How can I help you today?`,
+      reasoningSummary: isAr
+        ? 'تم تفعيل المرشد الترحيبي مع ربط سياق مساحة العمل الحالية والنطاق الجذري لتقديم مساعدة فورية.'
+        : 'Initialized Visitor & User Guider with live tenant, domain root, and dual-model commerce context.',
+      suggestedActions: [
+        {
+          labelEn: 'Self-Register (SaaS / One-Time)',
+          labelAr: 'التسجيل الذاتي (SaaS / مرة واحدة)',
+          targetView: 'commerce',
+        },
+        {
+          labelEn: 'Explore Domain Tree',
+          labelAr: 'استعراض شجرة النطاقات',
+          targetView: 'domains',
+        },
+        {
+          labelEn: 'Open Accounting Ledger',
+          labelAr: 'فتح النظام المحاسبي',
+          targetView: 'accounting',
+        },
+      ],
+    },
+  ]);
+
+  const [inputText, setInputText] = useState('');
+  const [selectedSubagent, setSelectedSubagent] = useState<'auto' | ConciergeSubagentId>('auto');
+  const [reasoningMode, setReasoningMode] = useState<'balanced' | 'deep'>('balanced');
+  const [attachments, setAttachments] = useState<ConciergeAttachment[]>([]);
+  const [isSending, setIsSending] = useState(false);
+  const [expandedReasoningIds, setExpandedReasoningIds] = useState<Record<string, boolean>>({});
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  // Voice AI state (Speech-to-Text + Gemini TTS)
+  const [voiceName, setVoiceName] = useState<'Kore' | 'Zephyr' | 'Puck' | 'Charon'>('Kore');
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [loadingTtsId, setLoadingTtsId] = useState<string | null>(null);
+
+  // Live Camera Modal state
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
+  const [cameraError, setCameraError] = useState<string | null>(null);
+
+  // Guided Tour drawer tab
+  const [showToursPanel, setShowToursPanel] = useState(mode === 'page');
+
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const chatBottomRef = useRef<HTMLDivElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, isSending]);
+
+  useEffect(() => {
+    return () => {
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+        activeAudioRef.current = null;
+      }
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
+  // Start / stop live camera stream when modal toggles
+  useEffect(() => {
+    if (!cameraOpen) {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setCameraError(null);
+
+    (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error(
+            isAr
+              ? 'الكاميرا غير مدعومة في هذا المتصفح.'
+              : 'Camera access is not supported in this browser.'
+          );
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: cameraFacing, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        cameraStreamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setCameraError(
+            err instanceof Error
+              ? err.message
+              : isAr
+              ? 'تعذر فتح الكاميرا. يرجى منح الإذن للمتصفح.'
+              : 'Unable to access camera. Please allow camera permissions.'
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+    };
+  }, [cameraOpen, cameraFacing, isAr]);
+
+  const handleCaptureCameraFrame = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    const canvas = document.createElement('canvas');
+    const maxW = 1280;
+    const scale = Math.min(1, maxW / video.videoWidth);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const nextAttachment: ConciergeAttachment = {
+      id: `cam_${Date.now()}`,
+      kind: 'camera',
+      name: `camera-capture-${new Date().toLocaleTimeString().replace(/[:\s]/g, '-')}.jpg`,
+      mimeType: 'image/jpeg',
+      dataUrl,
+      sizeBytes: Math.round((dataUrl.length * 3) / 4),
+    };
+    setAttachments((prev) => [...prev, nextAttachment].slice(0, 3));
+    setCameraOpen(false);
+  };
+
+  const handleFileUpload = (files: FileList | null, kind: 'pdf' | 'image') => {
+    if (!files || files.length === 0) return;
+    setErrorBanner(null);
+
+    Array.from(files)
+      .slice(0, 3 - attachments.length)
+      .forEach((file) => {
+        if (file.size > 8.5 * 1024 * 1024) {
+          setErrorBanner(
+            isAr
+              ? `الملف "${file.name}" أكبر من الحد المسموح (8 ميجابايت).`
+              : `File "${file.name}" exceeds the 8MB attachment limit.`
+          );
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+          if (!dataUrl) return;
+          setAttachments((prev) =>
+            [
+              ...prev,
+              {
+                id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind,
+                name: file.name,
+                mimeType: file.type || (kind === 'pdf' ? 'application/pdf' : 'image/jpeg'),
+                dataUrl,
+                sizeBytes: file.size,
+              },
+            ].slice(0, 3)
+          );
+        };
+        reader.readAsDataURL(file);
+      });
+  };
+
+  const stopAudioPlayback = () => {
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current = null;
+    }
+    setSpeakingMsgId(null);
+  };
+
+  const handleSpeakMessage = async (msg: ConciergeMessage, speechOverride?: string) => {
+    if (speakingMsgId === msg.id) {
+      stopAudioPlayback();
+      return;
+    }
+    stopAudioPlayback();
+
+    const playUrl = (url: string) => {
+      const audio = new Audio(url);
+      activeAudioRef.current = audio;
+      setSpeakingMsgId(msg.id);
+      audio.onended = () => setSpeakingMsgId(null);
+      audio.onerror = () => setSpeakingMsgId(null);
+      void audio.play().catch(() => setSpeakingMsgId(null));
+    };
+
+    if (msg.voiceAudioDataUrl) {
+      playUrl(msg.voiceAudioDataUrl);
+      return;
+    }
+
+    setLoadingTtsId(msg.id);
+    try {
+      const res = await fetch('/api/ai/concierge-tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: (speechOverride || msg.text).slice(0, 950),
+          voice: voiceName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.audioDataUrl) {
+        throw new Error(data.error || 'Voice playback unavailable.');
+      }
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, voiceAudioDataUrl: data.audioDataUrl } : m))
+      );
+      playUrl(data.audioDataUrl);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to generate voice response.');
+    } finally {
+      setLoadingTtsId(null);
+    }
+  };
+
+  const handleToggleMicRecord = async () => {
+    setErrorBanner(null);
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+        throw new Error(
+          isAr
+            ? 'تسجيل الصوت غير مدعوم في هذا المتصفح.'
+            : 'Voice recording is not supported in this browser.'
+        );
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+        ? 'audio/mp4'
+        : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        if (blob.size < 400) return;
+
+        setIsTranscribing(true);
+        try {
+          const base64DataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+            reader.readAsDataURL(blob);
+          });
+          const res = await fetch('/api/ai/concierge-transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audioDataUrl: base64DataUrl, uiLang }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Transcription failed.');
+          const transcript = (data.transcript || '').trim();
+          if (transcript) {
+            await handleSend(transcript);
+          }
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : 'Unable to transcribe audio.');
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : isAr
+          ? 'يرجى السماح بالوصول إلى الميكروفون للتحدث مع المساعد الذكي.'
+          : 'Please allow microphone access to speak with the AI Concierge.'
+      );
+    }
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const query = (overrideText ?? inputText).trim();
+    const pendingAttachments = [...attachments];
+    if (!query && pendingAttachments.length === 0) return;
+    if (isSending) return;
+
+    setErrorBanner(null);
+    setInputText('');
+    setAttachments([]);
+
+    const userMsg: ConciergeMessage = {
+      id: `usr_${Date.now()}`,
+      role: 'user',
+      text:
+        query ||
+        (isAr
+          ? 'يرجى تحليل الملفات والصور المرفقة وتقديم توصياتك.'
+          : 'Please analyze the attached file(s) and recommend next steps.'),
+      timestampMs: Date.now(),
+      attachments: pendingAttachments.map((a) => ({
+        kind: a.kind,
+        name: a.name,
+        mimeType: a.mimeType,
+        previewUrl: a.kind !== 'pdf' ? a.dataUrl : undefined,
+      })),
+    };
+
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
+    setIsSending(true);
+
+    try {
+      const res = await fetch('/api/ai/concierge-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: query,
+          uiLang,
+          reasoningMode,
+          preferredSubagent: selectedSubagent,
+          history: messages.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+          attachments: pendingAttachments.map((a) => ({
+            kind: a.kind,
+            name: a.name,
+            dataUrl: a.dataUrl,
+          })),
+          context: {
+            currentView,
+            tenantName,
+            tenantSlug,
+            rootDomain,
+            isVisitor,
+            totalTenants,
+            activeSubscriptions,
+            activeOneTimeProjects,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'AI concierge request failed.');
+      }
+
+      const assistantMsg: ConciergeMessage = {
+        id: `ast_${Date.now()}`,
+        role: 'assistant',
+        text: data.reply || '',
+        timestampMs: Date.now(),
+        primarySubagent: data.primarySubagent || 'concierge_guide',
+        consultingSubagents: Array.isArray(data.consultingSubagents)
+          ? data.consultingSubagents
+          : [],
+        reasoningSummary: data.reasoningSummary || '',
+        confidenceNote: data.confidenceNote || '',
+        suggestedActions: Array.isArray(data.suggestedActions) ? data.suggestedActions : [],
+      };
+
+      setMessages((prev) => [...prev, assistantMsg]);
+
+      if (autoSpeak && (data.speechFriendlyReply || data.reply)) {
+        void handleSpeakMessage(assistantMsg, data.speechFriendlyReply || data.reply);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to reach AI Concierge.');
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const isDrawer = mode === 'drawer';
+
+  return (
+    <div
+      className={
+        isDrawer
+          ? 'flex flex-col h-full bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100'
+          : 'space-y-6'
+      }
+    >
+      {/* Top Header */}
+      {isDrawer ? (
+        <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0 bg-slate-50/70 dark:bg-slate-900/70">
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+              {isAr ? 'خدمة العملاء الذكية · EEMP' : 'EEMP AI Customer Care'}
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {isAr
+                ? '5 وكلاء متخصصين · صوت · PDF · صور · كاميرا'
+                : '5 Subagents · Voice AI · PDF · Images · Camera'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoSpeak((v) => !v)}
+              title={isAr ? 'تشغيل الرد الصوتي التلقائي' : 'Toggle Auto-Speak Voice Replies'}
+              className={`p-2 rounded-lg border text-xs transition-colors ${
+                autoSpeak
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {autoSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigateView('concierge');
+                onCloseDrawer?.();
+              }}
+              className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              {isAr ? 'وضع كامل' : 'Full Hub'}
+            </button>
+            {onCloseDrawer && (
+              <button
+                type="button"
+                onClick={onCloseDrawer}
+                aria-label={isAr ? 'إغلاق' : 'Close'}
+                className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-teal-700 dark:text-teal-300">
+              {isAr
+                ? 'خدمة العملاء التفاعلية · استدلال متعدد الوكلاء · صوت · PDF · صور · كاميرا'
+                : 'Interactive Humanized Customer Care · Multi-Subagent Reasoning · Voice & Vision'}
+            </p>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50 text-balance">
+              {isAr
+                ? 'مركز خدمة العملاء والمرشد الذكي لـ EEMP'
+                : 'EEMP AI Customer Service & Visitor Guider Hub'}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+              {isAr
+                ? 'تحدث بالصوت أو النص، أو ارفع ملفات PDF والصور أو افتح الكاميرا لتحليل المنتجات والعروض والفواتير، مع توجيه ذكي بين 5 وكلاء متخصصين.'
+                : 'Speak or type naturally, attach PDFs or images, or open your live camera to inspect products, briefs, and invoices—routed transparently across 5 specialist subagents.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setReasoningMode('balanced')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  reasoningMode === 'balanced'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {isAr ? 'استدلال متوازن' : 'Balanced Reasoning'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReasoningMode('deep')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  reasoningMode === 'deep'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {isAr ? 'استدلال عميق (Pro)' : 'Deep Reasoning (Pro)'}
+              </button>
+            </div>
+            <select
+              value={voiceName}
+              onChange={(e) => setVoiceName(e.target.value as typeof voiceName)}
+              aria-label={isAr ? 'اختيار الصوت' : 'Select AI voice'}
+              className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+            >
+              {VOICE_OPTIONS.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {isAr ? v.labelAr : v.labelEn}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setAutoSpeak((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                autoSpeak
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>{autoSpeak ? (isAr ? 'الرد الصوتي مفعّل' : 'Voice Mode On') : isAr ? 'الرد الصوتي' : 'Auto-Speak'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Split Layout (Page: 12-col grid; Drawer: stacked vertical flex) */}
+      <div
+        className={
+          isDrawer
+            ? 'flex-1 flex flex-col min-h-0'
+            : 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+        }
+      >
+        {/* Left Sidebar in Page Mode: Subagent Directory + Visitor Guided Tours */}
+        {!isDrawer && (
+          <div className="lg:col-span-4 space-y-5">
+            {/* Specialist Subagents Selector */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {isAr ? 'الوكلاء المتخصصون (Subagents)' : 'Specialist Subagents'}
+                </h2>
+                <span className="text-[11px] font-mono-tabular text-slate-500">5 Active</span>
+              </div>
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubagent('auto')}
+                  className={`w-full text-start px-3 py-2.5 rounded-lg border text-xs transition-colors ${
+                    selectedSubagent === 'auto'
+                      ? 'bg-slate-900 dark:bg-teal-700 text-white border-slate-900 dark:border-teal-700'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="font-semibold flex items-center gap-2">
+                    <Bot className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isAr ? 'المنسّق الذكي التلقائي (Auto-Route)' : 'Smart Orchestrator (Auto-Route)'}</span>
+                  </div>
+                  <p
+                    className={`text-[11px] mt-0.5 ${
+                      selectedSubagent === 'auto' ? 'text-slate-200' : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {isAr
+                      ? 'يحلل سؤالك والمرفقات ويستدعي الوكلاء الأنسب تلقائياً.'
+                      : 'Automatically routes your text, voice, PDF, or camera query to the right experts.'}
+                  </p>
+                </button>
+                {(Object.keys(SUBAGENT_META) as ConciergeSubagentId[]).map((id) => {
+                  const meta = SUBAGENT_META[id];
+                  const Icon = meta.icon;
+                  const active = selectedSubagent === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSelectedSubagent(id)}
+                      className={`w-full text-start px-3 py-2.5 rounded-lg border text-xs transition-colors ${
+                        active
+                          ? 'bg-slate-900 dark:bg-teal-700 text-white border-slate-900 dark:border-teal-700'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="font-semibold flex items-center gap-2">
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isAr ? meta.nameAr : meta.nameEn}</span>
+                      </div>
+                      <p
+                        className={`text-[11px] mt-0.5 ${
+                          active ? 'text-slate-200' : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {isAr ? meta.roleAr : meta.roleEn}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Interactive Visitor & User Guider Tours */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+              <button
+                type="button"
+                onClick={() => setShowToursPanel((v) => !v)}
+                className="w-full flex items-center justify-between text-start"
+              >
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {isAr ? 'جولات إرشادية تفاعلية للزوار والمستخدمين' : 'Interactive Visitor & User Tours'}
+                </h2>
+                {showToursPanel ? (
+                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                )}
+              </button>
+
+              {showToursPanel && (
+                <div className="space-y-3 pt-1">
+                  {GUIDED_TOURS.map((tour) => (
+                    <div
+                      key={tour.id}
+                      className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 space-y-2.5"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {isAr ? tour.titleAr : tour.titleEn}
+                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                          {isAr ? tour.descAr : tour.descEn}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {tour.steps.map((s) => (
+                          <button
+                            key={s.labelEn}
+                            type="button"
+                            onClick={() => onNavigateView(s.target)}
+                            className="px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded hover:border-teal-600 transition-colors"
+                          >
+                            {isAr ? s.labelAr : s.labelEn}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleSend(isAr ? tour.promptAr : tour.promptEn)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                      >
+                        <span>{isAr ? 'ابدأ الشرح الذكي لهذه الجولة' : 'Start AI walkthrough'}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Right Chat & Multimodal Stream Panel */}
+        <div
+          className={
+            isDrawer
+              ? 'flex-1 flex flex-col min-h-0'
+              : 'lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col h-[740px]'
+          }
+        >
+          {/* Drawer quick subagent & tour strip */}
+          {isDrawer && (
+            <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedSubagent('auto')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                  selectedSubagent === 'auto'
+                    ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {isAr ? 'تلقائي' : 'Auto'}
+              </button>
+              {(Object.keys(SUBAGENT_META) as ConciergeSubagentId[]).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSelectedSubagent(id)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                    selectedSubagent === id
+                      ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {isAr ? SUBAGENT_META[id].nameAr : SUBAGENT_META[id].nameEn}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Messages Viewport */}
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {messages.map((msg) => {
+              const isUser = msg.role === 'user';
+              const primaryMeta = msg.primarySubagent
+                ? SUBAGENT_META[msg.primarySubagent]
+                : SUBAGENT_META.concierge_guide;
+              const showReasoning = Boolean(expandedReasoningIds[msg.id]);
+
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[92%] sm:max-w-[86%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+                      isUser
+                        ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                        : 'bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/80'
+                    }`}
+                  >
+                    {/* Assistant Subagent Metadata Header (Zero-Pill Clean Typography) */}
+                    {!isUser && (
+                      <div className="flex items-center justify-between gap-3 pb-2 mb-2 border-b border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          <span className="font-semibold text-teal-700 dark:text-teal-300">
+                            {isAr ? primaryMeta.nameAr : primaryMeta.nameEn}
+                          </span>
+                          {msg.consultingSubagents && msg.consultingSubagents.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate">
+                                {isAr ? 'بالتعاون مع: ' : 'with '}
+                                {msg.consultingSubagents
+                                  .map((sid) =>
+                                    isAr ? SUBAGENT_META[sid]?.nameAr : SUBAGENT_META[sid]?.nameEn
+                                  )
+                                  .filter(Boolean)
+                                  .join(', ')}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleSpeakMessage(msg)}
+                          disabled={loadingTtsId === msg.id}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 shrink-0 whitespace-nowrap"
+                        >
+                          {loadingTtsId === msg.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : speakingMsgId === msg.id ? (
+                            <Square className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {speakingMsgId === msg.id
+                              ? isAr
+                                ? 'إيقاف'
+                                : 'Stop'
+                              : isAr
+                              ? 'استماع'
+                              : 'Listen'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* User Attachments Preview */}
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2 mb-2.5">
+                        {msg.attachments.map((att, idx) =>
+                          att.previewUrl ? (
+                            <img
+                              key={idx}
+                              src={att.previewUrl}
+                              alt={att.name}
+                              referrerPolicy="no-referrer"
+                              className="w-24 h-20 object-cover rounded-lg border border-white/20"
+                            />
+                          ) : (
+                            <div
+                              key={idx}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/15 text-xs"
+                            >
+                              <FileText className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate max-w-[160px]">{att.name}</span>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {/* Main Message Body */}
+                    <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+
+                    {/* Transparent Reasoning Toggle */}
+                    {!isUser && msg.reasoningSummary && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedReasoningIds((prev) => ({
+                              ...prev,
+                              [msg.id]: !prev[msg.id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                        >
+                          {showReasoning ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {showReasoning
+                              ? isAr
+                                ? 'إخفاء مسار الاستدلال'
+                                : 'Hide reasoning trace'
+                              : isAr
+                              ? 'عرض مسار الاستدلال والوكلاء'
+                              : 'View AI reasoning trace'}
+                          </span>
+                        </button>
+                        {showReasoning && (
+                          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {msg.reasoningSummary}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Clickable In-App Guided Actions */}
+                    {!isUser && msg.suggestedActions && msg.suggestedActions.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {msg.suggestedActions.map((act, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => {
+                              onNavigateView(act.targetView);
+                              if (isDrawer) onCloseDrawer?.();
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-teal-600 transition-colors whitespace-nowrap"
+                          >
+                            <span>{isAr ? act.labelAr : act.labelEn}</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {isSending && (
+              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
+                <Loader2 className="w-4 h-4 animate-spin text-teal-600" />
+                <span>
+                  {isAr
+                    ? 'جاري التنسيق مع الوكلاء المتخصصين وتحليل طلبك...'
+                    : 'Orchestrating specialist subagents and reasoning through your request...'}
+                </span>
+              </div>
+            )}
+            <div ref={chatBottomRef} />
+          </div>
+
+          {/* Error Notice */}
+          {errorBanner && (
+            <div className="mx-4 mb-2 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+              <span>{errorBanner}</span>
+              <button type="button" onClick={() => setErrorBanner(null)}>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Staged Multimodal Attachments Tray */}
+          {attachments.length > 0 && (
+            <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap gap-2 bg-slate-50 dark:bg-slate-900/60">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                >
+                  {att.kind === 'pdf' ? (
+                    <FileText className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                  ) : (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded object-cover shrink-0"
+                    />
+                  )}
+                  <span className="truncate max-w-[140px]">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((p) => p.id !== att.id))}
+                    className="text-slate-400 hover:text-red-600"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Multimodal Composer Footer */}
+          <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 space-y-2.5 shrink-0">
+            {/* Hidden file inputs for PDF & Images */}
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                handleFileUpload(e.target.files, 'pdf');
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                handleFileUpload(e.target.files, 'image');
+                e.target.value = '';
+              }}
+            />
+
+            {/* Multimodal Action Toolbar */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => pdfInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'صورة' : 'Image'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'كاميرا' : 'Camera'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleMicRecord()}
+                  disabled={isTranscribing}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                    isRecording
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {isTranscribing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isRecording ? (
+                    <Square className="w-3 h-3 fill-current" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isTranscribing
+                      ? isAr
+                        ? 'جاري التفريغ...'
+                        : 'Transcribing...'
+                      : isRecording
+                      ? isAr
+                        ? 'إيقاف وإرسال'
+                        : 'Stop & Send'
+                      : isAr
+                      ? 'تحدث بالصوت'
+                      : 'Voice AI'}
+                  </span>
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-400 font-mono-tabular">
+                {attachments.length}/3 {isAr ? 'مرفقات' : 'files'}
+              </span>
+            </div>
+
+            {/* Textarea + Send */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSend();
+              }}
+              className="flex items-end gap-2"
+            >
+              <textarea
+                rows={2}
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder={
+                  isAr
+                    ? 'اسأل عن الباقات، النطاقات، الفواتير، أو ارفع PDF / صورة / كاميرا لتحليلها...'
+                    : 'Ask about SaaS vs. One-Time plans, subdomains, accounting, or attach a PDF, image, or camera shot...'
+                }
+                className="flex-1 resize-none px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
+              />
+              <button
+                type="submit"
+                disabled={isSending || (!inputText.trim() && attachments.length === 0)}
+                className="px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 h-[42px]"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{isAr ? 'إرسال' : 'Send'}</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      {/* Live Camera Capture Modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-[90] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {isAr ? 'التقاط مباشر بالكاميرا للتحليل الذكي' : 'Live Camera Capture for AI Analysis'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCameraOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-4">
+              {cameraError ? (
+                <div className="p-6 text-center space-y-2 bg-slate-50 dark:bg-slate-800 rounded-lg">
+                  <p className="text-sm text-red-600 dark:text-red-400">{cameraError}</p>
+                  <p className="text-xs text-slate-500">
+                    {isAr
+                      ? 'يمكنك أيضاً رفع صورة مباشرة من جهازك عبر زر "صورة".'
+                      : 'You can also upload any photo directly using the Image button.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="relative rounded-lg overflow-hidden bg-slate-950 aspect-video">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCameraFacing((prev) => (prev === 'environment' ? 'user' : 'environment'))
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'تبديل الكاميرا' : 'Flip Camera'}</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCameraOpen(false)}
+                    className="px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    {isAr ? 'إلغاء' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCaptureCameraFrame}
+                    disabled={Boolean(cameraError)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'التقاط وإرفاق' : 'Capture & Attach'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

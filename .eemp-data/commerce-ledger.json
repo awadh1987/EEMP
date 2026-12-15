@@ -1,0 +1,1100 @@
+{
+  "rootDomain": "marketing-ye.online",
+  "defaultTaxRatePercent": 15,
+  "paymentMethods": [
+    {
+      "id": "card_gateway",
+      "nameEn": "Credit / Debit Card (Hosted Checkout)",
+      "nameAr": "بطاقة ائتمان / خصم (دفع آمن)",
+      "subtitleEn": "Visa, Mastercard, Amex · Tokenized Checkout",
+      "subtitleAr": "فيزا، ماستركارد، أميكس · بوابة دفع مشفرة",
+      "settlementWindowEn": "Instant activation",
+      "settlementWindowAr": "تفعيل فوري",
+      "feePercent": 2.9,
+      "enabled": true,
+      "instructionsEn": "Tokenized hosted checkout intent (PCI-safe, no raw card numbers stored). Supports Stripe / PayTabs live webhook keys when configured on the server.",
+      "instructionsAr": "دفع إلكتروني مشفر وآمن بدون حفظ أرقام البطاقات، ويدعم ربط بوابات Stripe وPayTabs عبر خادم المنصة."
+    },
+    {
+      "id": "mada_apple_pay",
+      "nameEn": "Mada / Apple Pay / STC Pay (GCC)",
+      "nameAr": "مدى / Apple Pay / STC Pay (الخليج)",
+      "subtitleEn": "Instant KSA & GCC local rail settlement",
+      "subtitleAr": "تسوية فورية داخل السعودية والخليج",
+      "settlementWindowEn": "Instant activation",
+      "settlementWindowAr": "تفعيل فوري",
+      "feePercent": 1.75,
+      "enabled": true,
+      "instructionsEn": "Optimized for Saudi Arabia & GCC corporate cards via Moyasar / Tap Payments rail with automatic SAR VAT invoicing.",
+      "instructionsAr": "مخصص لبطاقات مدى ومدفوعات الخليج مع إصدار فواتير ضريبية فورية بالريال السعودي أو الدولار."
+    },
+    {
+      "id": "bank_transfer",
+      "nameEn": "Bank Wire / Local GCC & Yemen Transfer",
+      "nameAr": "تحويل بنكي / الحوالات المحلية (الكريمي / الراجحي)",
+      "subtitleEn": "Al-Rajhi, Emirates NBD, Al-Kuraimi Islamic Bank",
+      "subtitleAr": "مصرف الراجحي، بنك الإمارات دبي، بنك الكريمي",
+      "settlementWindowEn": "Verified within 2–6 hours",
+      "settlementWindowAr": "توثيق خلال 2–6 ساعات",
+      "feePercent": 0,
+      "enabled": true,
+      "instructionsEn": "Zero gateway fees. Enter your wire / Al-Kuraimi transfer reference number to auto-issue a receipt and trigger instant provisional workspace activation.",
+      "instructionsAr": "بدون عمولة بوابة دفع. أدخل رقم مرجع الحوالة أو التحويل البنكي لإصدار إيصال رسمي وتفعيل مساحة العمل فوراً."
+    },
+    {
+      "id": "usdt_trc20",
+      "nameEn": "USDT (TRC-20) Digital Settlement",
+      "nameAr": "تسوية رقمية USDT (TRC-20)",
+      "subtitleEn": "Borderless instant USD stablecoin settlement",
+      "subtitleAr": "تحويل دولي فوري بدون قيود بنكية",
+      "settlementWindowEn": "Instant (10–60 sec)",
+      "settlementWindowAr": "فوري (10–60 ثانية)",
+      "feePercent": 0.5,
+      "enabled": true,
+      "instructionsEn": "Provide the TRC-20 transaction hash (TXID) for automated accounting reconciliation in USD.",
+      "instructionsAr": "أدخل رقم المعاملة (TXID) على شبكة TRC-20 للمطابقة المحاسبية الفورية بالدولار الأمريكي."
+    },
+    {
+      "id": "corporate_po",
+      "nameEn": "Corporate Purchase Order (Net-15 Invoice)",
+      "nameAr": "أمر شراء مؤسسي (فاتورة آجلة 15 يوماً)",
+      "subtitleEn": "For approved enterprises, agencies & holding groups",
+      "subtitleAr": "للشركات المعتمدة والمؤسسات والوكالات الكبرى",
+      "settlementWindowEn": "Net-15 invoice terms",
+      "settlementWindowAr": "سداد خلال 15 يوماً",
+      "feePercent": 0,
+      "enabled": true,
+      "instructionsEn": "Generates a formal Net-15 Accounts Receivable tax invoice and immediately provisions your workspace and subdomains.",
+      "instructionsAr": "يصدر فاتورة ضريبية رسمية مستحقة خلال 15 يوماً ضمن الذمم المدينة مع تفعيل فوري لمساحة العمل والنطاقات."
+    }
+  ],
+  "domains": [
+    {
+      "id": "dom_platform_root",
+      "hostname": "marketing-ye.online",
+      "labelEn": "EEMP Platform Root Domain",
+      "labelAr": "النطاق الجذري لمنصة EEMP",
+      "role": "platform_root",
+      "parentId": null,
+      "tenantSlug": null,
+      "targetModule": "home",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "A",
+          "host": "@",
+          "value": "34.117.186.192",
+          "ttl": "300",
+          "verified": true
+        },
+        {
+          "type": "TXT",
+          "host": "@",
+          "value": "v=spf1 include:_spf.marketing-ye.online ~all",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_srv_www",
+      "hostname": "www.marketing-ye.online",
+      "labelEn": "Public Showcase & Self-Registration",
+      "labelAr": "الواجهة العامة والتسجيل الذاتي",
+      "role": "platform_service",
+      "parentId": "dom_platform_root",
+      "tenantSlug": null,
+      "targetModule": "home",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "www",
+          "value": "marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_srv_app",
+      "hostname": "app.marketing-ye.online",
+      "labelEn": "EEMP Multi-Tenant Workspace",
+      "labelAr": "مساحة عمل EEMP متعددة المنشآت",
+      "role": "platform_service",
+      "parentId": "dom_platform_root",
+      "tenantSlug": null,
+      "targetModule": "studio",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "app",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_srv_portal",
+      "hostname": "portal.marketing-ye.online",
+      "labelEn": "Unified Client & One-Time Portal",
+      "labelAr": "بوابة العملاء ومشاريع المرة الواحدة",
+      "role": "platform_service",
+      "parentId": "dom_platform_root",
+      "tenantSlug": null,
+      "targetModule": "portal",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "portal",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_srv_pay",
+      "hostname": "pay.marketing-ye.online",
+      "labelEn": "Payments, Checkout & Invoices",
+      "labelAr": "المدفوعات والتسجيل والفواتير",
+      "role": "platform_service",
+      "parentId": "dom_platform_root",
+      "tenantSlug": null,
+      "targetModule": "commerce",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "pay",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_srv_accounting",
+      "hostname": "finance.marketing-ye.online",
+      "labelEn": "Accounting & Double-Entry Ledger",
+      "labelAr": "النظام المحاسبي ودفتر الأستاذ",
+      "role": "platform_service",
+      "parentId": "dom_platform_root",
+      "tenantSlug": null,
+      "targetModule": "accounting",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "finance",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_srv_concierge",
+      "hostname": "care.marketing-ye.online",
+      "labelEn": "AI Customer Service & Voice Concierge",
+      "labelAr": "خدمة العملاء الذكية والمساعد الصوتي",
+      "role": "platform_service",
+      "parentId": "dom_platform_root",
+      "tenantSlug": null,
+      "targetModule": "concierge",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "care",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_tenant_oxengl",
+      "hostname": "oxengl.marketing-ye.online",
+      "labelEn": "Oxengl Platform · Tenant Workspace",
+      "labelAr": "منصة أوكسينجل · مساحة المنشأة",
+      "role": "tenant_root",
+      "parentId": "dom_platform_root",
+      "tenantSlug": "oxengl",
+      "targetModule": "studio",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "oxengl",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        },
+        {
+          "type": "TXT",
+          "host": "_eemp.oxengl",
+          "value": "eemp-verify=1c44a1de56630883",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_portal_oxengl",
+      "hostname": "portal.oxengl.marketing-ye.online",
+      "labelEn": "Oxengl Platform Client Portal",
+      "labelAr": "بوابة عملاء منصة أوكسينجل",
+      "role": "tenant_portal",
+      "parentId": "dom_tenant_oxengl",
+      "tenantSlug": "oxengl",
+      "targetModule": "portal",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "portal.oxengl",
+          "value": "portal.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_campaigns_oxengl",
+      "hostname": "campaigns.oxengl.marketing-ye.online",
+      "labelEn": "Oxengl Platform Campaigns & Funnels",
+      "labelAr": "حملات وأقماع منصة أوكسينجل",
+      "role": "tenant_campaigns",
+      "parentId": "dom_tenant_oxengl",
+      "tenantSlug": "oxengl",
+      "targetModule": "campaigns",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "campaigns.oxengl",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_media_oxengl",
+      "hostname": "media.oxengl.marketing-ye.online",
+      "labelEn": "Oxengl Platform Media & Brand CDN",
+      "labelAr": "وسائط وهوية منصة أوكسينجل",
+      "role": "tenant_media",
+      "parentId": "dom_tenant_oxengl",
+      "tenantSlug": "oxengl",
+      "targetModule": "media",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "media.oxengl",
+          "value": "cdn.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_learn_oxengl",
+      "hostname": "learn.oxengl.marketing-ye.online",
+      "labelEn": "Oxengl Platform Academy & Manuals",
+      "labelAr": "أكاديمية وأدلة منصة أوكسينجل",
+      "role": "tenant_learning",
+      "parentId": "dom_tenant_oxengl",
+      "tenantSlug": "oxengl",
+      "targetModule": "concierge",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "learn.oxengl",
+          "value": "docs.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_custom_oxengl",
+      "hostname": "marketing.oxengl.online",
+      "labelEn": "Oxengl Platform Custom Branded Domain",
+      "labelAr": "النطاق المخصص لـ منصة أوكسينجل",
+      "role": "custom_domain",
+      "parentId": "dom_tenant_oxengl",
+      "tenantSlug": "oxengl",
+      "targetModule": "portal",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": true,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "marketing",
+          "value": "oxengl.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        },
+        {
+          "type": "TXT",
+          "host": "_eemp-verify.marketing.oxengl.online",
+          "value": "eemp-domain-verify=oxengl",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_tenant_yemen-smart",
+      "hostname": "yemen-smart.marketing-ye.online",
+      "labelEn": "Yemen Smart Commerce · Tenant Workspace",
+      "labelAr": "يمن سمارت للتجارة · مساحة المنشأة",
+      "role": "tenant_root",
+      "parentId": "dom_platform_root",
+      "tenantSlug": "yemen-smart",
+      "targetModule": "studio",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "yemen-smart",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        },
+        {
+          "type": "TXT",
+          "host": "_eemp.yemen-smart",
+          "value": "eemp-verify=6a668647da7d2423",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_portal_yemen-smart",
+      "hostname": "portal.yemen-smart.marketing-ye.online",
+      "labelEn": "Yemen Smart Commerce Client Portal",
+      "labelAr": "بوابة عملاء يمن سمارت للتجارة",
+      "role": "tenant_portal",
+      "parentId": "dom_tenant_yemen-smart",
+      "tenantSlug": "yemen-smart",
+      "targetModule": "portal",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "portal.yemen-smart",
+          "value": "portal.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_campaigns_yemen-smart",
+      "hostname": "campaigns.yemen-smart.marketing-ye.online",
+      "labelEn": "Yemen Smart Commerce Campaigns & Funnels",
+      "labelAr": "حملات وأقماع يمن سمارت للتجارة",
+      "role": "tenant_campaigns",
+      "parentId": "dom_tenant_yemen-smart",
+      "tenantSlug": "yemen-smart",
+      "targetModule": "campaigns",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "campaigns.yemen-smart",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_media_yemen-smart",
+      "hostname": "media.yemen-smart.marketing-ye.online",
+      "labelEn": "Yemen Smart Commerce Media & Brand CDN",
+      "labelAr": "وسائط وهوية يمن سمارت للتجارة",
+      "role": "tenant_media",
+      "parentId": "dom_tenant_yemen-smart",
+      "tenantSlug": "yemen-smart",
+      "targetModule": "media",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "media.yemen-smart",
+          "value": "cdn.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_learn_yemen-smart",
+      "hostname": "learn.yemen-smart.marketing-ye.online",
+      "labelEn": "Yemen Smart Commerce Academy & Manuals",
+      "labelAr": "أكاديمية وأدلة يمن سمارت للتجارة",
+      "role": "tenant_learning",
+      "parentId": "dom_tenant_yemen-smart",
+      "tenantSlug": "yemen-smart",
+      "targetModule": "concierge",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "learn.yemen-smart",
+          "value": "docs.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_custom_yemen-smart",
+      "hostname": "growth.yemensmart.net",
+      "labelEn": "Yemen Smart Commerce Custom Branded Domain",
+      "labelAr": "النطاق المخصص لـ يمن سمارت للتجارة",
+      "role": "custom_domain",
+      "parentId": "dom_tenant_yemen-smart",
+      "tenantSlug": "yemen-smart",
+      "targetModule": "portal",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": true,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "growth",
+          "value": "yemen-smart.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        },
+        {
+          "type": "TXT",
+          "host": "_eemp-verify.growth.yemensmart.net",
+          "value": "eemp-domain-verify=yemen-smart",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_tenant_marib-solar",
+      "hostname": "marib-solar.marketing-ye.online",
+      "labelEn": "Marib Solar Energy · Tenant Workspace",
+      "labelAr": "مأرب للطاقة الشمسية · مساحة المنشأة",
+      "role": "tenant_root",
+      "parentId": "dom_platform_root",
+      "tenantSlug": "marib-solar",
+      "targetModule": "studio",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "marib-solar",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        },
+        {
+          "type": "TXT",
+          "host": "_eemp.marib-solar",
+          "value": "eemp-verify=ffc283d68e67f3ea",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_portal_marib-solar",
+      "hostname": "portal.marib-solar.marketing-ye.online",
+      "labelEn": "Marib Solar Energy Client Portal",
+      "labelAr": "بوابة عملاء مأرب للطاقة الشمسية",
+      "role": "tenant_portal",
+      "parentId": "dom_tenant_marib-solar",
+      "tenantSlug": "marib-solar",
+      "targetModule": "portal",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "portal.marib-solar",
+          "value": "portal.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_campaigns_marib-solar",
+      "hostname": "campaigns.marib-solar.marketing-ye.online",
+      "labelEn": "Marib Solar Energy Campaigns & Funnels",
+      "labelAr": "حملات وأقماع مأرب للطاقة الشمسية",
+      "role": "tenant_campaigns",
+      "parentId": "dom_tenant_marib-solar",
+      "tenantSlug": "marib-solar",
+      "targetModule": "campaigns",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "campaigns.marib-solar",
+          "value": "edge.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_media_marib-solar",
+      "hostname": "media.marib-solar.marketing-ye.online",
+      "labelEn": "Marib Solar Energy Media & Brand CDN",
+      "labelAr": "وسائط وهوية مأرب للطاقة الشمسية",
+      "role": "tenant_media",
+      "parentId": "dom_tenant_marib-solar",
+      "tenantSlug": "marib-solar",
+      "targetModule": "media",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "media.marib-solar",
+          "value": "cdn.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    },
+    {
+      "id": "dom_learn_marib-solar",
+      "hostname": "learn.marib-solar.marketing-ye.online",
+      "labelEn": "Marib Solar Energy Academy & Manuals",
+      "labelAr": "أكاديمية وأدلة مأرب للطاقة الشمسية",
+      "role": "tenant_learning",
+      "parentId": "dom_tenant_marib-solar",
+      "tenantSlug": "marib-solar",
+      "targetModule": "concierge",
+      "sslStatus": "active",
+      "verifiedAtMs": 1797354515557,
+      "isCustom": false,
+      "dnsRecords": [
+        {
+          "type": "CNAME",
+          "host": "learn.marib-solar",
+          "value": "docs.marketing-ye.online",
+          "ttl": "300",
+          "verified": true
+        }
+      ],
+      "createdAtMs": 1797354515557
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "sub_seed_oxengl",
+      "subscriptionCode": "SUB-2026-1001",
+      "clientName": "Tariq Al-Mansoor",
+      "companyName": "Oxengl Education Group",
+      "email": "billing@oxengl.online",
+      "whatsapp": "+967771204501",
+      "tenantSlug": "oxengl",
+      "subdomain": "oxengl.marketing-ye.online",
+      "tierKey": "growth",
+      "billingCycle": "monthly",
+      "amountUsd": 1450,
+      "mrrUsd": 1450,
+      "currency": "USD",
+      "paymentMethod": "card_gateway",
+      "status": "active",
+      "nextBillingDate": "2026-12-27",
+      "invoiceId": "inv_seed_1001",
+      "createdAtMs": 1795799315557
+    },
+    {
+      "id": "sub_seed_yemensmart",
+      "subscriptionCode": "SUB-2026-1002",
+      "clientName": "Salma Al-Qadi",
+      "companyName": "Yemen Smart Commerce",
+      "email": "finance@yemensmart.net",
+      "whatsapp": "+966501122334",
+      "tenantSlug": "yemen-smart",
+      "subdomain": "yemen-smart.marketing-ye.online",
+      "tierKey": "enterprise",
+      "billingCycle": "monthly",
+      "amountUsd": 3200,
+      "mrrUsd": 3200,
+      "currency": "SAR",
+      "paymentMethod": "mada_apple_pay",
+      "status": "active",
+      "nextBillingDate": "2027-01-05",
+      "invoiceId": "inv_seed_1002",
+      "createdAtMs": 1796576915557
+    }
+  ],
+  "oneTimeProjects": [
+    {
+      "id": "otp_seed_marib",
+      "projectCode": "PRJ-2026-2001",
+      "clientName": "Eng. Khalid Al-Haddad",
+      "companyName": "Marib Solar Energy Co.",
+      "email": "projects@maribsolar.com",
+      "whatsapp": "+967733445566",
+      "tenantSlug": "marib-solar",
+      "subdomain": "marib-solar.marketing-ye.online",
+      "packageId": "otp_launch_campaign",
+      "packageNameEn": "30-Day Launch Campaign & AI Media Pack",
+      "packageNameAr": "حملة إطلاق 30 يوماً وحزمة الميديا الإعلانية",
+      "totalUsd": 1850,
+      "paidUsd": 1850,
+      "currency": "USD",
+      "paymentMethod": "bank_transfer",
+      "paymentReference": "KUR-WIRE-884120",
+      "status": "in_production",
+      "milestones": [
+        {
+          "id": "ms_1",
+          "titleEn": "Discovery, Live Audit & Bilingual Strategy",
+          "titleAr": "التحليل وفحص الموقع والخطة الثنائية اللغة",
+          "percentOfTotal": 30,
+          "status": "completed",
+          "dueDate": "2026-12-13"
+        },
+        {
+          "id": "ms_2",
+          "titleEn": "12 Campaign Graphics & 2 AI Promo Videos",
+          "titleAr": "12 تصميماً إعلانياً وفيديوهان ترويجيان",
+          "percentOfTotal": 45,
+          "status": "in_progress",
+          "dueDate": "2026-12-18"
+        },
+        {
+          "id": "ms_3",
+          "titleEn": "7-Network Ad Matrix & ZIP Media Handoff",
+          "titleAr": "مصفوفة الإعلانات وتسليم حزمة الميديا ZIP",
+          "percentOfTotal": 25,
+          "status": "pending",
+          "dueDate": "2026-12-21"
+        }
+      ],
+      "invoiceId": "inv_seed_1003",
+      "createdAtMs": 1797008915557,
+      "updatedAtMs": 1797268115557
+    }
+  ],
+  "invoices": [
+    {
+      "id": "inv_seed_1001",
+      "invoiceNumber": "INV-2026-1001",
+      "engagementModel": "saas",
+      "tenantSlug": "oxengl",
+      "clientName": "Tariq Al-Mansoor",
+      "companyName": "Oxengl Education Group",
+      "email": "billing@oxengl.online",
+      "currency": "USD",
+      "subtotalUsd": 1450,
+      "taxRatePercent": 0,
+      "taxAmountUsd": 0,
+      "totalUsd": 1450,
+      "paidUsd": 1450,
+      "status": "paid",
+      "paymentMethod": "card_gateway",
+      "paymentReference": "CHK-CARD-918273",
+      "issuedDate": "2026-11-27",
+      "dueDate": "2026-11-27",
+      "paidAtMs": 1795799315557,
+      "lineItems": [
+        {
+          "description": "EEMP Growth Media & Ads (Monthly SaaS)",
+          "qty": 1,
+          "unitPriceUsd": 1450
+        }
+      ],
+      "notes": "Auto-settled via hosted tokenized checkout.",
+      "createdAtMs": 1795799315557
+    },
+    {
+      "id": "inv_seed_1002",
+      "invoiceNumber": "INV-2026-1002",
+      "engagementModel": "saas",
+      "tenantSlug": "yemen-smart",
+      "clientName": "Salma Al-Qadi",
+      "companyName": "Yemen Smart Commerce",
+      "email": "finance@yemensmart.net",
+      "currency": "SAR",
+      "subtotalUsd": 3200,
+      "taxRatePercent": 15,
+      "taxAmountUsd": 480,
+      "totalUsd": 3680,
+      "paidUsd": 3680,
+      "status": "paid",
+      "paymentMethod": "mada_apple_pay",
+      "paymentReference": "MADA-GCC-441092",
+      "issuedDate": "2026-12-06",
+      "dueDate": "2026-12-06",
+      "paidAtMs": 1796576915557,
+      "lineItems": [
+        {
+          "description": "EEMP Enterprise Command (Monthly SaaS)",
+          "qty": 1,
+          "unitPriceUsd": 3200
+        }
+      ],
+      "notes": "KSA 15% VAT included and booked to 2100 VAT Payable.",
+      "createdAtMs": 1796576915557
+    },
+    {
+      "id": "inv_seed_1003",
+      "invoiceNumber": "INV-2026-1003",
+      "engagementModel": "one_time",
+      "tenantSlug": "marib-solar",
+      "clientName": "Eng. Khalid Al-Haddad",
+      "companyName": "Marib Solar Energy Co.",
+      "email": "projects@maribsolar.com",
+      "currency": "USD",
+      "subtotalUsd": 1850,
+      "taxRatePercent": 0,
+      "taxAmountUsd": 0,
+      "totalUsd": 1850,
+      "paidUsd": 1850,
+      "status": "paid",
+      "paymentMethod": "bank_transfer",
+      "paymentReference": "KUR-WIRE-884120",
+      "issuedDate": "2026-12-11",
+      "dueDate": "2026-12-25",
+      "paidAtMs": 1797008915557,
+      "lineItems": [
+        {
+          "description": "30-Day Launch Campaign & AI Media Pack (One-Time)",
+          "qty": 1,
+          "unitPriceUsd": 1850
+        }
+      ],
+      "notes": "One-time fixed-scope client engagement settled via Al-Kuraimi wire.",
+      "createdAtMs": 1797008915557
+    }
+  ],
+  "journalEntries": [
+    {
+      "id": "je_seed_1",
+      "entryNumber": "JE-2026-0001",
+      "date": "2026-11-27",
+      "description": "SaaS Subscription Checkout · Oxengl Education Group (INV-2026-1001)",
+      "sourceType": "saas_checkout",
+      "sourceRef": "INV-2026-1001",
+      "tenantSlug": "oxengl",
+      "lines": [
+        {
+          "accountCode": "1020",
+          "accountName": "Payment Gateway Clearing (Card / Mada / USDT)",
+          "debitUsd": 1450,
+          "creditUsd": 0
+        },
+        {
+          "accountCode": "4010",
+          "accountName": "SaaS Recurring Subscription Revenue",
+          "debitUsd": 0,
+          "creditUsd": 1450
+        }
+      ],
+      "createdAtMs": 1795799315557
+    },
+    {
+      "id": "je_seed_2",
+      "entryNumber": "JE-2026-0002",
+      "date": "2026-12-06",
+      "description": "SaaS Enterprise Subscription + 15% VAT · Yemen Smart Commerce (INV-2026-1002)",
+      "sourceType": "saas_checkout",
+      "sourceRef": "INV-2026-1002",
+      "tenantSlug": "yemen-smart",
+      "lines": [
+        {
+          "accountCode": "1020",
+          "accountName": "Payment Gateway Clearing (Card / Mada / USDT)",
+          "debitUsd": 3680,
+          "creditUsd": 0
+        },
+        {
+          "accountCode": "4010",
+          "accountName": "SaaS Recurring Subscription Revenue",
+          "debitUsd": 0,
+          "creditUsd": 3200
+        },
+        {
+          "accountCode": "2100",
+          "accountName": "VAT / Sales Tax Payable",
+          "debitUsd": 0,
+          "creditUsd": 480
+        }
+      ],
+      "createdAtMs": 1796576915557
+    },
+    {
+      "id": "je_seed_3",
+      "entryNumber": "JE-2026-0003",
+      "date": "2026-12-11",
+      "description": "One-Time Client Project Revenue · Marib Solar Energy Co. (INV-2026-1003)",
+      "sourceType": "one_time_project",
+      "sourceRef": "INV-2026-1003",
+      "tenantSlug": "marib-solar",
+      "lines": [
+        {
+          "accountCode": "1010",
+          "accountName": "Cash & Operating Bank Accounts",
+          "debitUsd": 1850,
+          "creditUsd": 0
+        },
+        {
+          "accountCode": "4020",
+          "accountName": "One-Time Client Project Revenue",
+          "debitUsd": 0,
+          "creditUsd": 1850
+        }
+      ],
+      "createdAtMs": 1797008915557
+    },
+    {
+      "id": "je_seed_4",
+      "entryNumber": "JE-2026-0004",
+      "date": "2026-12-09",
+      "description": "Operating Expense · Google Cloud & Gemini AI APIs",
+      "sourceType": "expense",
+      "sourceRef": "GCP-AI-2026-12",
+      "tenantSlug": "oxengl",
+      "lines": [
+        {
+          "accountCode": "5010",
+          "accountName": "AI Compute, Models & Media API Costs",
+          "debitUsd": 420,
+          "creditUsd": 0
+        },
+        {
+          "accountCode": "1010",
+          "accountName": "Cash & Operating Bank Accounts",
+          "debitUsd": 0,
+          "creditUsd": 420
+        }
+      ],
+      "createdAtMs": 1796836115557
+    },
+    {
+      "id": "je_seed_5",
+      "entryNumber": "JE-2026-0005",
+      "date": "2026-12-12",
+      "description": "Operating Expense · Cloudflare Enterprise DNS & Wildcard SSL",
+      "sourceType": "expense",
+      "sourceRef": "CF-DNS-8812",
+      "tenantSlug": "eemp-platform",
+      "lines": [
+        {
+          "accountCode": "5020",
+          "accountName": "Cloud Infrastructure, Domains & SSL",
+          "debitUsd": 185,
+          "creditUsd": 0
+        },
+        {
+          "accountCode": "1010",
+          "accountName": "Cash & Operating Bank Accounts",
+          "debitUsd": 0,
+          "creditUsd": 185
+        }
+      ],
+      "createdAtMs": 1797095315557
+    }
+  ],
+  "expenses": [
+    {
+      "id": "exp_seed_1",
+      "date": "2026-12-09",
+      "vendor": "Google Cloud & Gemini AI APIs",
+      "category": "ai_compute",
+      "accountCode": "5010",
+      "amountUsd": 420,
+      "tenantSlug": "oxengl",
+      "paymentMethod": "card_gateway",
+      "reference": "GCP-AI-2026-12",
+      "notes": "Image, video, voice & reasoning model usage across tenants.",
+      "createdAtMs": 1796836115557
+    },
+    {
+      "id": "exp_seed_2",
+      "date": "2026-12-12",
+      "vendor": "Cloudflare Enterprise DNS & Wildcard SSL",
+      "category": "cloud_domains",
+      "accountCode": "5020",
+      "amountUsd": 185,
+      "tenantSlug": "eemp-platform",
+      "paymentMethod": "card_gateway",
+      "reference": "CF-DNS-8812",
+      "notes": "Multi-tenant wildcard SSL and custom hostname routing.",
+      "createdAtMs": 1797095315557
+    }
+  ],
+  "chartOfAccounts": [
+    {
+      "code": "1010",
+      "nameEn": "Cash & Operating Bank Accounts",
+      "nameAr": "النقدية والحسابات البنكية",
+      "type": "asset",
+      "normalSide": "debit"
+    },
+    {
+      "code": "1020",
+      "nameEn": "Payment Gateway Clearing (Card / Mada / USDT)",
+      "nameAr": "حساب مقاصة بوابات الدفع الإلكتروني",
+      "type": "asset",
+      "normalSide": "debit"
+    },
+    {
+      "code": "1100",
+      "nameEn": "Accounts Receivable (Client Invoices)",
+      "nameAr": "الذمم المدينة (فواتير العملاء)",
+      "type": "asset",
+      "normalSide": "debit"
+    },
+    {
+      "code": "2100",
+      "nameEn": "VAT / Sales Tax Payable",
+      "nameAr": "ضريبة القيمة المضافة المستحقة",
+      "type": "liability",
+      "normalSide": "credit"
+    },
+    {
+      "code": "2200",
+      "nameEn": "Deferred SaaS Subscription Revenue",
+      "nameAr": "إيرادات اشتراكات SaaS المؤجلة",
+      "type": "liability",
+      "normalSide": "credit"
+    },
+    {
+      "code": "3010",
+      "nameEn": "Owner Equity & Retained Earnings",
+      "nameAr": "حقوق الملكية والأرباح المحتجزة",
+      "type": "equity",
+      "normalSide": "credit"
+    },
+    {
+      "code": "4010",
+      "nameEn": "SaaS Recurring Subscription Revenue",
+      "nameAr": "إيرادات اشتراكات SaaS المتكررة",
+      "type": "revenue",
+      "normalSide": "credit"
+    },
+    {
+      "code": "4020",
+      "nameEn": "One-Time Client Project Revenue",
+      "nameAr": "إيرادات مشاريع العملاء (المرة الواحدة)",
+      "type": "revenue",
+      "normalSide": "credit"
+    },
+    {
+      "code": "5010",
+      "nameEn": "AI Compute, Models & Media API Costs",
+      "nameAr": "تكاليف الحوسبة والذكاء الاصطناعي",
+      "type": "expense",
+      "normalSide": "debit"
+    },
+    {
+      "code": "5020",
+      "nameEn": "Cloud Infrastructure, Domains & SSL",
+      "nameAr": "البنية السحابية والنطاقات وشهادات SSL",
+      "type": "expense",
+      "normalSide": "debit"
+    },
+    {
+      "code": "5030",
+      "nameEn": "Creative Contractors & Agency Delivery",
+      "nameAr": "تكاليف الإنتاج والمتعاقدين الإبداعيين",
+      "type": "expense",
+      "normalSide": "debit"
+    },
+    {
+      "code": "5040",
+      "nameEn": "Payment Gateway & Banking Fees",
+      "nameAr": "رسوم بوابات الدفع والعمولات البنكية",
+      "type": "expense",
+      "normalSide": "debit"
+    },
+    {
+      "code": "5050",
+      "nameEn": "Marketing, Operations & Support",
+      "nameAr": "التسويق والتشغيل وخدمة العملاء",
+      "type": "expense",
+      "normalSide": "debit"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Mada Marketing Plan Studio",
+  "description": "Bilingual (AR/EN) AI marketing strategy studio with live site auditing, channel planning, ready-to-launch campaign assets, and persistent cloud storage for six live productions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

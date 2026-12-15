@@ -1,0 +1,210 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedWriter() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'anonymous'
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 1 && slug.size() <= 64 && slug.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUrl(u) {
+      return u is string && u.size() >= 8 && u.size() <= 300 && u.matches('^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/.*)?$');
+    }
+
+    function isValidTargetMarkets(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 10
+        && arr[0] is string
+        && arr[0].size() >= 1
+        && arr[0].size() <= 80;
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'preferredViewMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'preferredViewMode', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && data.preferredViewMode in ['bilingual', 'en', 'ar']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: CustomProduction
+    function isValidCustomProduction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'slug', 'nameEn', 'nameAr', 'url',
+          'sectorEn', 'sectorAr', 'summaryEn', 'summaryAr',
+          'defaultBudgetUsd', 'targetMarkets', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'slug', 'nameEn', 'nameAr', 'url',
+          'sectorEn', 'sectorAr', 'summaryEn', 'summaryAr',
+          'defaultBudgetUsd', 'targetMarkets', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidSlug(data.slug)
+        && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 120
+        && data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 120
+        && isValidUrl(data.url)
+        && data.sectorEn is string && data.sectorEn.size() >= 1 && data.sectorEn.size() <= 120
+        && data.sectorAr is string && data.sectorAr.size() >= 1 && data.sectorAr.size() <= 120
+        && data.summaryEn is string && data.summaryEn.size() >= 1 && data.summaryEn.size() <= 1200
+        && data.summaryAr is string && data.summaryAr.size() >= 1 && data.summaryAr.size() <= 1200
+        && data.defaultBudgetUsd is number && data.defaultBudgetUsd >= 0 && data.defaultBudgetUsd <= 10000000
+        && isValidTargetMarkets(data.targetMarkets)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: MarketingPlan
+    function isValidMarketingPlan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'productionSlug', 'productionNameEn', 'productionNameAr',
+          'productionUrl', 'titleEn', 'titleAr', 'campaignGoal',
+          'monthlyBudgetUsd', 'timeframeDays', 'targetMarkets', 'status',
+          'notes', 'liveAudit', 'planContent', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'productionSlug', 'productionNameEn', 'productionNameAr',
+          'productionUrl', 'titleEn', 'titleAr', 'campaignGoal',
+          'monthlyBudgetUsd', 'timeframeDays', 'targetMarkets', 'status',
+          'notes', 'liveAudit', 'planContent', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidSlug(data.productionSlug)
+        && data.productionNameEn is string && data.productionNameEn.size() >= 1 && data.productionNameEn.size() <= 120
+        && data.productionNameAr is string && data.productionNameAr.size() >= 1 && data.productionNameAr.size() <= 120
+        && isValidUrl(data.productionUrl)
+        && data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 180
+        && data.titleAr is string && data.titleAr.size() >= 1 && data.titleAr.size() <= 180
+        && data.campaignGoal in ['launch', 'lead_gen', 'brand_trust', 'retention', 'gcc_expansion']
+        && data.monthlyBudgetUsd is number && data.monthlyBudgetUsd >= 0 && data.monthlyBudgetUsd <= 10000000
+        && data.timeframeDays is number && data.timeframeDays >= 7 && data.timeframeDays <= 365
+        && isValidTargetMarkets(data.targetMarkets)
+        && data.status in ['draft', 'active', 'archived']
+        && data.notes is string && data.notes.size() <= 4000
+        && data.liveAudit is map
+        && data.planContent is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /users/{userId} (strict PII isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isAllowedWriter()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAllowedWriter()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && request.auth.uid == userId
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredViewMode', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Collection: /customProductions/{prodId}
+    match /customProductions/{prodId} {
+      allow get: if isSignedIn() && isValidId(prodId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAllowedWriter()
+        && isValidId(prodId)
+        && isValidCustomProduction(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAllowedWriter()
+        && isValidId(prodId)
+        && isValidCustomProduction(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameEn', 'nameAr', 'url', 'sectorEn', 'sectorAr',
+          'summaryEn', 'summaryAr', 'defaultBudgetUsd', 'targetMarkets', 'updatedAt'
+        ]);
+      allow delete: if isAllowedWriter() && isValidId(prodId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /marketingPlans/{planId}
+    match /marketingPlans/{planId} {
+      allow get: if isSignedIn() && isValidId(planId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAllowedWriter()
+        && isValidId(planId)
+        && isValidMarketingPlan(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAllowedWriter()
+        && isValidId(planId)
+        && isValidMarketingPlan(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'archived'
+        && incoming().ownerId == existing().ownerId
+        && incoming().productionSlug == existing().productionSlug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Edit title and strategist notes
+          incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'titleEn', 'titleAr', 'updatedAt']) ||
+          // Action 2: Transition lifecycle status (draft -> active -> archived)
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status in ['draft', 'active', 'archived']) ||
+          // Action 3: Regenerate / update plan strategy & audit
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'planContent', 'liveAudit', 'monthlyBudgetUsd', 'timeframeDays',
+            'targetMarkets', 'campaignGoal', 'titleEn', 'titleAr', 'updatedAt'
+          ])
+        );
+      allow delete: if isAllowedWriter() && isValidId(planId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

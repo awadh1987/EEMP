@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#0e0d0b"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" fill="none" stroke="#f59e0b" stroke-opacity="0.75" stroke-width="2.2"/>
+  <!-- Two-Color EEMP Brand Monogram: Warm Obsidian + Sovereign Amber -->
+  <path d="M16 20h17M16 32h13M16 44h17M16 20v24" fill="none" stroke="#f5f2eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35 44l13-24M39 20h9v9" fill="none" stroke="#f59e0b" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="43" r="3.2" fill="#f59e0b"/>
+</svg>

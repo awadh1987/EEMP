@@ -1,0 +1,237 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile for an authenticated studio user, strictly isolated to the owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Email address for Google accounts, or empty string for anonymous guest sessions."
+        },
+        "preferredViewMode": {
+          "type": "string",
+          "enum": ["bilingual", "en", "ar"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "preferredViewMode", "createdAt", "updatedAt"]
+    },
+    "CustomProduction": {
+      "title": "CustomProduction",
+      "description": "User-saved brief override or additional live production URL owned by a studio user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nameEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nameAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/.*)?$"
+        },
+        "sectorEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sectorAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "summaryEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "summaryAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "defaultBudgetUsd": {
+          "type": "number"
+        },
+        "targetMarkets": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "slug",
+        "nameEn",
+        "nameAr",
+        "url",
+        "sectorEn",
+        "sectorAr",
+        "summaryEn",
+        "summaryAr",
+        "defaultBudgetUsd",
+        "targetMarkets",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MarketingPlan": {
+      "title": "MarketingPlan",
+      "description": "Saved bilingual (AR/EN) marketing plan generated for a live production.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productionSlug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productionNameEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "productionNameAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "productionUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 300,
+          "pattern": "^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/.*)?$"
+        },
+        "titleEn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "titleAr": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "campaignGoal": {
+          "type": "string",
+          "enum": ["launch", "lead_gen", "brand_trust", "retention", "gcc_expansion"]
+        },
+        "monthlyBudgetUsd": {
+          "type": "number"
+        },
+        "timeframeDays": {
+          "type": "number"
+        },
+        "targetMarkets": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "active", "archived"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "liveAudit": {
+          "type": "object"
+        },
+        "planContent": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "productionSlug",
+        "productionNameEn",
+        "productionNameAr",
+        "productionUrl",
+        "titleEn",
+        "titleAr",
+        "campaignGoal",
+        "monthlyBudgetUsd",
+        "timeframeDays",
+        "targetMarkets",
+        "status",
+        "notes",
+        "liveAudit",
+        "planContent",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and studio preferences, accessible strictly by the owning authenticated user."
+    },
+    "/customProductions/{prodId}": {
+      "schema": { "$ref": "#/entities/CustomProduction" },
+      "description": "User-saved production profiles and custom brief overrides."
+    },
+    "/marketingPlans/{planId}": {
+      "schema": { "$ref": "#/entities/MarketingPlan" },
+      "description": "User-saved bilingual marketing plans and campaign strategies."
+    }
+  }
+}
