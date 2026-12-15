@@ -1,9 +1,12 @@
 import base64
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import time
 from typing import Any
 import uuid
@@ -266,10 +269,57 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
             """
         )
         cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.portal_users (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL DEFAULT 'oxengl',
+                email TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL,
+                job_title TEXT NOT NULL DEFAULT '',
+                company_name TEXT NOT NULL DEFAULT '',
+                whatsapp TEXT NOT NULL DEFAULT '',
+                city TEXT NOT NULL DEFAULT '',
+                tier TEXT NOT NULL DEFAULT 'growth',
+                avatar_data_url TEXT NOT NULL DEFAULT '',
+                bio TEXT NOT NULL DEFAULT '',
+                preferred_lang TEXT NOT NULL DEFAULT 'en',
+                notifications JSONB NOT NULL DEFAULT '{"emailUpdates":true,"whatsappAlerts":true,"invoiceReminders":true,"campaignReports":true}'::jsonb,
+                password_hash TEXT NOT NULL,
+                salt TEXT NOT NULL,
+                security_question TEXT NOT NULL DEFAULT '',
+                security_answer_hash TEXT NOT NULL DEFAULT '',
+                recovery_code_hash TEXT NOT NULL DEFAULT '',
+                recovery_code_expires_at TIMESTAMPTZ,
+                role TEXT NOT NULL DEFAULT 'client',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.portal_sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES eemp.portal_users(id) ON DELETE CASCADE,
+                tenant_slug TEXT NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_visitor_events_tenant_slug ON eemp.visitor_events (tenant_slug, created_at DESC);"
         )
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_history_records_tenant_slug ON eemp.history_records (tenant_slug, created_at DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_portal_users_tenant_slug ON eemp.portal_users (tenant_slug, created_at DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_portal_sessions_user_id ON eemp.portal_sessions (user_id);"
         )
     conn.commit()
     _ops_tables_ready = True
@@ -402,6 +452,16 @@ def root():
             "/api/direct/overview",
             "/api/id-engine/registry",
             "/api/admin-auth/status",
+            "/api/portal-auth/register",
+            "/api/portal-auth/login",
+            "/api/portal-auth/reset-lookup",
+            "/api/portal-auth/reset-confirm",
+            "/api/portal-auth/reset-password",
+            "/api/portal-auth/me",
+            "/api/portal-auth/session",
+            "/api/portal-auth/profile",
+            "/api/portal-auth/change-password",
+            "/api/portal-auth/logout",
             "/docs",
         ],
     }
@@ -1111,3 +1171,660 @@ def admin_auth_status(request: Request):
         "authenticated": verified_email is not None,
         "authenticatedEmail": verified_email,
     }
+
+
+# =============================================================================
+# CLIENT PORTAL AUTHENTICATION (PostgreSQL eemp.portal_users & portal_sessions)
+# =============================================================================
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+VALID_PORTAL_TIERS = {"starter", "growth", "enterprise"}
+PBKDF2_ITERATIONS = 120_000
+PORTAL_SESSION_TTL_DAYS = 14
+DEFAULT_PORTAL_NOTIFICATIONS = {
+    "emailUpdates": True,
+    "whatsappAlerts": True,
+    "invoiceReminders": True,
+    "campaignReports": True,
+}
+
+PORTAL_USER_SELECT_COLS = """
+    id, tenant_slug, email, full_name, job_title, company_name, whatsapp, city,
+    tier, avatar_data_url, bio, preferred_lang, notifications,
+    password_hash, salt, security_question, security_answer_hash,
+    recovery_code_hash, recovery_code_expires_at, role, status,
+    created_at, updated_at, last_login_at
+"""
+
+
+def _portal_error(status_code: int, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": message, "detail": message},
+    )
+
+
+def _check_super_admin_portal_block(email: str) -> JSONResponse | None:
+    if email.strip().lower() == PLATFORM_SUPER_ADMIN_EMAIL:
+        return _portal_error(
+            403,
+            "Platform Super-Admin (awadh.a.1987@gmail.com) must sign in using 'Continue with Google'. / يجب على مدير النظام تسجيل الدخول عبر زر المتابعة بحساب جوجل.",
+        )
+    return None
+
+
+def _hash_pbkdf2(secret: str, salt_hex: str | None = None) -> tuple[str, str]:
+    salt = salt_hex or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        secret.encode("utf-8"),
+        bytes.fromhex(salt),
+        PBKDF2_ITERATIONS,
+    ).hex()
+    return salt, digest
+
+
+def _verify_pbkdf2(secret: str, salt_hex: str, expected_hash: str) -> bool:
+    if not salt_hex or not expected_hash:
+        return False
+    try:
+        _, computed = _hash_pbkdf2(secret, salt_hex)
+        return hmac.compare_digest(computed, expected_hash)
+    except Exception:
+        return False
+
+
+def _hash_salted_pair(secret: str) -> str:
+    salt, digest = _hash_pbkdf2(secret)
+    return f"{salt}:{digest}"
+
+
+def _verify_salted_pair(secret: str, stored: str) -> bool:
+    if not stored or ":" not in stored:
+        return False
+    salt_hex, expected_hash = stored.split(":", 1)
+    return _verify_pbkdf2(secret, salt_hex, expected_hash)
+
+
+def _validate_password_strength(pw: str) -> str | None:
+    if not isinstance(pw, str) or len(pw) < 8:
+        return "Password must be at least 8 characters long. / يجب أن تتكون كلمة المرور من 8 أحرف على الأقل."
+    if len(pw) > 128:
+        return "Password is too long (max 128 characters). / كلمة المرور طويلة جداً."
+    if not re.search(r"[0-9]", pw):
+        return "Password must contain at least one number. / يجب أن تحتوي كلمة المرور على رقم واحد على الأقل."
+    return None
+
+
+def _hash_session_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _create_portal_session(conn: psycopg.Connection[Any], user_id: str, tenant_slug: str) -> str:
+    raw_token = f"eemp_pt_{secrets.token_urlsafe(32)}"
+    token_hash = _hash_session_token(raw_token)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=PORTAL_SESSION_TTL_DAYS)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.portal_sessions (token_hash, user_id, tenant_slug, expires_at)
+            VALUES (%s, %s, %s, %s);
+            """,
+            (token_hash, user_id, tenant_slug, expires_at),
+        )
+    return raw_token
+
+
+def _serialize_portal_user(row: tuple[Any, ...]) -> dict[str, Any]:
+    notifs = row[12]
+    if isinstance(notifs, str):
+        try:
+            notifs = json.loads(notifs)
+        except Exception:
+            notifs = {}
+    if not isinstance(notifs, dict):
+        notifs = {}
+    merged_notifs = {
+        "emailUpdates": bool(notifs.get("emailUpdates", True)),
+        "whatsappAlerts": bool(notifs.get("whatsappAlerts", True)),
+        "invoiceReminders": bool(notifs.get("invoiceReminders", True)),
+        "campaignReports": bool(notifs.get("campaignReports", True)),
+    }
+    created_at = row[21]
+    last_login_at = row[23] or created_at
+    return {
+        "id": row[0],
+        "tenantSlug": row[1],
+        "email": row[2],
+        "fullName": row[3],
+        "jobTitle": row[4] or "",
+        "companyName": row[5] or "",
+        "whatsapp": row[6] or "",
+        "city": row[7] or "",
+        "tier": row[8] if row[8] in VALID_PORTAL_TIERS else "growth",
+        "avatarDataUrl": row[9] or "",
+        "bio": row[10] or "",
+        "preferredLang": "ar" if row[11] == "ar" else "en",
+        "notifications": merged_notifs,
+        "securityQuestion": row[15] or "",
+        "status": "suspended" if row[20] == "suspended" else "active",
+        "createdAtMs": int(created_at.timestamp() * 1000) if created_at else int(time.time() * 1000),
+        "lastLoginAtMs": int(last_login_at.timestamp() * 1000) if last_login_at else int(time.time() * 1000),
+    }
+
+
+def _lookup_portal_session_user(
+    conn: psycopg.Connection[Any],
+    request: Request,
+) -> tuple[tuple[Any, ...], str] | None:
+    raw_token = _extract_bearer_token(request)
+    if not raw_token:
+        return None
+    token_hash = _hash_session_token(raw_token)
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT u.id, u.tenant_slug, u.email, u.full_name, u.job_title, u.company_name,
+                   u.whatsapp, u.city, u.tier, u.avatar_data_url, u.bio, u.preferred_lang,
+                   u.notifications, u.password_hash, u.salt, u.security_question,
+                   u.security_answer_hash, u.recovery_code_hash, u.recovery_code_expires_at,
+                   u.role, u.status, u.created_at, u.updated_at, u.last_login_at
+            FROM eemp.portal_sessions s
+            JOIN eemp.portal_users u ON u.id = s.user_id
+            WHERE s.token_hash = %s AND s.expires_at > NOW()
+            LIMIT 1;
+            """,
+            (token_hash,),
+        )
+        row = cur.fetchone()
+    if not row:
+        return None
+    return row, token_hash
+
+
+@app.post("/api/portal-auth/register", status_code=201)
+async def portal_auth_register(request: Request):
+    body = await parse_optional_json(request)
+    email = _clean_str(body.get("email"), "", 160).lower()
+    if not email or not EMAIL_RE.match(email):
+        return _portal_error(400, "A valid email address is required. / يرجى إدخال بريد إلكتروني صحيح.")
+
+    super_admin_block = _check_super_admin_portal_block(email)
+    if super_admin_block is not None:
+        return super_admin_block
+
+    full_name = _clean_str(body.get("fullName") or body.get("full_name"), "", 120)
+    if not full_name:
+        return _portal_error(400, "Full name is required. / الاسم الكامل مطلوب.")
+
+    password = body.get("password") if isinstance(body.get("password"), str) else ""
+    pw_err = _validate_password_strength(password)
+    if pw_err:
+        return _portal_error(400, pw_err)
+
+    raw_tenant = body.get("tenantSlug") or body.get("tenant_slug")
+    if isinstance(raw_tenant, str) and raw_tenant.strip():
+        cleaned_tenant = raw_tenant.strip().lower()
+        if cleaned_tenant in ("all", PLATFORM_SLUG, "eemp") or not TENANT_SLUG_RE.match(cleaned_tenant):
+            return _portal_error(400, "Invalid tenant workspace selection. / المنشأة المحددة غير صالحة.")
+        tenant_slug = cleaned_tenant
+    else:
+        tenant_slug = "oxengl"
+
+    job_title = _clean_str(body.get("jobTitle") or body.get("job_title"), "", 120)
+    company_name = _clean_str(body.get("companyName") or body.get("company_name"), full_name, 160)
+    whatsapp = _clean_str(body.get("whatsapp"), "", 40)
+    city = _clean_str(body.get("city"), "", 80)
+    raw_tier = _clean_str(body.get("tier"), "growth", 32).lower()
+    tier = raw_tier if raw_tier in VALID_PORTAL_TIERS else "growth"
+    preferred_lang = "ar" if (body.get("preferredLang") or body.get("preferred_lang")) == "ar" else "en"
+    raw_avatar = body.get("avatarDataUrl") if isinstance(body.get("avatarDataUrl"), str) else ""
+    avatar_data_url = (
+        raw_avatar[:350_000]
+        if raw_avatar.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"))
+        else ""
+    )
+    security_question = _clean_str(
+        body.get("securityQuestion") or body.get("security_question"),
+        "What was the name of your first company or school?",
+        200,
+    )
+    security_answer = _clean_str(body.get("securityAnswer") or body.get("security_answer"), "", 160)
+    security_answer_hash = _hash_salted_pair(security_answer.lower()) if security_answer else ""
+
+    salt_hex, pw_hash = _hash_pbkdf2(password)
+    user_id = f"pu_{uuid.uuid4().hex[:16]}"
+    db_url = get_db_url()
+
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM eemp.portal_users WHERE LOWER(email) = %s LIMIT 1;", (email,))
+                if cur.fetchone():
+                    return _portal_error(
+                        409,
+                        "An account with this email already exists. Please sign in or reset your password. / يوجد حساب مسجّل بهذا البريد الإلكتروني بالفعل.",
+                    )
+                cur.execute(
+                    f"""
+                    INSERT INTO eemp.portal_users (
+                        id, tenant_slug, email, full_name, job_title, company_name,
+                        whatsapp, city, tier, avatar_data_url, bio, preferred_lang,
+                        notifications, password_hash, salt, security_question,
+                        security_answer_hash, role, status
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s, %s::jsonb, %s, %s, %s, %s, 'client', 'active')
+                    RETURNING {PORTAL_USER_SELECT_COLS};
+                    """,
+                    (
+                        user_id,
+                        tenant_slug,
+                        email,
+                        full_name,
+                        job_title,
+                        company_name,
+                        whatsapp,
+                        city,
+                        tier,
+                        avatar_data_url,
+                        preferred_lang,
+                        json.dumps(DEFAULT_PORTAL_NOTIFICATIONS),
+                        pw_hash,
+                        salt_hex,
+                        security_question,
+                        security_answer_hash,
+                    ),
+                )
+                row = cur.fetchone()
+            token = _create_portal_session(conn, user_id, tenant_slug)
+            conn.commit()
+        return JSONResponse(
+            status_code=201,
+            content={"user": _serialize_portal_user(row), "token": token},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Registration failed: {exc}")
+
+
+@app.post("/api/portal-auth/login")
+async def portal_auth_login(request: Request):
+    body = await parse_optional_json(request)
+    email = _clean_str(body.get("email"), "", 160).lower()
+    password = body.get("password") if isinstance(body.get("password"), str) else ""
+
+    if not email or not password:
+        return _portal_error(
+            400,
+            "Email and password are required. / البريد الإلكتروني وكلمة المرور مطلوبان.",
+        )
+
+    super_admin_block = _check_super_admin_portal_block(email)
+    if super_admin_block is not None:
+        return super_admin_block
+
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT {PORTAL_USER_SELECT_COLS}
+                    FROM eemp.portal_users
+                    WHERE LOWER(email) = %s
+                    LIMIT 1;
+                    """,
+                    (email,),
+                )
+                row = cur.fetchone()
+                if not row or not _verify_pbkdf2(password, row[14], row[13]):
+                    return _portal_error(
+                        401,
+                        "Invalid email or password. / البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+                    )
+                if row[20] == "suspended":
+                    return _portal_error(
+                        403,
+                        "This portal account has been suspended. Contact your administrator. / تم تعليق هذا الحساب.",
+                    )
+                cur.execute(
+                    f"""
+                    UPDATE eemp.portal_users
+                    SET last_login_at = NOW(), updated_at = NOW()
+                    WHERE id = %s
+                    RETURNING {PORTAL_USER_SELECT_COLS};
+                    """,
+                    (row[0],),
+                )
+                updated_row = cur.fetchone() or row
+            token = _create_portal_session(conn, updated_row[0], updated_row[1])
+            conn.commit()
+        return {"user": _serialize_portal_user(updated_row), "token": token}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Login failed: {exc}")
+
+
+@app.post("/api/portal-auth/reset-lookup")
+async def portal_auth_reset_lookup(request: Request):
+    body = await parse_optional_json(request)
+    email = _clean_str(body.get("email"), "", 160).lower()
+    if not email or not EMAIL_RE.match(email):
+        return _portal_error(400, "Please enter a valid email address. / يرجى إدخال بريد إلكتروني صحيح.")
+
+    super_admin_block = _check_super_admin_portal_block(email)
+    if super_admin_block is not None:
+        return super_admin_block
+
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT security_question, recovery_code_hash, recovery_code_expires_at
+                    FROM eemp.portal_users
+                    WHERE LOWER(email) = %s
+                    LIMIT 1;
+                    """,
+                    (email,),
+                )
+                row = cur.fetchone()
+        if not row:
+            return _portal_error(
+                404,
+                "No client portal account found for this email address. / لا يوجد حساب مسجّل بهذا البريد الإلكتروني.",
+            )
+        has_code = bool(
+            row[1]
+            and (row[2] is None or row[2] > datetime.now(timezone.utc))
+        )
+        return {
+            "securityQuestion": row[0] or "What was the name of your first company or school?",
+            "hasAdminRecoveryCode": has_code,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Account lookup failed: {exc}")
+
+
+@app.post("/api/portal-auth/reset-confirm")
+@app.post("/api/portal-auth/reset-password")
+async def portal_auth_reset_confirm(request: Request):
+    body = await parse_optional_json(request)
+    email = _clean_str(body.get("email"), "", 160).lower()
+    security_answer = _clean_str(body.get("securityAnswer") or body.get("security_answer"), "", 160)
+    recovery_code = _clean_str(body.get("recoveryCode") or body.get("recovery_code"), "", 64)
+    new_password = body.get("newPassword") if isinstance(body.get("newPassword"), str) else ""
+
+    if not email or not EMAIL_RE.match(email):
+        return _portal_error(400, "A valid email address is required. / البريد الإلكتروني مطلوب.")
+
+    super_admin_block = _check_super_admin_portal_block(email)
+    if super_admin_block is not None:
+        return super_admin_block
+
+    pw_err = _validate_password_strength(new_password)
+    if pw_err:
+        return _portal_error(400, pw_err)
+
+    if not security_answer and not recovery_code:
+        return _portal_error(
+            400,
+            "Provide your security answer or admin recovery code. / يرجى إدخال إجابة الأمان أو رمز الاسترداد.",
+        )
+
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT {PORTAL_USER_SELECT_COLS}
+                    FROM eemp.portal_users
+                    WHERE LOWER(email) = %s
+                    LIMIT 1;
+                    """,
+                    (email,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return _portal_error(
+                        404,
+                        "Account not found. / الحساب غير موجود.",
+                    )
+                if row[20] == "suspended":
+                    return _portal_error(
+                        403,
+                        "This portal account is suspended. / هذا الحساب معلّق.",
+                    )
+
+                verified = False
+                used_recovery_code = False
+                if recovery_code:
+                    code_hash = row[17] or ""
+                    code_exp = row[18]
+                    if code_hash and (code_exp is None or code_exp > datetime.now(timezone.utc)):
+                        if _verify_salted_pair(recovery_code.upper(), code_hash):
+                            verified = True
+                            used_recovery_code = True
+                elif security_answer:
+                    if _verify_salted_pair(security_answer.lower(), row[16] or ""):
+                        verified = True
+
+                if not verified:
+                    return _portal_error(
+                        401,
+                        "Security answer or recovery code did not match. / إجابة الأمان أو رمز الاسترداد غير صحيحة.",
+                    )
+
+                new_salt, new_hash = _hash_pbkdf2(new_password)
+                cur.execute(
+                    f"""
+                    UPDATE eemp.portal_users
+                    SET password_hash = %s,
+                        salt = %s,
+                        recovery_code_hash = CASE WHEN %s THEN '' ELSE recovery_code_hash END,
+                        recovery_code_expires_at = CASE WHEN %s THEN NULL ELSE recovery_code_expires_at END,
+                        updated_at = NOW(),
+                        last_login_at = NOW()
+                    WHERE id = %s
+                    RETURNING {PORTAL_USER_SELECT_COLS};
+                    """,
+                    (new_hash, new_salt, used_recovery_code, used_recovery_code, row[0]),
+                )
+                updated_row = cur.fetchone() or row
+                cur.execute("DELETE FROM eemp.portal_sessions WHERE user_id = %s;", (row[0],))
+            token = _create_portal_session(conn, updated_row[0], updated_row[1])
+            conn.commit()
+        return {"user": _serialize_portal_user(updated_row), "token": token}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Password reset failed: {exc}")
+
+
+@app.get("/api/portal-auth/me")
+@app.get("/api/portal-auth/session")
+def portal_auth_me(request: Request):
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            found = _lookup_portal_session_user(conn, request)
+        if not found:
+            return _portal_error(401, "Invalid or expired portal session. / الجلسة غير صالحة أو منتهية.")
+        row, _ = found
+        if row[20] == "suspended":
+            return _portal_error(403, "This portal account is suspended. / هذا الحساب معلّق.")
+        return {"user": _serialize_portal_user(row)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Session lookup failed: {exc}")
+
+
+@app.put("/api/portal-auth/profile")
+async def portal_auth_update_profile(request: Request):
+    body = await parse_optional_json(request)
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            found = _lookup_portal_session_user(conn, request)
+            if not found:
+                return _portal_error(401, "Authentication required. / يلزم تسجيل الدخول.")
+            row, _ = found
+            if row[20] == "suspended":
+                return _portal_error(403, "This portal account is suspended. / هذا الحساب معلّق.")
+
+            full_name = _clean_str(body.get("fullName"), row[3], 120) if "fullName" in body else row[3]
+            job_title = _clean_str(body.get("jobTitle"), "", 120) if "jobTitle" in body else (row[4] or "")
+            company_name = _clean_str(body.get("companyName"), row[5] or full_name, 160) if "companyName" in body else (row[5] or "")
+            whatsapp = _clean_str(body.get("whatsapp"), "", 40) if "whatsapp" in body else (row[6] or "")
+            city = _clean_str(body.get("city"), "", 80) if "city" in body else (row[7] or "")
+            bio = _clean_str(body.get("bio"), "", 500) if "bio" in body else (row[10] or "")
+            preferred_lang = (
+                "ar" if body.get("preferredLang") == "ar" else "en"
+            ) if "preferredLang" in body else (row[11] or "en")
+
+            avatar_data_url = row[9] or ""
+            if "avatarDataUrl" in body and isinstance(body.get("avatarDataUrl"), str):
+                raw_av = body["avatarDataUrl"]
+                if raw_av == "":
+                    avatar_data_url = ""
+                elif raw_av.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
+                    avatar_data_url = raw_av[:350_000]
+
+            notifs = row[12] if isinstance(row[12], dict) else dict(DEFAULT_PORTAL_NOTIFICATIONS)
+            if isinstance(body.get("notifications"), dict):
+                incoming_n = body["notifications"]
+                notifs = {
+                    "emailUpdates": bool(incoming_n.get("emailUpdates", notifs.get("emailUpdates", True))),
+                    "whatsappAlerts": bool(incoming_n.get("whatsappAlerts", notifs.get("whatsappAlerts", True))),
+                    "invoiceReminders": bool(incoming_n.get("invoiceReminders", notifs.get("invoiceReminders", True))),
+                    "campaignReports": bool(incoming_n.get("campaignReports", notifs.get("campaignReports", True))),
+                }
+
+            sec_question = row[15] or ""
+            sec_answer_hash = row[16] or ""
+            if "securityQuestion" in body and isinstance(body.get("securityQuestion"), str):
+                cleaned_q = body["securityQuestion"].strip()[:200]
+                if cleaned_q:
+                    sec_question = cleaned_q
+            if "securityAnswer" in body and isinstance(body.get("securityAnswer"), str):
+                cleaned_a = body["securityAnswer"].strip()[:160]
+                if cleaned_a:
+                    sec_answer_hash = _hash_salted_pair(cleaned_a.lower())
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE eemp.portal_users
+                    SET full_name = %s,
+                        job_title = %s,
+                        company_name = %s,
+                        whatsapp = %s,
+                        city = %s,
+                        avatar_data_url = %s,
+                        bio = %s,
+                        preferred_lang = %s,
+                        notifications = %s::jsonb,
+                        security_question = %s,
+                        security_answer_hash = %s,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    RETURNING {PORTAL_USER_SELECT_COLS};
+                    """,
+                    (
+                        full_name,
+                        job_title,
+                        company_name,
+                        whatsapp,
+                        city,
+                        avatar_data_url,
+                        bio,
+                        preferred_lang,
+                        json.dumps(notifs),
+                        sec_question,
+                        sec_answer_hash,
+                        row[0],
+                    ),
+                )
+                updated_row = cur.fetchone() or row
+            conn.commit()
+        return {"user": _serialize_portal_user(updated_row)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Profile update failed: {exc}")
+
+
+@app.post("/api/portal-auth/change-password")
+async def portal_auth_change_password(request: Request):
+    body = await parse_optional_json(request)
+    current_password = body.get("currentPassword") if isinstance(body.get("currentPassword"), str) else ""
+    new_password = body.get("newPassword") if isinstance(body.get("newPassword"), str) else ""
+
+    pw_err = _validate_password_strength(new_password)
+    if pw_err:
+        return _portal_error(400, pw_err)
+
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            found = _lookup_portal_session_user(conn, request)
+            if not found:
+                return _portal_error(401, "Authentication required. / يلزم تسجيل الدخول.")
+            row, _ = found
+            if not _verify_pbkdf2(current_password, row[14], row[13]):
+                return _portal_error(
+                    401,
+                    "Current password is incorrect. / كلمة المرور الحالية غير صحيحة.",
+                )
+            new_salt, new_hash = _hash_pbkdf2(new_password)
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    UPDATE eemp.portal_users
+                    SET password_hash = %s, salt = %s, updated_at = NOW()
+                    WHERE id = %s
+                    RETURNING {PORTAL_USER_SELECT_COLS};
+                    """,
+                    (new_hash, new_salt, row[0]),
+                )
+                updated_row = cur.fetchone() or row
+                cur.execute("DELETE FROM eemp.portal_sessions WHERE user_id = %s;", (row[0],))
+            token = _create_portal_session(conn, updated_row[0], updated_row[1])
+            conn.commit()
+        return {"user": _serialize_portal_user(updated_row), "token": token}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Password change failed: {exc}")
+
+
+@app.post("/api/portal-auth/logout")
+def portal_auth_logout(request: Request):
+    raw_token = _extract_bearer_token(request)
+    if not raw_token:
+        return {"ok": True}
+    token_hash = _hash_session_token(raw_token)
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM eemp.portal_sessions WHERE token_hash = %s;", (token_hash,))
+            conn.commit()
+        return {"ok": True}
+    except Exception:
+        return {"ok": True}
