@@ -345,6 +345,43 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
             """
         )
         cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.platform_channels (
+                id SERIAL PRIMARY KEY,
+                tenant_slug TEXT NOT NULL DEFAULT '_platform',
+                channel_type TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                sender_identity TEXT NOT NULL DEFAULT '',
+                webhook_callback_url TEXT NOT NULL DEFAULT '',
+                is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                daily_quota INTEGER NOT NULL DEFAULT 5000,
+                used_today INTEGER NOT NULL DEFAULT 0,
+                config JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (tenant_slug, channel_type)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.platform_channel_messages (
+                id SERIAL PRIMARY KEY,
+                tenant_slug TEXT NOT NULL DEFAULT '_platform',
+                channel_type TEXT NOT NULL,
+                direction TEXT NOT NULL DEFAULT 'outbound',
+                recipient TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'sent',
+                provider_ref TEXT NOT NULL,
+                sent_by_email TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_visitor_events_tenant_slug ON eemp.visitor_events (tenant_slug, created_at DESC);"
         )
         cur.execute(
@@ -355,6 +392,12 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
         )
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_portal_sessions_user_id ON eemp.portal_sessions (user_id);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_platform_channels_tenant_slug ON eemp.platform_channels (tenant_slug, updated_at DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_platform_channel_messages_tenant_slug ON eemp.platform_channel_messages (tenant_slug, created_at DESC);"
         )
     conn.commit()
     _ops_tables_ready = True
@@ -482,6 +525,8 @@ def root():
             "/api/ops/history",
             "/api/commerce/snapshot",
             "/api/platform/overview",
+            "/api/platform/channels",
+            "/api/platform/channels/send",
             "/api/deals/overview",
             "/api/e2e/overview",
             "/api/direct/overview",
@@ -1040,15 +1085,104 @@ def commerce_snapshot(
     }
 
 
-@app.get("/api/platform/overview")
-def platform_overview(
-    request: Request,
-    tenantSlug: str | None = None,
-    tenant_slug: str | None = None,
-    scope: str | None = None,
-):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+VALID_COMM_CHANNEL_TYPES = {"email", "whatsapp", "sms", "phone"}
+
+
+def _serialize_platform_channel(row: tuple[Any, ...]) -> dict[str, Any]:
+    cfg = row[10]
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg)
+        except Exception:
+            cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    return {
+        "id": row[0],
+        "tenantSlug": row[1],
+        "channelType": row[2],
+        "provider": row[3] or "",
+        "displayName": row[4] or "",
+        "senderIdentity": row[5] or "",
+        "webhookCallbackUrl": row[6] or "",
+        "isEnabled": bool(row[7]),
+        "dailyQuota": int(row[8] or 0),
+        "usedToday": int(row[9] or 0),
+        "config": cfg,
+        "updatedAt": row[11].isoformat() if row[11] else datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _serialize_platform_message(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "tenantSlug": row[1],
+        "channelType": row[2],
+        "direction": row[3] or "outbound",
+        "recipient": row[4] or "",
+        "subject": row[5] or "",
+        "body": row[6] or "",
+        "status": row[7] or "sent",
+        "providerRef": row[8] or "",
+        "sentByEmail": row[9] or "",
+        "createdAt": row[10].isoformat() if row[10] else datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _build_platform_overview_snapshot(
+    conn: psycopg.Connection[Any],
+    resolved_tenant: str,
+    include_all_for_admin: bool = False,
+) -> dict[str, Any]:
     domain = get_production_domain()
+    with conn.cursor() as cur:
+        if include_all_for_admin or resolved_tenant == "all":
+            cur.execute(
+                """
+                SELECT id, tenant_slug, channel_type, provider, display_name,
+                       sender_identity, webhook_callback_url, is_enabled,
+                       daily_quota, used_today, config, updated_at
+                FROM eemp.platform_channels
+                ORDER BY tenant_slug ASC, channel_type ASC;
+                """
+            )
+            channel_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT id, tenant_slug, channel_type, direction, recipient,
+                       subject, body, status, provider_ref, sent_by_email, created_at
+                FROM eemp.platform_channel_messages
+                ORDER BY created_at DESC
+                LIMIT 100;
+                """
+            )
+            message_rows = cur.fetchall()
+        else:
+            cur.execute(
+                """
+                SELECT id, tenant_slug, channel_type, provider, display_name,
+                       sender_identity, webhook_callback_url, is_enabled,
+                       daily_quota, used_today, config, updated_at
+                FROM eemp.platform_channels
+                WHERE tenant_slug = %s
+                ORDER BY channel_type ASC;
+                """,
+                (resolved_tenant,),
+            )
+            channel_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT id, tenant_slug, channel_type, direction, recipient,
+                       subject, body, status, provider_ref, sent_by_email, created_at
+                FROM eemp.platform_channel_messages
+                WHERE tenant_slug = %s
+                ORDER BY created_at DESC
+                LIMIT 100;
+                """,
+                (resolved_tenant,),
+            )
+            message_rows = cur.fetchall()
+
     return {
         "tenantSlug": resolved_tenant,
         "production": {
@@ -1098,12 +1232,365 @@ def platform_overview(
         },
         "tenants": [],
         "users": [],
-        "channels": [],
-        "messages": [],
+        "channels": [_serialize_platform_channel(r) for r in channel_rows],
+        "messages": [_serialize_platform_message(r) for r in message_rows],
         "webhooks": [],
         "deliveries": [],
         "documents": [],
     }
+
+
+@app.get("/api/platform/overview")
+def platform_overview(
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    scope: str | None = None,
+):
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    include_all = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            return _build_platform_overview_snapshot(conn, resolved_tenant, include_all_for_admin=include_all)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to load platform overview: {exc}") from exc
+
+
+@app.get("/api/platform/channels")
+def list_platform_channels(
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    scope: str | None = None,
+):
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    include_all = (
+        get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+        and not (tenantSlug or tenant_slug)
+    )
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            snap = _build_platform_overview_snapshot(conn, resolved_tenant, include_all_for_admin=include_all)
+        return {
+            "tenantSlug": resolved_tenant,
+            "channels": snap["channels"],
+            "snapshot": snap,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to load channels: {exc}") from exc
+
+
+async def _upsert_platform_channel(request: Request, status_code: int = 200):
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") if isinstance(body.get("tenantSlug"), str) else body.get("tenant_slug")
+    tenant_slug = require_authenticated_scope(
+        request,
+        raw_slug if isinstance(raw_slug, str) else None,
+        allow_all=False,
+    )
+    raw_type = _clean_str(body.get("channelType") or body.get("channel_type"), "", 32).lower()
+    if raw_type not in VALID_COMM_CHANNEL_TYPES:
+        return _portal_error(
+            400,
+            "channelType must be one of: email, whatsapp, sms, phone.",
+        )
+
+    provider = _clean_str(body.get("provider"), "EEMP Gateway", 160)
+    display_name = _clean_str(
+        body.get("displayName") or body.get("display_name"),
+        f"{tenant_slug} {raw_type.upper()}",
+        160,
+    )
+    sender_identity = _clean_str(
+        body.get("senderIdentity") or body.get("sender_identity"),
+        "",
+        180,
+    )
+    webhook_callback = _clean_str(
+        body.get("webhookCallbackUrl") or body.get("webhook_callback_url"),
+        f"https://webhooks.{get_production_domain()}/inbound/{tenant_slug}/{raw_type}",
+        300,
+    )
+    raw_quota = body.get("dailyQuota") if "dailyQuota" in body else body.get("daily_quota", 5000)
+    try:
+        daily_quota = max(1, min(1_000_000, int(raw_quota)))
+    except (TypeError, ValueError):
+        daily_quota = 5000
+    is_enabled = bool(body.get("isEnabled") if "isEnabled" in body else body.get("is_enabled", True))
+    config = body.get("config") if isinstance(body.get("config"), dict) else {}
+
+    include_all = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.platform_channels (
+                        tenant_slug, channel_type, provider, display_name,
+                        sender_identity, webhook_callback_url, is_enabled,
+                        daily_quota, config, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW())
+                    ON CONFLICT (tenant_slug, channel_type) DO UPDATE
+                    SET provider = EXCLUDED.provider,
+                        display_name = EXCLUDED.display_name,
+                        sender_identity = EXCLUDED.sender_identity,
+                        webhook_callback_url = EXCLUDED.webhook_callback_url,
+                        is_enabled = EXCLUDED.is_enabled,
+                        daily_quota = EXCLUDED.daily_quota,
+                        config = EXCLUDED.config,
+                        updated_at = NOW()
+                    RETURNING id, tenant_slug, channel_type, provider, display_name,
+                              sender_identity, webhook_callback_url, is_enabled,
+                              daily_quota, used_today, config, updated_at;
+                    """,
+                    (
+                        tenant_slug,
+                        raw_type,
+                        provider,
+                        display_name,
+                        sender_identity,
+                        webhook_callback,
+                        is_enabled,
+                        daily_quota,
+                        json.dumps(config),
+                    ),
+                )
+                row = cur.fetchone()
+            conn.commit()
+            snap = _build_platform_overview_snapshot(conn, tenant_slug, include_all_for_admin=include_all)
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "ok": True,
+                "channel": _serialize_platform_channel(row),
+                "snapshot": snap,
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to save channel: {exc}")
+
+
+@app.put("/api/platform/channels")
+async def put_platform_channel(request: Request):
+    return await _upsert_platform_channel(request, status_code=200)
+
+
+@app.post("/api/platform/channels", status_code=201)
+async def post_platform_channel(request: Request):
+    return await _upsert_platform_channel(request, status_code=201)
+
+
+@app.patch("/api/platform/channels/{channel_id}")
+async def patch_platform_channel(channel_id: int, request: Request):
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") if isinstance(body.get("tenantSlug"), str) else body.get("tenant_slug")
+    resolved_tenant = require_authenticated_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    is_admin = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                if is_admin:
+                    cur.execute(
+                        """
+                        SELECT id, tenant_slug, channel_type, provider, display_name,
+                               sender_identity, webhook_callback_url, is_enabled,
+                               daily_quota, used_today, config, updated_at
+                        FROM eemp.platform_channels
+                        WHERE id = %s
+                        LIMIT 1;
+                        """,
+                        (channel_id,),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, tenant_slug, channel_type, provider, display_name,
+                               sender_identity, webhook_callback_url, is_enabled,
+                               daily_quota, used_today, config, updated_at
+                        FROM eemp.platform_channels
+                        WHERE id = %s AND tenant_slug = %s
+                        LIMIT 1;
+                        """,
+                        (channel_id, resolved_tenant),
+                    )
+                existing = cur.fetchone()
+                if not existing:
+                    return _portal_error(404, "Channel not found in tenant scope.")
+
+                provider = _clean_str(body.get("provider"), existing[3], 160) if "provider" in body else existing[3]
+                display_name = _clean_str(body.get("displayName"), existing[4], 160) if "displayName" in body else existing[4]
+                sender_identity = _clean_str(body.get("senderIdentity"), "", 180) if "senderIdentity" in body else existing[5]
+                webhook_callback = _clean_str(body.get("webhookCallbackUrl"), existing[6], 300) if "webhookCallbackUrl" in body else existing[6]
+                is_enabled = bool(body.get("isEnabled")) if "isEnabled" in body else bool(existing[7])
+                daily_quota = existing[8]
+                if "dailyQuota" in body:
+                    try:
+                        daily_quota = max(1, min(1_000_000, int(body["dailyQuota"])))
+                    except (TypeError, ValueError):
+                        pass
+                config = body.get("config") if isinstance(body.get("config"), dict) else (existing[10] if isinstance(existing[10], dict) else {})
+
+                cur.execute(
+                    """
+                    UPDATE eemp.platform_channels
+                    SET provider = %s,
+                        display_name = %s,
+                        sender_identity = %s,
+                        webhook_callback_url = %s,
+                        is_enabled = %s,
+                        daily_quota = %s,
+                        config = %s::jsonb,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    RETURNING id, tenant_slug, channel_type, provider, display_name,
+                              sender_identity, webhook_callback_url, is_enabled,
+                              daily_quota, used_today, config, updated_at;
+                    """,
+                    (
+                        provider,
+                        display_name,
+                        sender_identity,
+                        webhook_callback,
+                        is_enabled,
+                        daily_quota,
+                        json.dumps(config),
+                        channel_id,
+                    ),
+                )
+                updated = cur.fetchone()
+            conn.commit()
+            snap = _build_platform_overview_snapshot(conn, updated[1], include_all_for_admin=is_admin)
+        return {
+            "ok": True,
+            "channel": _serialize_platform_channel(updated),
+            "snapshot": snap,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to update channel: {exc}")
+
+
+@app.delete("/api/platform/channels/{channel_id}")
+def delete_platform_channel(
+    channel_id: int,
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    scope: str | None = None,
+):
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    is_admin = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                if is_admin:
+                    cur.execute(
+                        "DELETE FROM eemp.platform_channels WHERE id = %s RETURNING id, tenant_slug;",
+                        (channel_id,),
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM eemp.platform_channels WHERE id = %s AND tenant_slug = %s RETURNING id, tenant_slug;",
+                        (channel_id, resolved_tenant),
+                    )
+                deleted = cur.fetchone()
+            conn.commit()
+            if not deleted:
+                return _portal_error(404, "Channel not found in tenant scope.")
+            snap = _build_platform_overview_snapshot(conn, deleted[1], include_all_for_admin=is_admin)
+        return {
+            "ok": True,
+            "deletedId": deleted[0],
+            "tenantSlug": deleted[1],
+            "snapshot": snap,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to delete channel: {exc}")
+
+
+@app.post("/api/platform/channels/send")
+async def send_platform_channel_message(request: Request):
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") if isinstance(body.get("tenantSlug"), str) else body.get("tenant_slug")
+    tenant_slug = require_authenticated_scope(
+        request,
+        raw_slug if isinstance(raw_slug, str) else None,
+        allow_all=False,
+    )
+    raw_type = _clean_str(body.get("channelType") or body.get("channel_type"), "", 32).lower()
+    if raw_type not in VALID_COMM_CHANNEL_TYPES:
+        return _portal_error(400, "channelType must be one of: email, whatsapp, sms, phone.")
+    recipient = _clean_str(body.get("recipient"), "", 180)
+    msg_body = _clean_str(body.get("body"), "", 4000)
+    subject = _clean_str(body.get("subject"), "", 240)
+    if not recipient or not msg_body:
+        return _portal_error(400, "recipient and body are required.")
+
+    provider_ref = f"MSG-{raw_type[:2].upper()}-{uuid.uuid4().hex[:8].upper()}"
+    sent_by = (
+        get_verified_admin_email(request)
+        or (request.headers.get("X-Client-Email") or "").strip().lower()
+        or "operator@marketing-ye.online"
+    )
+    include_all = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+    db_url = get_db_url()
+    try:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.platform_channel_messages (
+                        tenant_slug, channel_type, direction, recipient,
+                        subject, body, status, provider_ref, sent_by_email
+                    )
+                    VALUES (%s, %s, 'outbound', %s, %s, %s, 'sent', %s, %s)
+                    RETURNING id, tenant_slug, channel_type, direction, recipient,
+                              subject, body, status, provider_ref, sent_by_email, created_at;
+                    """,
+                    (tenant_slug, raw_type, recipient, subject, msg_body, provider_ref, sent_by),
+                )
+                msg_row = cur.fetchone()
+                cur.execute(
+                    """
+                    UPDATE eemp.platform_channels
+                    SET used_today = used_today + 1, updated_at = NOW()
+                    WHERE tenant_slug = %s AND channel_type = %s;
+                    """,
+                    (tenant_slug, raw_type),
+                )
+            conn.commit()
+            snap = _build_platform_overview_snapshot(conn, tenant_slug, include_all_for_admin=include_all)
+        return {
+            "ok": True,
+            "providerRef": provider_ref,
+            "message": _serialize_platform_message(msg_row),
+            "snapshot": snap,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Dispatch failed: {exc}")
 
 
 @app.get("/api/deals/overview")

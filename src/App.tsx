@@ -3500,6 +3500,7 @@ export default function App() {
               snapshot={platformSnapshot}
               productions={accessibleProductions}
               selectedTenantSlug={selectedProduction.slug}
+              authHeaders={workspaceAuthHeaders}
               onSnapshotUpdated={setPlatformSnapshot}
               onFeedback={setBrandedFeedback}
               onNotify={showBanner}

@@ -32,6 +32,7 @@ interface CommsWebhookInfraHubProps {
   snapshot: PlatformOpsSnapshot;
   productions: ProductionProfile[];
   selectedTenantSlug: string;
+  authHeaders?: Record<string, string>;
   onSnapshotUpdated: (next: PlatformOpsSnapshot) => void;
   onFeedback: (state: BrandedFeedbackState | null) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -83,6 +84,7 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
   snapshot,
   productions,
   selectedTenantSlug,
+  authHeaders,
   onSnapshotUpdated,
   onFeedback,
   onNotify,
@@ -201,7 +203,11 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
       try {
         const res = await fetch('/api/platform/channels', {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authHeaders || {}),
+            'X-Tenant-Slug': scopeSlug,
+          },
           body: JSON.stringify({
             tenantSlug: scopeSlug,
             channelType: editChannelType,
@@ -214,7 +220,7 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
           }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to save channel.');
+        if (!res.ok) throw new Error(data.error || data.detail || 'Failed to save channel.');
         onSnapshotUpdated(data.snapshot);
         onFeedback(null);
         onNotify(
@@ -251,7 +257,11 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
       try {
         const res = await fetch('/api/platform/channels/send', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authHeaders || {}),
+            'X-Tenant-Slug': scopeSlug,
+          },
           body: JSON.stringify({
             tenantSlug: scopeSlug,
             channelType: sendChannel,
@@ -261,7 +271,7 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
           }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Dispatch failed.');
+        if (!res.ok) throw new Error(data.error || data.detail || 'Dispatch failed.');
         onSnapshotUpdated(data.snapshot);
         setSendRecipient('');
         setSendSubject('');
