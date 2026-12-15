@@ -30,6 +30,7 @@ interface PortfolioCommandCenterProps {
   synergyReport: PortfolioSynergyReport | null;
   viewMode: ViewLanguageMode;
   isBatchAuditing: boolean;
+  authHeaders?: Record<string, string>;
   onBatchInspectAll: () => Promise<void>;
   onInspectSingle: (prod: ProductionProfile) => Promise<void>;
   onOpenProductionPlan: (prod: ProductionProfile) => void;
@@ -47,6 +48,7 @@ export const PortfolioCommandCenter: React.FC<PortfolioCommandCenterProps> = ({
   synergyReport,
   viewMode,
   isBatchAuditing,
+  authHeaders,
   onBatchInspectAll,
   onInspectSingle,
   onOpenProductionPlan,
@@ -95,7 +97,7 @@ export const PortfolioCommandCenter: React.FC<PortfolioCommandCenterProps> = ({
     try {
       const res = await fetch('/api/portfolio-synergy', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}) },
         body: JSON.stringify({
           productions: productions.map((p) => ({
             nameEn: p.nameEn,
@@ -107,7 +109,7 @@ export const PortfolioCommandCenter: React.FC<PortfolioCommandCenterProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Synergy analysis failed.');
+        throw new Error(data.error || data.detail || 'Synergy analysis failed.');
       }
       onUpdateSynergyReport(data.report);
       onNotify(

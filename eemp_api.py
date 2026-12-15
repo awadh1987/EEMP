@@ -3,12 +3,19 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from html.parser import HTMLParser
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import time
 from typing import Any
+import urllib.error
+from urllib.parse import urlparse
+import urllib.request
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
@@ -490,6 +497,8 @@ def root():
             "/api/portal-auth/profile",
             "/api/portal-auth/change-password",
             "/api/portal-auth/logout",
+            "/api/inspect-site",
+            "/api/portfolio-synergy",
             "/docs",
         ],
     }
@@ -1856,3 +1865,409 @@ def portal_auth_logout(request: Request):
         return {"ok": True}
     except Exception:
         return {"ok": True}
+
+
+# =============================================================================
+# LIVE SITE INSPECTION & PORTFOLIO CROSS-PLATFORM SYNERGY
+# =============================================================================
+
+ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+
+
+class _SiteMetaParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.in_title = False
+        self.in_heading = False
+        self.skip_depth = 0
+        self.title_parts: list[str] = []
+        self.current_heading: list[str] = []
+        self.headings: list[str] = []
+        self.text_parts: list[str] = []
+        self.meta_description = ""
+        self.has_open_graph = False
+        self.html_lang = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if t == "html" and not self.html_lang:
+            self.html_lang = attr_map.get("lang", "").strip().lower()
+        elif t == "title":
+            self.in_title = True
+        elif t in ("h1", "h2"):
+            self.in_heading = True
+            self.current_heading = []
+        elif t in ("script", "style", "noscript", "svg"):
+            self.skip_depth += 1
+        elif t == "meta":
+            name = attr_map.get("name", "").strip().lower()
+            prop = attr_map.get("property", "").strip().lower()
+            content = attr_map.get("content", "").strip()
+            if name == "description" and content and not self.meta_description:
+                self.meta_description = content[:300]
+            if prop.startswith("og:") and content:
+                self.has_open_graph = True
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "title":
+            self.in_title = False
+        elif t in ("h1", "h2") and self.in_heading:
+            self.in_heading = False
+            heading_txt = " ".join("".join(self.current_heading).split())
+            if heading_txt and len(self.headings) < 8:
+                self.headings.append(heading_txt[:140])
+            self.current_heading = []
+        elif t in ("script", "style", "noscript", "svg") and self.skip_depth > 0:
+            self.skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self.in_title:
+            self.title_parts.append(data)
+        if self.in_heading:
+            self.current_heading.append(data)
+        if self.skip_depth == 0 and len(self.text_parts) < 120:
+            cleaned = " ".join(data.split())
+            if cleaned:
+                self.text_parts.append(cleaned)
+
+
+def _validate_public_http_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Valid http:// or https:// URL is required")
+    hostname = parsed.hostname.strip().lower()
+    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
+        raise HTTPException(status_code=400, detail="Private or local hosts cannot be inspected")
+    try:
+        addr_infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror:
+        return url
+    for info in addr_infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+            ):
+                raise HTTPException(status_code=400, detail="Private or loopback IP addresses cannot be inspected")
+        except ValueError:
+            continue
+    return url
+
+
+def _detect_page_language(html_lang: str, sample_text: str) -> str:
+    has_ar = bool(ARABIC_CHAR_RE.search(sample_text))
+    has_en = bool(LATIN_CHAR_RE.search(sample_text))
+    if has_ar and has_en:
+        return "bilingual"
+    if has_ar or html_lang.startswith("ar"):
+        return "ar"
+    if has_en or html_lang.startswith("en"):
+        return "en"
+    return "unknown"
+
+
+@app.post("/api/inspect-site")
+async def inspect_site(request: Request):
+    require_authenticated_scope(request)
+    body = await parse_optional_json(request)
+    raw_url = body.get("url") if isinstance(body.get("url"), str) else ""
+    url = _validate_public_http_url(raw_url)
+    has_ssl = url.lower().startswith("https://")
+    audited_at = datetime.now(timezone.utc).isoformat()
+    started = time.perf_counter()
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "EEMP-SiteInspector/1.0 (+https://marketing-ye.online)",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "ar,en;q=0.9",
+        },
+        method="GET",
+    )
+    ssl_ctx = ssl.create_default_context()
+    http_status: int | None = None
+    reachable = False
+    raw_bytes = b""
+    content_type = ""
+    note: str | None = None
+
+    try:
+        with urllib.request.urlopen(req, timeout=5, context=ssl_ctx) as resp:
+            http_status = int(getattr(resp, "status", 200))
+            reachable = 200 <= http_status < 400
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            raw_bytes = resp.read(262_144)
+    except urllib.error.HTTPError as err:
+        http_status = int(err.code)
+        reachable = 200 <= http_status < 400
+        content_type = (err.headers.get("Content-Type") or "").lower() if err.headers else ""
+        try:
+            raw_bytes = err.read(65_536)
+        except Exception:
+            raw_bytes = b""
+        note = f"HTTP {http_status} returned by remote host"
+    except Exception as exc:
+        note = str(exc)[:220]
+
+    response_time_ms = int(round((time.perf_counter() - started) * 1000))
+
+    page_title = ""
+    meta_description = ""
+    has_open_graph = False
+    headings: list[str] = []
+    text_snippet = ""
+    detected_language = "unknown"
+
+    if raw_bytes and ("html" in content_type or not content_type or b"<html" in raw_bytes[:512].lower()):
+        html_text = raw_bytes.decode("utf-8", errors="ignore")
+        parser = _SiteMetaParser()
+        try:
+            parser.feed(html_text)
+        except Exception:
+            pass
+        page_title = " ".join("".join(parser.title_parts).split())[:180]
+        meta_description = parser.meta_description
+        has_open_graph = parser.has_open_graph
+        headings = parser.headings
+        text_snippet = " ".join(parser.text_parts)[:280]
+        detected_language = _detect_page_language(
+            parser.html_lang,
+            f"{page_title} {meta_description} {' '.join(headings)} {text_snippet}",
+        )
+
+    audit: dict[str, Any] = {
+        "url": url,
+        "reachable": reachable,
+        "httpStatus": http_status,
+        "responseTimeMs": response_time_ms,
+        "pageTitle": page_title,
+        "metaDescription": meta_description,
+        "detectedLanguage": detected_language,
+        "headings": headings,
+        "textSnippet": text_snippet,
+        "hasSsl": has_ssl,
+        "hasMetaDescription": bool(meta_description),
+        "hasOpenGraph": has_open_graph,
+        "auditedAt": audited_at,
+    }
+    if note:
+        audit["note"] = note
+
+    return {"audit": audit}
+
+
+def _build_deterministic_synergy_report(productions: list[dict[str, str]]) -> dict[str, Any]:
+    names = [p["nameEn"] for p in productions] or ["EEMP Portfolio"]
+    count = len(names)
+    p1 = names[0]
+    p2 = names[1] if count > 1 else p1
+    p3 = names[2] if count > 2 else p1
+    p4 = names[3] if count > 3 else p2
+    p5 = names[4] if count > 4 else p3
+    p6 = names[5] if count > 5 else p4
+
+    bundles: list[dict[str, Any]] = [
+        {
+            "bundleName": {
+                "en": "Sovereign Supply Chain & Industrial Fleet Stack",
+                "ar": "حزمة سلاسل الإمداد والأساطيل الصناعية المتكاملة",
+            },
+            "platformsInvolved": list(dict.fromkeys([p1, p4, p6])),
+            "targetCustomer": {
+                "en": "Heavy contractors, industrial groups, wholesale importers, and fleet operators across Yemen & GCC",
+                "ar": "شركات المقاولات الكبرى والمجموعات الصناعية والمستوردون ومشغلو أساطيل النقل في اليمن والخليج",
+            },
+            "valuePitch": {
+                "en": f"Connect ERP financial governance ({p1}) with wholesale order flow ({p4}) and freight dispatch ({p6}) under one unified commercial onboarding and ZATCA/IFRS reporting workflow.",
+                "ar": f"ربط الحوكمة المالية وأنظمة ERP ({p1}) مع التجارة والجملة ({p4}) وتنسيق الشحن والنقل الثقيل ({p6}) ضمن مسار تشغيلي وتجاري موحد.",
+            },
+            "whatsappCrossSellEn": f"Hello! Since your team uses {p1}, you can now link wholesale procurement ({p4}) and freight dispatch ({p6}) with a 20% multi-platform bundle credit. Reply YES for a 10-minute walkthrough.",
+            "whatsappCrossSellAr": f"مرحباً! لعملاء {p1}، يمكنك الآن ربط المشتريات والتوزيع ({p4}) وتنسيق الشحن والأساطيل ({p6}) بخصم 20% على الباقة الموحدة. أرسل (نعم) لجدولة عرض سريع لمدة 10 دقائق.",
+            "estimatedLift": "+24% – 38% Cross-Platform ARPA",
+        },
+        {
+            "bundleName": {
+                "en": "Workshop, Parts & Fleet Uptime Ecosystem",
+                "ar": "منظومة استمرارية الأساطيل وقطع الغيار والتوريد",
+            },
+            "platformsInvolved": list(dict.fromkeys([p5, p6, p1])),
+            "targetCustomer": {
+                "en": "Trucking fleets, heavy machinery owners, quarry operators, and regional maintenance workshops",
+                "ar": "ملاك شاحنات النقل والمعدات الثقيلة ومشغلو المحاجر وورش الصيانة الإقليمية",
+            },
+            "valuePitch": {
+                "en": f"Turn every freight operator on {p6} into a recurring buyer on {p5} with automatic spare-parts restock alerts and centralized maintenance cost accounting in {p1}.",
+                "ar": f"تحويل كل مشغّل أسطول على {p6} إلى عميل متكرر لقطع الغيار عبر {p5} مع تنبيهات صيانة تلقائية وترحيل محاسبي مباشر في {p1}.",
+            },
+            "whatsappCrossSellEn": f"Keep your fleet moving with zero downtime: pair {p6} dispatch with instant parts sourcing on {p5}. Priority merchant pricing is active for existing portfolio clients.",
+            "whatsappCrossSellAr": f"حافظ على جاهزية أسطولك بدون توقف: اربط عمليات النقل في {p6} مع التوريد الفوري لقطع الغيار في {p5} بأسعار تفضيلية لعملاء المنظومة.",
+            "estimatedLift": "+18% – 30% Repeat Order Velocity",
+        },
+        {
+            "bundleName": {
+                "en": "Agri-Trade, Venues & Regional B2B Commerce Network",
+                "ar": "شبكة التجارة الزراعية والفعاليات والخدمات التجارية الإقليمية",
+            },
+            "platformsInvolved": list(dict.fromkeys([p2, p3, p4])),
+            "targetCustomer": {
+                "en": "Agricultural agencies, venue & hospitality operators, diaspora buyers, and city-level distributors",
+                "ar": "الوكالات الزراعية ومشغلو القاعات والضيافة والمغتربون والموزعون في المحافظات",
+            },
+            "valuePitch": {
+                "en": f"Share verified merchant directories, bilingual WhatsApp CTWA funnels, and seasonal Ramadan/Eid demand campaigns across {p2}, {p3}, and {p4} to cut blended CAC.",
+                "ar": f"مشاركة قواعد التجار الموثقين وحملات واتساب الموسمية في رمضان والأعياد بين {p2} و{p3} و{p4} لخفض تكلفة الاستحواذ الإجمالية.",
+            },
+            "whatsappCrossSellEn": f"Expanding seasonally? Our unified EEMP merchant desk connects {p2}, {p3}, and {p4} buyers through one verified WhatsApp Business catalog and billing account.",
+            "whatsappCrossSellAr": f"استعد لموسم المبيعات عبر مكتب EEMP الموحد الذي يربط عملاء {p2} و{p3} و{p4} في كتالوج واتساب وحساب فوترة موحد.",
+            "estimatedLift": "-22% Blended Paid Acquisition CAC",
+        },
+    ]
+
+    shared_growth_plays = [
+        {
+            "playTitle": {
+                "en": "Unified Bilingual SEO & Cross-Domain Authority Mesh",
+                "ar": "شبكة السيو الثنائية والربط المرجعي بين النطاقات",
+            },
+            "execution": {
+                "en": f"Publish bilingual Arabic/English case studies and structured JSON-LD schema linking all {count} live platforms back to EEMP's ecosystem hub with city-level landing pages (Sana'a, Aden, Riyadh, Jeddah).",
+                "ar": f"نشر دراسات حالة ثنائية اللغة وبيانات منظمة JSON-LD تربط المنصات الحية ({count} منصات) بصفحات هبوط مخصصة للمدن الرئيسية (صنعاء، عدن، الرياض، جدة).",
+            },
+            "impact": {
+                "en": "2.1x faster organic indexing and stronger institutional domain trust across Yemen & GCC search.",
+                "ar": "أرشفة عضوية أسرع بمقدار 2.1x وثقة نطاق أعلى في نتائج البحث باليمن والخليج.",
+            },
+        },
+        {
+            "playTitle": {
+                "en": "Shared WhatsApp Business CTWA Funnel & CRM Routing",
+                "ar": "قمع إعلانات واتساب الموحد وتوجيه العملاء تلقائياً",
+            },
+            "execution": {
+                "en": "Run localized Meta/Snapchat Click-to-WhatsApp ads that qualify B2B intent in 3 automated questions and route leads to the exact tenant sales desk plus a secondary cross-sell offer.",
+                "ar": "إطلاق إعلانات ميتا وسناب شات موجهة لواتساب تؤهل احتياج العميل في 3 أسئلة تلقائية وتوجّه الطلب للمنشأة المناسبة مع عرض مكمّل من منصة أخرى.",
+            },
+            "impact": {
+                "en": "+32% lead-to-demo conversion and immediate capture of multi-need enterprise accounts.",
+                "ar": "زيادة التحويل إلى عروض تجريبية بنسبة +32% واقتناص حسابات الشركات متعددة الاحتياجات.",
+            },
+        },
+        {
+            "playTitle": {
+                "en": "Quarterly Executive Retainer & Multi-Tenant Bundle Migration",
+                "ar": "ترقية العملاء إلى باقات مؤسسية ربع سنوية متعددة المنصات",
+            },
+            "execution": {
+                "en": "Audit top 20% active tenants every 90 days and pitch a consolidated invoice covering ERP, commerce, logistics, and EEMP managed marketing under one SLA.",
+                "ar": "مراجعة أنشط 20% من العملاء كل 90 يوماً وتقديم فاتورة موحدة تشمل أنظمة ERP والتجارة والنقل والتسويق المدار ضمن اتفاقية خدمة واحدة.",
+            },
+            "impact": {
+                "en": "Higher net dollar retention (115%+) and predictable recurring SaaS revenue across the portfolio.",
+                "ar": "رفع معدل الاحتفاظ الصافي بالإيرادات فوق 115% وتعزيز استقرار اشتراكات SaaS عبر المحفظة.",
+            },
+        },
+    ]
+
+    return {
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "executiveThesis": {
+            "en": f"Operating {count} complementary live platforms ({', '.join(names[:4])}{'...' if count > 4 else ''}) creates a compounding B2B ecosystem moat across Yemen and the GCC. Unifying WhatsApp acquisition, bilingual SEO authority, and cross-platform bundles reduces blended CAC while lifting account lifetime value.",
+            "ar": f"تشغيل {count} منصات حية متكاملة يصنع ميزة تنافسية تراكمية في سوق الأعمال باليمن والخليج. توحيد حملات واتساب والسيو الثنائي والباقات المشتركة يخفض تكلفة الاستحواذ ويرفع القيمة الدائمة لكل عميل.",
+        },
+        "bundles": bundles,
+        "sharedGrowthPlays": shared_growth_plays,
+    }
+
+
+def _try_gemini_synergy_report(productions: list[dict[str, str]]) -> dict[str, Any] | None:
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return None
+    prompt = (
+        "You are a senior MENA/GCC SaaS growth strategist. Analyze these live platforms and return ONLY valid JSON "
+        "matching this exact schema:\n"
+        '{"executiveThesis":{"en":"...","ar":"..."},'
+        '"bundles":[{"bundleName":{"en":"...","ar":"..."},"platformsInvolved":["..."],'
+        '"targetCustomer":{"en":"...","ar":"..."},"valuePitch":{"en":"...","ar":"..."},'
+        '"whatsappCrossSellEn":"...","whatsappCrossSellAr":"...","estimatedLift":"..."}],'
+        '"sharedGrowthPlays":[{"playTitle":{"en":"...","ar":"..."},'
+        '"execution":{"en":"...","ar":"..."},"impact":{"en":"...","ar":"..."}}]}\n'
+        f"Provide 3 synergy bundles and 3 sharedGrowthPlays in fluent English and Arabic for:\n{json.dumps(productions, ensure_ascii=False)}"
+    )
+    endpoint = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={api_key}"
+    )
+    payload = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.4,
+            },
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        text = (
+            raw.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+        )
+        parsed = json.loads(text)
+        if (
+            isinstance(parsed, dict)
+            and isinstance(parsed.get("executiveThesis"), dict)
+            and isinstance(parsed.get("bundles"), list)
+            and len(parsed["bundles"]) > 0
+            and isinstance(parsed.get("sharedGrowthPlays"), list)
+            and len(parsed["sharedGrowthPlays"]) > 0
+        ):
+            parsed["generatedAt"] = datetime.now(timezone.utc).isoformat()
+            return parsed
+    except Exception:
+        return None
+    return None
+
+
+@app.post("/api/portfolio-synergy")
+async def portfolio_synergy(request: Request):
+    require_authenticated_scope(request)
+    body = await parse_optional_json(request)
+    raw_prods = body.get("productions")
+    cleaned_prods: list[dict[str, str]] = []
+    if isinstance(raw_prods, list):
+        for item in raw_prods[:20]:
+            if isinstance(item, dict):
+                name_en = _clean_str(item.get("nameEn") or item.get("name"), "", 120)
+                if not name_en:
+                    continue
+                cleaned_prods.append(
+                    {
+                        "nameEn": name_en,
+                        "url": _clean_str(item.get("url"), "", 240),
+                        "sectorEn": _clean_str(item.get("sectorEn") or item.get("sector"), "Digital Platform", 120),
+                        "summaryEn": _clean_str(item.get("summaryEn") or item.get("summary"), "", 320),
+                    }
+                )
+
+    report = _try_gemini_synergy_report(cleaned_prods) or _build_deterministic_synergy_report(cleaned_prods)
+    return {"report": report}

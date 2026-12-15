@@ -1473,14 +1473,23 @@ export default function App() {
     silent = false
   ): Promise<LiveSiteAudit | null> => {
     try {
+      const inspectHeaders = buildWorkspaceAuthHeaders({
+        tenantSlug: prod.slug,
+        firebaseUser: user,
+        firebaseIdToken,
+        clientUser,
+        clientToken,
+        isSuperAdmin,
+        lockedTenantSlug,
+      });
       const res = await fetch('/api/inspect-site', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...inspectHeaders },
         body: JSON.stringify({ url: prod.url }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Site inspection failed.');
+        throw new Error(data.error || data.detail || 'Site inspection failed.');
       }
       const audit: LiveSiteAudit = data.audit;
       setAuditBySlug((prev) => ({ ...prev, [prod.slug]: audit }));
@@ -3138,6 +3147,7 @@ export default function App() {
               synergyReport={synergyReport}
               viewMode={viewMode}
               isBatchAuditing={isBatchAuditing}
+              authHeaders={workspaceAuthHeaders}
               onBatchInspectAll={handleBatchInspectAll}
               onInspectSingle={async (prod) => {
                 await handleInspectProduction(prod, false);
