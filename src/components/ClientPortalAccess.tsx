@@ -5,9 +5,11 @@ import {
   ArrowRight,
   Bell,
   Briefcase,
+  Building2,
   Camera,
   Check,
   CheckCircle2,
+  Database,
   Eye,
   EyeOff,
   FileCheck2,
@@ -44,6 +46,9 @@ interface ClientPortalAccessProps {
   productions: ProductionProfile[];
   portalState: SalesClientPortalState;
   locations?: OfficeLocationRecord[];
+  activeTenant?: ProductionProfile | null;
+  isTenantScopedContext?: boolean;
+  initialAuthTab?: 'login' | 'register' | 'register_tenant' | 'reset';
   clientUser: PortalRegisteredUser | null;
   clientToken: string | null;
   uiLang: UiLanguage;
@@ -58,6 +63,7 @@ interface ClientPortalAccessProps {
   onSignOutGoogle?: () => Promise<void> | void;
   onChangeUiLang: (lang: UiLanguage) => void;
   onAuthSuccess: (user: PortalRegisteredUser, token: string, isNewRegistration?: boolean) => void;
+  onTenantRegistered?: (tenant: ProductionProfile, user: PortalRegisteredUser, token: string) => void;
   onUserUpdated: (user: PortalRegisteredUser, nextToken?: string) => void;
   onLogout: () => void;
   onGoogleSignIn: () => Promise<unknown>;
@@ -67,7 +73,7 @@ interface ClientPortalAccessProps {
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
-type AuthTab = 'login' | 'register' | 'reset';
+type AuthTab = 'login' | 'register' | 'register_tenant' | 'reset';
 type ProfileTab = 'profile' | 'security' | 'workspace';
 
 const SECURITY_QUESTIONS = [
@@ -129,6 +135,9 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   productions,
   portalState,
   locations = [],
+  activeTenant = null,
+  isTenantScopedContext = false,
+  initialAuthTab = 'login',
   clientUser,
   clientToken,
   uiLang,
@@ -139,6 +148,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   onSignOutGoogle,
   onChangeUiLang,
   onAuthSuccess,
+  onTenantRegistered,
   onUserUpdated,
   onLogout,
   onGoogleSignIn,
@@ -149,9 +159,10 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
 }) => {
   const isAr = uiLang === 'ar';
   const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
+  const scopedSlug = activeTenant?.slug || productions[0]?.slug || 'eemp';
 
   // Unauthenticated state
-  const [authTab, setAuthTab] = useState<AuthTab>('login');
+  const [authTab, setAuthTab] = useState<AuthTab>(initialAuthTab);
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<string | null>(null);
@@ -159,7 +170,28 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   // Login fields
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginTenantSlug, setLoginTenantSlug] = useState(scopedSlug);
   const [showLoginPw, setShowLoginPw] = useState(false);
+
+  // Marketing Company (<slug>) Self-Registration fields
+  const [agencySlug, setAgencySlug] = useState('');
+  const [agencyNameEn, setAgencyNameEn] = useState('');
+  const [agencyNameAr, setAgencyNameAr] = useState('');
+  const [agencySectorEn, setAgencySectorEn] = useState('Full-Service Marketing Agency');
+  const [agencyUrl, setAgencyUrl] = useState('');
+  const [agencyAdminName, setAgencyAdminName] = useState('');
+  const [agencyEmail, setAgencyEmail] = useState('');
+  const [agencyWhatsapp, setAgencyWhatsapp] = useState('');
+  const [agencyCity, setAgencyCity] = useState("Sana'a");
+  const [agencyPassword, setAgencyPassword] = useState('');
+  const [agencyConfirmPassword, setAgencyConfirmPassword] = useState('');
+  const [agencyTier, setAgencyTier] = useState<ClientAccountTier>('growth');
+  const [agencyBillingCycle, setAgencyBillingCycle] = useState<'monthly' | 'annual'>('monthly');
+  const [slugCheckState, setSlugCheckState] = useState<{
+    checking: boolean;
+    available: boolean | null;
+    reason?: string;
+  }>({ checking: false, available: null });
 
   // Registration fields
   const [regFullName, setRegFullName] = useState('');
@@ -168,7 +200,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   const [regEmail, setRegEmail] = useState('');
   const [regWhatsapp, setRegWhatsapp] = useState('');
   const [regCity, setRegCity] = useState('');
-  const [regTenantSlug, setRegTenantSlug] = useState(productions[0]?.slug || 'oxengl');
+  const [regTenantSlug, setRegTenantSlug] = useState(scopedSlug);
   const [regTier, setRegTier] = useState<ClientAccountTier>('growth');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
@@ -192,13 +224,20 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   // Authenticated Profile state
   const [profileTab, setProfileTab] = useState<ProfileTab>('profile');
   const [editFullName, setEditFullName] = useState(clientUser?.fullName || '');
+  const [editFullNameAr, setEditFullNameAr] = useState(clientUser?.fullNameAr || '');
   const [editJobTitle, setEditJobTitle] = useState(clientUser?.jobTitle || '');
   const [editCompany, setEditCompany] = useState(clientUser?.companyName || '');
+  const [editPhone, setEditPhone] = useState(clientUser?.phone || '');
   const [editWhatsapp, setEditWhatsapp] = useState(clientUser?.whatsapp || '');
   const [editCity, setEditCity] = useState(clientUser?.city || '');
   const [editBio, setEditBio] = useState(clientUser?.bio || '');
   const [editAvatar, setEditAvatar] = useState(clientUser?.avatarDataUrl || '');
   const [editLang, setEditLang] = useState<UiLanguage>(clientUser?.preferredLang || uiLang);
+  const [editCurrency, setEditCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>(
+    clientUser?.preferredCurrency || 'USD'
+  );
+  const [activeSessionsCount, setActiveSessionsCount] = useState<number>(1);
+  const [resetRequestedCode, setResetRequestedCode] = useState<string | null>(null);
   const [editNotifs, setEditNotifs] = useState(
     clientUser?.notifications || {
       emailUpdates: true,
@@ -218,21 +257,82 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   );
   const [updateSecAnswer, setUpdateSecAnswer] = useState('');
 
-  // Sync local form state when clientUser changes
+  // Sync local form state when clientUser or activeTenant changes
+  React.useEffect(() => {
+    if (activeTenant?.slug) {
+      setRegTenantSlug(activeTenant.slug);
+      setLoginTenantSlug(activeTenant.slug);
+    }
+  }, [activeTenant?.slug]);
+
+  React.useEffect(() => {
+    setAuthTab(initialAuthTab);
+  }, [initialAuthTab]);
+
   React.useEffect(() => {
     if (clientUser) {
       setEditFullName(clientUser.fullName);
+      setEditFullNameAr(clientUser.fullNameAr || '');
       setEditJobTitle(clientUser.jobTitle);
       setEditCompany(clientUser.companyName);
+      setEditPhone(clientUser.phone || '');
       setEditWhatsapp(clientUser.whatsapp);
       setEditCity(clientUser.city);
       setEditBio(clientUser.bio);
       setEditAvatar(clientUser.avatarDataUrl);
       setEditLang(clientUser.preferredLang);
+      setEditCurrency(clientUser.preferredCurrency || 'USD');
       setEditNotifs(clientUser.notifications);
       setUpdateSecQuestion(clientUser.securityQuestion || SECURITY_QUESTIONS[0].en);
+      if (clientToken) {
+        fetch('/api/portal-auth/sessions', {
+          headers: {
+            Authorization: `Bearer ${clientToken}`,
+            'X-Tenant-Slug': clientUser.tenantSlug,
+          },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && typeof d.activeCount === 'number') setActiveSessionsCount(d.activeCount);
+          })
+          .catch(() => {});
+      }
     }
-  }, [clientUser]);
+  }, [clientUser, clientToken]);
+
+  // Live <slug> availability check for agency registration
+  React.useEffect(() => {
+    const cleaned = agencySlug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!cleaned || cleaned.length < 2) {
+      setSlugCheckState({ checking: false, available: null });
+      return;
+    }
+    let active = true;
+    setSlugCheckState({ checking: true, available: null });
+    const timer = window.setTimeout(() => {
+      fetch(`/api/tenants/check-slug?slug=${encodeURIComponent(cleaned)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!active || !d) return;
+          setSlugCheckState({
+            checking: false,
+            available: Boolean(d.available),
+            reason: d.reason,
+          });
+        })
+        .catch(() => {
+          if (active) setSlugCheckState({ checking: false, available: null });
+        });
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [agencySlug]);
 
   const regStrength = useMemo(() => evaluatePasswordStrength(regPassword), [regPassword]);
   const resetStrength = useMemo(
@@ -280,12 +380,17 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     }
     setBusy(true);
     try {
+      const targetLoginSlug = isTenantScopedContext ? scopedSlug : loginTenantSlug;
       const res = await fetch('/api/portal-auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(targetLoginSlug ? { 'X-Tenant-Slug': targetLoginSlug } : {}),
+        },
         body: JSON.stringify({
           email: loginEmail.trim(),
           password: loginPassword,
+          tenantSlug: targetLoginSlug || undefined,
         }),
       });
       const data = await res.json();
@@ -296,6 +401,75 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       onAuthSuccess(data.user, data.token, false);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRegisterAgencySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthInfo(null);
+    const cleanedSlug = agencySlug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!cleanedSlug || cleanedSlug.length < 2) {
+      setAuthError(
+        isAr
+          ? 'يرجى إدخال معرّف منشأة (<slug>) صحيح باللغة الإنجليزية (حرفان على الأقل).'
+          : 'Please enter a valid lowercase company slug (at least 2 characters).'
+      );
+      return;
+    }
+    if (agencyPassword !== agencyConfirmPassword) {
+      setAuthError(
+        isAr ? 'كلمتا المرور غير متطابقتين.' : 'Password and confirmation password do not match.'
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/tenants/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: cleanedSlug,
+          nameEn: agencyNameEn.trim(),
+          nameAr: agencyNameAr.trim() || agencyNameEn.trim(),
+          sectorEn: agencySectorEn.trim() || 'Marketing & Growth Agency',
+          sectorAr: 'شركة تسويق ونمو رقمي',
+          url: agencyUrl.trim() || `https://${cleanedSlug}.marketing-ye.online/`,
+          fullName: agencyAdminName.trim() || agencyNameEn.trim(),
+          email: agencyEmail.trim().toLowerCase(),
+          whatsapp: agencyWhatsapp.trim(),
+          city: agencyCity.trim() || "Sana'a",
+          password: agencyPassword,
+          tier: agencyTier,
+          billingCycle: agencyBillingCycle,
+          preferredLang: uiLang,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || data.detail || 'Marketing company registration failed.');
+      }
+      setAgencyPassword('');
+      setAgencyConfirmPassword('');
+      if (onTenantRegistered && data.tenant) {
+        onTenantRegistered(data.tenant, data.user, data.token);
+      } else {
+        onAuthSuccess(data.user, data.token, true);
+      }
+      onNotify(
+        'success',
+        isAr
+          ? `تم إنشاء شركة التسويق (${cleanedSlug}) وتجهيز قاعدة البيانات المعزولة (${data.dbName || 'PostgreSQL'}) بنجاح.`
+          : `Marketing company "${cleanedSlug}" provisioned with isolated database (${data.dbName || 'PostgreSQL'}).`
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to register marketing company.');
     } finally {
       setBusy(false);
     }
@@ -327,9 +501,13 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     }
     setBusy(true);
     try {
+      const targetRegSlug = isTenantScopedContext ? scopedSlug : regTenantSlug;
       const res = await fetch('/api/portal-auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Tenant-Slug': targetRegSlug,
+        },
         body: JSON.stringify({
           fullName: regFullName.trim(),
           jobTitle: regJobTitle.trim(),
@@ -337,7 +515,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           email: regEmail.trim(),
           whatsapp: regWhatsapp.trim(),
           city: regCity.trim(),
-          tenantSlug: regTenantSlug,
+          tenantSlug: targetRegSlug,
           tier: regTier,
           password: regPassword,
           securityQuestion: regQuestion,
@@ -353,6 +531,16 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       setRegPassword('');
       setRegConfirmPassword('');
       setRegAnswer('');
+      if (data.pendingApproval) {
+        setAuthTab('login');
+        setAuthInfo(
+          data.message ||
+            (isAr
+              ? 'تم إنشاء حسابك وهو بانتظار موافقة مدير شركة التسويق.'
+              : 'Account created and pending approval by the marketing company administrator.')
+        );
+        return;
+      }
       onAuthSuccess(data.user, data.token, true);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to create account.');
@@ -369,8 +557,14 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     try {
       const res = await fetch('/api/portal-auth/reset-lookup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: resetEmail.trim() }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(isTenantScopedContext ? { 'X-Tenant-Slug': scopedSlug } : {}),
+        },
+        body: JSON.stringify({
+          email: resetEmail.trim(),
+          tenantSlug: isTenantScopedContext ? scopedSlug : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -401,9 +595,13 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     try {
       const res = await fetch('/api/portal-auth/reset-confirm', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(isTenantScopedContext ? { 'X-Tenant-Slug': scopedSlug } : {}),
+        },
         body: JSON.stringify({
           email: resetEmail.trim(),
+          tenantSlug: isTenantScopedContext ? scopedSlug : undefined,
           securityAnswer: resetMethod === 'question' ? resetAnswer.trim() : '',
           recoveryCode: resetMethod === 'recovery_code' ? resetRecoveryCode.trim() : '',
           newPassword: resetNewPassword,
@@ -469,16 +667,20 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${clientToken}`,
+          ...(clientUser?.tenantSlug ? { 'X-Tenant-Slug': clientUser.tenantSlug } : {}),
         },
         body: JSON.stringify({
           fullName: editFullName.trim(),
+          fullNameAr: editFullNameAr.trim(),
           jobTitle: editJobTitle.trim(),
           companyName: editCompany.trim(),
+          phone: editPhone.trim(),
           whatsapp: editWhatsapp.trim(),
           city: editCity.trim(),
           bio: editBio.trim(),
           avatarDataUrl: editAvatar,
           preferredLang: editLang,
+          preferredCurrency: editCurrency,
           notifications: editNotifs,
         }),
       });
@@ -579,13 +781,76 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       try {
         await fetch('/api/portal-auth/logout', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${clientToken}` },
+          headers: {
+            Authorization: `Bearer ${clientToken}`,
+            ...(clientUser?.tenantSlug ? { 'X-Tenant-Slug': clientUser.tenantSlug } : {}),
+          },
         });
       } catch {
         // non-blocking
       }
     }
     onLogout();
+  };
+
+  const handleLogoutAllSessions = async () => {
+    if (!clientToken) return;
+    setBusy(true);
+    try {
+      await fetch('/api/portal-auth/logout-all', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${clientToken}`,
+          ...(clientUser?.tenantSlug ? { 'X-Tenant-Slug': clientUser.tenantSlug } : {}),
+        },
+      });
+      onNotify(
+        'success',
+        isAr ? 'تم إنهاء جميع الجلسات النشطة بنجاح.' : 'Signed out from all active sessions.'
+      );
+      onLogout();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestSelfResetCode = async () => {
+    if (!resetEmail.trim()) {
+      setAuthError(isAr ? 'أدخل بريدك الإلكتروني أولاً.' : 'Please enter your email address first.');
+      return;
+    }
+    setAuthError(null);
+    setAuthInfo(null);
+    setBusy(true);
+    try {
+      const res = await fetch('/api/portal-auth/request-reset-code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(isTenantScopedContext ? { 'X-Tenant-Slug': scopedSlug } : {}),
+        },
+        body: JSON.stringify({
+          email: resetEmail.trim(),
+          tenantSlug: isTenantScopedContext ? scopedSlug : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to generate reset code.');
+      setResetRequestedCode(data.resetCode || null);
+      setResetRecoveryCode(data.resetCode || '');
+      setResetHasAdminCode(true);
+      setResetMethod('recovery_code');
+      setResetStep('confirm');
+      setAuthInfo(
+        isAr
+          ? `تم إنشاء رمز إعادة تعيين صالح لمدة 15 دقيقة: ${data.resetCode}`
+          : `15-minute self-service reset code generated: ${data.resetCode}`
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to generate reset code.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   // =========================================================================
@@ -684,6 +949,19 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => void handleLogoutAllSessions()}
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 rounded-lg transition-colors whitespace-nowrap"
+                title={isAr ? `الجلسات النشطة: ${activeSessionsCount}` : `Active sessions: ${activeSessionsCount}`}
+              >
+                <span>
+                  {isAr
+                    ? `إنهاء كل الجلسات (${activeSessionsCount})`
+                    : `Sign Out All (${activeSessionsCount})`}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -747,7 +1025,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
                   <label className="block text-slate-500 mb-1">
-                    {isAr ? 'الاسم الكامل' : 'Full Name'}
+                    {isAr ? 'الاسم الكامل (إنجليزي)' : 'Full Name (EN)'}
                   </label>
                   <input
                     type="text"
@@ -756,6 +1034,46 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                     required
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
                   />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">
+                    {isAr ? 'الاسم الكامل (عربي)' : 'Full Name (Arabic)'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="rtl"
+                    value={editFullNameAr}
+                    onChange={(e) => setEditFullNameAr(e.target.value)}
+                    placeholder="الاسم بالعربية"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">
+                    {isAr ? 'رقم الهاتف' : 'Phone Number'}
+                  </label>
+                  <input
+                    type="text"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="+967 / +966..."
+                    className="w-full px-3 py-2 font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-500 mb-1">
+                    {isAr ? 'العملة المفضلة' : 'Preferred Currency'}
+                  </label>
+                  <select
+                    value={editCurrency}
+                    onChange={(e) => setEditCurrency(e.target.value as 'USD' | 'SAR' | 'AED' | 'YER')}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="SAR">SAR (ريال سعودي)</option>
+                    <option value="AED">AED (درهم إماراتي)</option>
+                    <option value="YER">YER (ريال يمني)</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-slate-500 mb-1">
@@ -1304,12 +1622,30 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           )}
 
           {/* Mode Tabs */}
-          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-medium">
+          {isTenantScopedContext && activeTenant && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                <span className="font-semibold text-teal-900 dark:text-teal-100">
+                  {isAr
+                    ? `بوابة عملاء معزولة لـ: ${activeTenant.nameAr} (${activeTenant.slug})`
+                    : `Isolated Client Portal: ${activeTenant.nameEn} (${activeTenant.slug})`}
+                </span>
+              </div>
+              <span dir="ltr" className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-teal-700 dark:text-teal-300">
+                <Database className="w-3 h-3" />
+                {`eemp_tenant_${activeTenant.slug.replace(/[^a-z0-9]+/gi, '_')}`}
+              </span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-medium">
             {(
               [
-                { id: 'login', icon: LogIn, en: 'Sign In', ar: 'تسجيل الدخول' },
-                { id: 'register', icon: UserPlus, en: 'Create Account', ar: 'إنشاء حساب' },
-                { id: 'reset', icon: KeyRound, en: 'Reset Password', ar: 'استعادة كلمة المرور' },
+                { id: 'login', icon: LogIn, en: 'Sign In', ar: 'دخول' },
+                { id: 'register', icon: UserPlus, en: 'Customer Signup', ar: 'حساب عميل' },
+                { id: 'register_tenant', icon: Building2, en: 'New Agency', ar: 'تسجيل شركة' },
+                { id: 'reset', icon: KeyRound, en: 'Reset PW', ar: 'استعادة' },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1365,6 +1701,25 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               </div>
 
               <div className="space-y-3 text-xs">
+                {!isTenantScopedContext && (
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {isAr ? 'شركة التسويق / المنشأة (<slug>)' : 'Marketing Company / Tenant (<slug>)'}
+                    </label>
+                    <select
+                      value={loginTenantSlug}
+                      onChange={(e) => setLoginTenantSlug(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    >
+                      {productions.map((p) => (
+                        <option key={p.slug} value={p.slug}>
+                          {isAr ? `${p.nameAr} (${p.slug})` : `${p.nameEn} (${p.slug})`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                     {isAr ? 'البريد الإلكتروني' : 'Email Address'}
@@ -1635,16 +1990,17 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 </div>
                 <div>
                   <label className="block text-slate-600 dark:text-slate-300 mb-1">
-                    {isAr ? 'المنصة / المنشأة المرتبطة' : 'Primary Platform / Tenant'}
+                    {isAr ? 'المنصة / المنشأة المرتبطة' : 'Marketing Company / Tenant (<slug>)'}
                   </label>
                   <select
-                    value={regTenantSlug}
+                    value={isTenantScopedContext ? scopedSlug : regTenantSlug}
                     onChange={(e) => setRegTenantSlug(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    disabled={isTenantScopedContext}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg disabled:opacity-75"
                   >
                     {productions.map((p) => (
                       <option key={p.slug} value={p.slug}>
-                        {isAr ? p.nameAr : p.nameEn}
+                        {isAr ? `${p.nameAr} (${p.slug})` : `${p.nameEn} (${p.slug})`}
                       </option>
                     ))}
                   </select>
@@ -1767,6 +2123,248 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
             </form>
           )}
 
+          {/* MARKETING COMPANY (<slug>) SELF-REGISTRATION FORM */}
+          {authTab === 'register_tenant' && (
+            <form onSubmit={handleRegisterAgencySubmit} className="space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {isAr
+                    ? 'تسجيل شركة تسويق جديدة (<slug>)'
+                    : 'Register Your Marketing Company (<slug>)'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {isAr
+                    ? 'أنشئ مساحة عمل مستقلة لوكالتك مع نطاق فرعي مسبق (<slug>.marketing-ye.online) أو نطاقك المخصص المباشر وقاعدة بيانات PostgreSQL وبوابة عملاء (/client/portal).'
+                    : 'Launch an isolated marketing agency workspace with prefix subdomain (<slug>.marketing-ye.online) or direct custom domain, dedicated PostgreSQL database, and isolated client portal (/client/portal).'}
+                </p>
+              </div>
+
+              {agencySlug.trim() && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono-tabular space-y-1 text-slate-600 dark:text-slate-300">
+                  <div>
+                    <span className="text-slate-400">Agency Home URL: </span>
+                    <span className="text-teal-700 dark:text-teal-400">
+                      https://{agencySlug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'your-agency'}.marketing-ye.online/
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Client Portal: </span>
+                    <span>
+                      https://{agencySlug.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'your-agency'}.marketing-ye.online/client/portal
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Isolated PostgreSQL DB: </span>
+                    <span className="text-amber-600 dark:text-amber-400">
+                      eemp_tenant_{(agencySlug.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'your_agency').slice(0, 48)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'معرّف الوكالة (<slug>) *' : 'Agency Slug (<slug>) *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    dir="ltr"
+                    value={agencySlug}
+                    onChange={(e) => setAgencySlug(e.target.value.toLowerCase())}
+                    placeholder="nova-marketing"
+                    className="w-full px-3 py-2 font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                  {slugCheckState.checking && (
+                    <p className="text-[11px] text-slate-400 mt-1">{isAr ? 'جاري فحص التوفر...' : 'Checking slug availability...'}</p>
+                  )}
+                  {!slugCheckState.checking && slugCheckState.available === true && (
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 font-medium">
+                      {isAr ? '✓ المعرّف متاح وجاهز للتسجيل' : '✓ Slug is available'}
+                    </p>
+                  )}
+                  {!slugCheckState.checking && slugCheckState.available === false && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-medium">
+                      {slugCheckState.reason || (isAr ? 'المعرّف غير متاح أو محجوز' : 'Slug unavailable or reserved')}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'اسم شركة التسويق (إنجليزي) *' : 'Marketing Company Name (EN) *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={agencyNameEn}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAgencyNameEn(val);
+                      if (!agencySlug) {
+                        setAgencySlug(
+                          val
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, '-')
+                            .replace(/^-+|-+$/g, '')
+                            .slice(0, 40)
+                        );
+                      }
+                    }}
+                    placeholder="Nova Growth Marketing"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'اسم شركة التسويق (عربي)' : 'Company Name (AR)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={agencyNameAr}
+                    onChange={(e) => setAgencyNameAr(e.target.value)}
+                    placeholder="نوفا للتسويق الرقمي"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'التخصص / القطاع' : 'Agency Sector / Specialty'}
+                  </label>
+                  <input
+                    type="text"
+                    value={agencySectorEn}
+                    onChange={(e) => setAgencySectorEn(e.target.value)}
+                    placeholder="Performance Marketing & Branding"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'اسم مدير الشركة *' : 'Agency Admin Full Name *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={agencyAdminName}
+                    onChange={(e) => setAgencyAdminName(e.target.value)}
+                    placeholder={isAr ? 'أحمد المنصور' : 'Ahmed Al-Mansoor'}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'البريد الإلكتروني للمدير *' : 'Admin Work Email *'}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={agencyEmail}
+                    onChange={(e) => setAgencyEmail(e.target.value)}
+                    placeholder="founder@novamarketing.com"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'رقم واتساب الشركة' : 'Company WhatsApp'}
+                  </label>
+                  <input
+                    type="text"
+                    value={agencyWhatsapp}
+                    onChange={(e) => setAgencyWhatsapp(e.target.value)}
+                    placeholder="+967 / +966..."
+                    className="w-full px-3 py-2 font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'الموقع الإلكتروني (اختياري)' : 'Website URL (Optional)'}
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={agencyUrl}
+                    onChange={(e) => setAgencyUrl(e.target.value)}
+                    placeholder="https://your-agency.com"
+                    className="w-full px-3 py-2 font-mono-tabular bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'كلمة المرور * (8 أحرف + رقم)' : 'Admin Password * (8+ chars & number)'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={agencyPassword}
+                    onChange={(e) => setAgencyPassword(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'تأكيد كلمة المرور *' : 'Confirm Password *'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={agencyConfirmPassword}
+                    onChange={(e) => setAgencyConfirmPassword(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'الباقة (تشمل 30 يوماً تجريبياً للباقات المدفوعة)' : 'Subscription Tier (30-Day Trial on Paid Plans)'}
+                  </label>
+                  <select
+                    value={agencyTier}
+                    onChange={(e) => setAgencyTier(e.target.value as ClientAccountTier)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="free">{isAr ? 'مجاني ($0/شهرياً)' : 'Free Agency Sandbox ($0/mo)'}</option>
+                    <option value="starter">{isAr ? 'الانطلاق ($79/شهرياً · تجربة 30 يوماً)' : 'Starter ($79/mo · 30-Day Free Trial)'}</option>
+                    <option value="growth">{isAr ? 'النمو ($199/شهرياً · تجربة 30 يوماً)' : 'Growth ($199/mo · 30-Day Free Trial)'}</option>
+                    <option value="enterprise">{isAr ? 'المؤسسات ($499/شهرياً · تجربة 30 يوماً)' : 'Enterprise ($499/mo · 30-Day Free Trial)'}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-600 dark:text-slate-300 mb-1">
+                    {isAr ? 'دورة الفوترة' : 'Billing Cycle'}
+                  </label>
+                  <select
+                    value={agencyBillingCycle}
+                    onChange={(e) => setAgencyBillingCycle(e.target.value as 'monthly' | 'annual')}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="monthly">{isAr ? 'شهري (Monthly)' : 'Monthly'}</option>
+                    <option value="annual">{isAr ? 'سنوي (توفير 20%)' : 'Annual (Save 20%)'}</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy || slugCheckState.available === false}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors disabled:opacity-60"
+              >
+                <Building2 className="w-4 h-4" />
+                <span>
+                  {busy
+                    ? isAr
+                      ? 'جاري إنشاء المنشأة وقاعدة البيانات...'
+                      : 'Provisioning Tenant & Isolated DB...'
+                    : isAr
+                    ? 'إنشاء شركة التسويق والدخول لمساحة العمل'
+                    : 'Provision Marketing Company & Enter Workspace'}
+                </span>
+              </button>
+            </form>
+          )}
+
           {/* SELF PASSWORD RESET FLOW */}
           {authTab === 'reset' && (
             <div className="space-y-4">
@@ -1804,6 +2402,15 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                     >
                       <span>{busy ? (isAr ? 'جاري التحقق...' : 'Looking up...') : isAr ? 'متابعة الاستعادة الذاتية' : 'Continue Self-Reset'}</span>
                       <ArrowIcon className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestSelfResetCode()}
+                      disabled={busy}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg disabled:opacity-60"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'إنشاء رمز إعادة تعيين (15 دقيقة)' : 'Get 15-Min Reset Code'}</span>
                     </button>
                     <button
                       type="button"

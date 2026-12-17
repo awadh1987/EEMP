@@ -63,6 +63,7 @@ interface PlanViewerProps {
   onSaveToCloud: () => void;
   onUpdateStatus: (status: PlanStatus) => void;
   onSaveNotesAndTitle: (titleEn: string, titleAr: string, notes: string) => Promise<void>;
+  onNavigateNext?: (target: 'graphics' | 'media' | 'campaigns' | 'proposalsHub' | 'portal') => void;
 }
 
 const TABS: { id: PlanTab; labelEn: string; labelAr: string }[] = [
@@ -103,19 +104,58 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
   onSaveToCloud,
   onUpdateStatus,
   onSaveNotesAndTitle,
+  onNavigateNext,
 }) => {
   const [activeTab, setActiveTab] = useState<PlanTab>('strategy');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [editTitleEn, setEditTitleEn] = useState(titleEn);
-  const [editTitleAr, setEditTitleAr] = useState(titleAr);
-  const [editNotes, setEditNotes] = useState(notes);
+  const [editTitleEn, setEditTitleEn] = useState(titleEn || '');
+  const [editTitleAr, setEditTitleAr] = useState(titleAr || '');
+  const [editNotes, setEditNotes] = useState(notes || '');
   const [savingNotes, setSavingNotes] = useState(false);
 
-  // Keep draft notes in sync when switching plans
+  const safeTargetMarkets = Array.isArray(targetMarkets) ? targetMarkets.filter(Boolean) : [];
+  const safeBudget = Number.isFinite(Number(monthlyBudgetUsd)) ? Number(monthlyBudgetUsd) : 1500;
+  const safeTimeframe = Number.isFinite(Number(timeframeDays)) ? Number(timeframeDays) : 30;
+  const safeAudit: LiveSiteAudit = {
+    url: liveAudit?.url || productionUrl || '',
+    reachable: Boolean(liveAudit?.reachable),
+    httpStatus: liveAudit?.httpStatus ?? null,
+    responseTimeMs: liveAudit?.responseTimeMs ?? null,
+    pageTitle: liveAudit?.pageTitle || '',
+    metaDescription: liveAudit?.metaDescription || '',
+    detectedLanguage: liveAudit?.detectedLanguage || 'bilingual',
+    headings: Array.isArray(liveAudit?.headings) ? liveAudit.headings : [],
+    textSnippet: liveAudit?.textSnippet || '',
+    hasSsl: Boolean(liveAudit?.hasSsl),
+    hasMetaDescription: Boolean(liveAudit?.hasMetaDescription),
+    hasOpenGraph: Boolean(liveAudit?.hasOpenGraph),
+    auditedAt: liveAudit?.auditedAt || new Date().toISOString(),
+    note: liveAudit?.note,
+  };
+  const safePlanContent: MarketingPlanContent = {
+    executiveSummary: planContent?.executiveSummary || { en: '', ar: '' },
+    positioningStatement: planContent?.positioningStatement || { en: '', ar: '' },
+    uniqueValueProps: Array.isArray(planContent?.uniqueValueProps) ? planContent.uniqueValueProps : [],
+    siteAuditFindings: Array.isArray(planContent?.siteAuditFindings) ? planContent.siteAuditFindings : [],
+    icpPersonas: Array.isArray(planContent?.icpPersonas) ? planContent.icpPersonas : [],
+    channelStrategy: Array.isArray(planContent?.channelStrategy) ? planContent.channelStrategy : [],
+    contentCalendar: Array.isArray(planContent?.contentCalendar) ? planContent.contentCalendar : [],
+    whatsappScripts: Array.isArray(planContent?.whatsappScripts) ? planContent.whatsappScripts : [],
+    adCopies: Array.isArray(planContent?.adCopies) ? planContent.adCopies : [],
+    videoHooks: Array.isArray(planContent?.videoHooks) ? planContent.videoHooks : [],
+    budgetAllocation: Array.isArray(planContent?.budgetAllocation) ? planContent.budgetAllocation : [],
+    kpiTargets: Array.isArray(planContent?.kpiTargets) ? planContent.kpiTargets : [],
+  };
+
+  // Reset tab when switching tenants and keep draft notes in sync when switching plans
   React.useEffect(() => {
-    setEditTitleEn(titleEn);
-    setEditTitleAr(titleAr);
-    setEditNotes(notes);
+    setActiveTab('strategy');
+  }, [productionSlug]);
+
+  React.useEffect(() => {
+    setEditTitleEn(titleEn || '');
+    setEditTitleAr(titleAr || '');
+    setEditNotes(notes || '');
   }, [planId, titleEn, titleAr, notes]);
 
   const isArchived = status === 'archived';
@@ -137,11 +177,11 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
       productionNameEn,
       productionNameAr,
       productionUrl,
-      monthlyBudgetUsd,
-      timeframeDays,
-      targetMarkets,
-      liveAudit,
-      planContent,
+      monthlyBudgetUsd: safeBudget,
+      timeframeDays: safeTimeframe,
+      targetMarkets: safeTargetMarkets,
+      liveAudit: safeAudit,
+      planContent: safePlanContent,
       viewMode,
     });
     const safeName = productionNameEn
@@ -174,12 +214,12 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-300">
-                ${monthlyBudgetUsd.toLocaleString()} / mo
+                ${safeBudget.toLocaleString()} / mo
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono-tabular">{timeframeDays} days</span>
+              <span className="font-mono-tabular">{safeTimeframe} days</span>
               <span aria-hidden="true">·</span>
-              <span>{targetMarkets.join(', ')}</span>
+              <span>{safeTargetMarkets.join(', ') || 'MENA'}</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
                 {status === 'active' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
@@ -350,7 +390,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                 01. Executive Summary · <span className="font-arabic">الملخص التنفيذي</span>
               </h3>
               <BilingualBlock
-                text={planContent.executiveSummary}
+                text={safePlanContent.executiveSummary}
                 viewMode={viewMode}
                 className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
               />
@@ -364,7 +404,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
               </h3>
               <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-5">
                 <BilingualBlock
-                  text={planContent.positioningStatement}
+                  text={safePlanContent.positioningStatement}
                   viewMode={viewMode}
                   className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-relaxed"
                 />
@@ -376,7 +416,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                 03. Core Value Propositions · <span className="font-arabic">القيم المضافة الأساسية</span>
               </h3>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
-                {planContent.uniqueValueProps.map((uvp, index) => (
+                {safePlanContent.uniqueValueProps.map((uvp, index) => (
                   <div key={index} className="py-4 flex gap-4 items-start">
                     <span className="font-mono-tabular text-xs font-semibold text-teal-700 pt-0.5 shrink-0">
                       0{index + 1}
@@ -398,7 +438,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                 04. Target Buyer Personas · <span className="font-arabic">الشرائح المستهدفة وصناع القرار</span>
               </h3>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                {planContent.icpPersonas.map((persona, idx) => (
+                {safePlanContent.icpPersonas.map((persona, idx) => (
                   <div key={idx} className="p-5 space-y-4">
                     <BilingualBlock
                       text={persona.role}
@@ -452,49 +492,49 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
               <div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Reachability</p>
                 <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
-                  {liveAudit.reachable ? (
+                  {liveAudit?.reachable ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                   ) : (
                     <AlertTriangle className="w-4 h-4 text-amber-600" />
                   )}
                   <span className="font-mono-tabular">
-                    {liveAudit.reachable ? `HTTP ${liveAudit.httpStatus ?? 200}` : 'Unreachable'}
+                    {liveAudit?.reachable ? `HTTP ${liveAudit?.httpStatus ?? 200}` : 'Unreachable'}
                   </span>
                 </p>
               </div>
               <div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Response Latency</p>
                 <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono-tabular">
-                  {liveAudit.responseTimeMs !== null ? `${liveAudit.responseTimeMs} ms` : '—'}
+                  {liveAudit?.responseTimeMs !== null ? `${liveAudit?.responseTimeMs} ms` : '—'}
                 </p>
               </div>
               <div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Meta Description</p>
                 <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {liveAudit.hasMetaDescription ? 'Configured' : 'Missing'}
+                  {liveAudit?.hasMetaDescription ? 'Configured' : 'Missing'}
                 </p>
               </div>
               <div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Open Graph Social</p>
                 <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {liveAudit.hasOpenGraph ? 'Configured' : 'Missing'}
+                  {liveAudit?.hasOpenGraph ? 'Configured' : 'Missing'}
                 </p>
               </div>
             </div>
 
-            {liveAudit.headings.length > 0 && (
+            {(liveAudit?.headings ?? []).length > 0 && (
               <div className="space-y-2">
                 <h4 className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Detected Live Page Headings ({liveAudit.url})
+                  Detected Live Page Headings ({liveAudit?.url ?? ''})
                 </h4>
                 <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {liveAudit.headings.join(' · ')}
+                  {(liveAudit?.headings ?? []).join(' · ')}
                 </p>
               </div>
             )}
 
             <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-              {planContent.siteAuditFindings.map((finding, idx) => (
+              {safePlanContent.siteAuditFindings.map((finding, idx) => (
                 <div key={idx} className="p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex-1 min-w-0">
@@ -514,7 +554,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                           : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      Priority: {finding.priority.toUpperCase()}
+                      Priority: {(finding.priority ?? "normal").toUpperCase()}
                     </span>
                   </div>
                   <div>
@@ -546,7 +586,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
         {/* 3. CHANNELS */}
         {activeTab === 'channels' && (
           <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-            {planContent.channelStrategy.map((ch, idx) => (
+            {safePlanContent.channelStrategy.map((ch, idx) => (
               <div key={idx} className="p-5 space-y-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h4 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -602,7 +642,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
         {/* 4. 30-DAY EXECUTION CALENDAR */}
         {activeTab === 'calendar' && (
           <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-            {planContent.contentCalendar.map((week) => (
+            {safePlanContent.contentCalendar.map((week) => (
               <div key={week.weekNumber} className="p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-mono-tabular font-semibold text-teal-700">
@@ -651,7 +691,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                 <span className="font-arabic">قوالب رسائل واتساب للأعمال</span>
               </h3>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                {planContent.whatsappScripts.map((script, idx) => (
+                {safePlanContent.whatsappScripts.map((script, idx) => (
                   <div key={idx} className="p-5 space-y-3">
                     <BilingualBlock
                       text={script.scenario}
@@ -738,7 +778,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                 02. Paid Ad Creatives · <span className="font-arabic">النصوص الإعلانية المدفوعة</span>
               </h3>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                {planContent.adCopies.map((ad, idx) => (
+                {safePlanContent.adCopies.map((ad, idx) => (
                   <div key={idx} className="p-5 space-y-3">
                     <div className="flex items-center justify-between">
                       <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{ad.platform}</h4>
@@ -794,7 +834,7 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                 <span className="font-arabic">سيناريوهات الفيديوهات القصيرة والريلز</span>
               </h3>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                {planContent.videoHooks.map((video, idx) => (
+                {safePlanContent.videoHooks.map((video, idx) => (
                   <div key={idx} className="p-5 space-y-3">
                     <h4 className="text-xs font-semibold text-teal-700">{video.format}</h4>
                     <div>
@@ -847,13 +887,13 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                    {planContent.budgetAllocation.map((row, idx) => (
+                    {safePlanContent.budgetAllocation.map((row, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="py-3 px-4 align-top font-medium text-slate-900 dark:text-slate-100">
-                          {viewMode !== 'ar' && <div>{row.category.en}</div>}
+                          {viewMode !== 'ar' && <div>{row?.category?.en ?? (typeof row?.category === 'string' ? row.category : '')}</div>}
                           {viewMode !== 'en' && (
                             <div dir="rtl" className="font-arabic text-slate-700 dark:text-slate-300 text-xs mt-0.5">
-                              {row.category.ar}
+                              {row?.category?.ar ?? (typeof row?.category === 'string' ? row.category : '')}
                             </div>
                           )}
                         </td>
@@ -864,10 +904,10 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                           ${Number(row.amountUsd || 0).toLocaleString()}
                         </td>
                         <td className="py-3 px-4 align-top text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
-                          {viewMode !== 'ar' && <div>{row.rationale.en}</div>}
+                          {viewMode !== 'ar' && <div>{row?.rationale?.en ?? (typeof row?.rationale === 'string' ? row.rationale : '')}</div>}
                           {viewMode !== 'en' && (
                             <div dir="rtl" className="font-arabic text-slate-600 dark:text-slate-400 mt-1">
-                              {row.rationale.ar}
+                              {row?.rationale?.ar ?? (typeof row?.rationale === 'string' ? row.rationale : '')}
                             </div>
                           )}
                         </td>
@@ -893,13 +933,13 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                    {planContent.kpiTargets.map((kpi, idx) => (
+                    {safePlanContent.kpiTargets.map((kpi, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="py-3 px-4 align-top font-medium text-slate-900 dark:text-slate-100">
-                          {viewMode !== 'ar' && <div>{kpi.metric.en}</div>}
+                          {viewMode !== 'ar' && <div>{kpi?.metric?.en ?? (typeof kpi?.metric === 'string' ? kpi.metric : '')}</div>}
                           {viewMode !== 'en' && (
                             <div dir="rtl" className="font-arabic text-slate-700 dark:text-slate-300 text-xs mt-0.5">
-                              {kpi.metric.ar}
+                              {kpi?.metric?.ar ?? (typeof kpi?.metric === 'string' ? kpi.metric : '')}
                             </div>
                           )}
                         </td>
@@ -910,10 +950,10 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
                           {kpi.target90d}
                         </td>
                         <td className="py-3 px-4 align-top text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
-                          {viewMode !== 'ar' && <div>{kpi.measurement.en}</div>}
+                          {viewMode !== 'ar' && <div>{kpi?.measurement?.en ?? (typeof kpi?.measurement === 'string' ? kpi.measurement : '')}</div>}
                           {viewMode !== 'en' && (
                             <div dir="rtl" className="font-arabic text-slate-600 dark:text-slate-400 mt-1">
-                              {kpi.measurement.ar}
+                              {kpi?.measurement?.ar ?? (typeof kpi?.measurement === 'string' ? kpi.measurement : '')}
                             </div>
                           )}
                         </td>
@@ -952,8 +992,8 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
         {/* 9. CAMPAIGN LAUNCH EXECUTION CHECKLIST */}
         {activeTab === 'checklist' && (
           <ExecutionChecklistPanel
-            storageKey={planId || productionSlug}
-            planContent={planContent}
+            storageKey={`${productionSlug}:${planId || 'draft'}`}
+            planContent={safePlanContent}
             viewMode={viewMode}
           />
         )}
@@ -1033,6 +1073,50 @@ export const PlanViewer: React.FC<PlanViewerProps> = ({
           </form>
         )}
       </div>
+
+      {/* Contextual Next-Step Workflow Bar */}
+      {onNavigateNext && (
+        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="text-xs text-slate-600 dark:text-slate-400">
+            <span className="font-semibold text-slate-900 dark:text-slate-100">
+              {viewMode === 'ar' ? 'الخطوة التالية:' : 'Next Step in Your Marketing Workflow:'}
+            </span>{' '}
+            {viewMode === 'ar'
+              ? 'حوّل هذه الخطة إلى تصاميم وحملات وعروض جاهزة لعملائك.'
+              : 'Turn this strategy into creatives, ads, client proposals, and portal deliverables.'}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigateNext('graphics')}
+              className="px-3 py-1.5 font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-teal-600 text-slate-800 dark:text-slate-200"
+            >
+              {viewMode === 'ar' ? 'مولد الجرافيك' : '3a. Graphic Studio'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateNext('media')}
+              className="px-3 py-1.5 font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-teal-600 text-slate-800 dark:text-slate-200"
+            >
+              {viewMode === 'ar' ? 'استوديو الميديا' : '3b. Media & Video'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateNext('campaigns')}
+              className="px-3 py-1.5 font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-teal-600 text-slate-800 dark:text-slate-200"
+            >
+              {viewMode === 'ar' ? 'الحملات والإعلانات' : '3c. Ads & Campaigns'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateNext('portal')}
+              className="px-3 py-1.5 font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white"
+            >
+              {viewMode === 'ar' ? '4. بوابة العملاء والتسليم' : '4. Client Portal & Delivery'}
+            </button>
+          </div>
+        </div>
+      )}
     </article>
   );
 };

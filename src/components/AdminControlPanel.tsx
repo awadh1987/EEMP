@@ -1,18 +1,26 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Building2,
+  Check,
+  CheckCircle2,
+  Copy,
+  CreditCard,
   Database,
   Download,
   ExternalLink,
   Globe,
+  Loader2,
   Lock,
   LogOut,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
+  Server,
   Shield,
+  ShieldCheck,
   Tag,
   Trash2,
   Upload,
@@ -47,7 +55,33 @@ import { triggerTextDownload } from '../utils/brandDocExport';
 import { isSafeImageDataUrl } from '../utils/imageUpload';
 import { AdminProfilePanel } from './AdminProfilePanel';
 import { EempBrandSettingsPanel } from './EempBrandSettingsPanel';
+import { TenantDatabaseManagerModal } from './TenantDatabaseManagerModal';
 import { PLATFORM_SUPER_ADMIN_EMAIL } from '../firebase';
+
+interface PlatformTenantAdminRecord {
+  slug: string;
+  nameEn: string;
+  nameAr: string;
+  url: string;
+  customDomain: string;
+  subdomain: string;
+  dbName: string;
+  dbStatus: string;
+  dbMode: string;
+  dbHost: string;
+  dbPort: number;
+  dbUser: string;
+  sslMode: string;
+  dnsStatus: string;
+  migrationStatus: string;
+  lastBackupAt: string | null;
+  lastVerifiedAt: string | null;
+  ownerEmail: string;
+  isPlatformTenant: boolean;
+  isActive: boolean;
+  homePath: string;
+  portalPath: string;
+}
 
 interface AdminControlPanelProps {
   productions: ProductionProfile[];
@@ -87,13 +121,15 @@ interface AdminControlPanelProps {
   onChangeTenantLightLineMode: (tenantSlug: string, setting: TenantLightLineSetting) => void;
   onOpenAddProduction: () => void;
   onOpenLandingPage: () => void;
+  onOpenTenantWorkspace?: (slug: string) => void;
+  onRefreshTenants?: () => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (jsonText: string) => void;
   onAuditEvent: (action: string, details: string, severity?: 'info' | 'warning' | 'critical') => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
-type AdminTab = 'profile' | 'overview' | 'branding' | 'landing' | 'tenants' | 'rbac' | 'audit';
+type AdminTab = 'overview' | 'tenants' | 'domains' | 'databases' | 'profile' | 'landing' | 'branding' | 'rbac' | 'audit';
 
 const ROLE_LABELS: Record<StudioRole, { en: string; ar: string }> = {
   super_admin: { en: 'Super Admin', ar: 'مدير النظام العام' },
@@ -138,18 +174,148 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   onChangeTenantLightLineMode,
   onOpenAddProduction,
   onOpenLandingPage,
+  onOpenTenantWorkspace,
+  onRefreshTenants,
   onExportFullBackup,
   onImportFullBackup,
   onAuditEvent,
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
-  const [activeTab, setActiveTab] = useState<AdminTab>('profile');
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [auditSearch, setAuditSearch] = useState('');
+  const [tenantSearch, setTenantSearch] = useState('');
+  const [liveTenants, setLiveTenants] = useState<PlatformTenantAdminRecord[]>([]);
+  const [loadingLiveTenants, setLoadingLiveTenants] = useState(false);
+  const [healthInfo, setHealthInfo] = useState<{ status: string; database?: string; user?: string } | null>(null);
+  const [dbModalTarget, setDbModalTarget] = useState<{ slug: string; name: string } | null>(null);
+  const [verifyingSlug, setVerifyingSlug] = useState<string | null>(null);
+  const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [memberName, setMemberName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
   const [memberRole, setMemberRole] = useState<StudioRole>('marketing_strategist');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadPlatformAdminData = useCallback(async () => {
+    setLoadingLiveTenants(true);
+    try {
+      const [tRes, hRes] = await Promise.allSettled([
+        fetch('/api/platform/tenants', { headers: authHeaders || {} }),
+        fetch('/health'),
+      ]);
+      if (tRes.status === 'fulfilled' && tRes.value.ok) {
+        const td = await tRes.value.json();
+        if (Array.isArray(td.tenants)) {
+          setLiveTenants(td.tenants);
+        }
+      }
+      if (hRes.status === 'fulfilled' && hRes.value.ok) {
+        setHealthInfo(await hRes.value.json());
+      }
+    } finally {
+      setLoadingLiveTenants(false);
+    }
+  }, [authHeaders]);
+
+  useEffect(() => {
+    if (isAuthenticatedAdmin && !isAnonymousSession && (authUserEmail || '').trim().toLowerCase() === PLATFORM_SUPER_ADMIN_EMAIL) {
+      void loadPlatformAdminData();
+    }
+  }, [isAuthenticatedAdmin, isAnonymousSession, authUserEmail, loadPlatformAdminData]);
+
+  const handleToggleTenantStatus = async (slug: string, currentActive: boolean) => {
+    setTogglingSlug(slug);
+    try {
+      const res = await fetch(`/api/platform/tenants/${encodeURIComponent(slug)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}) },
+        body: JSON.stringify({ isActive: !currentActive }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || data.detail || 'Failed to update status.');
+      onNotify(
+        'success',
+        isAr
+          ? `تم ${!currentActive ? 'تفعيل' : 'تعليق'} المنشأة (${slug}).`
+          : `Tenant "${slug}" ${!currentActive ? 'activated' : 'suspended'}.`
+      );
+      await loadPlatformAdminData();
+      onRefreshTenants?.();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Status update failed.');
+    } finally {
+      setTogglingSlug(null);
+    }
+  };
+
+  const handleVerifyTenantDns = async (slug: string, customDomain?: string) => {
+    setVerifyingSlug(slug);
+    try {
+      const res = await fetch(`/api/tenants/${encodeURIComponent(slug)}/domain/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': slug },
+        body: JSON.stringify({ customDomain: customDomain || '' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || data.detail || 'DNS verify failed.');
+      onNotify('success', data.note || `DNS status: ${data.dnsStatus}`);
+      await loadPlatformAdminData();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'DNS check failed.');
+    } finally {
+      setVerifyingSlug(null);
+    }
+  };
+
+  const copyAdminText = (key: string, val: string) => {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1500);
+  };
+
+  const filteredLiveTenants = useMemo(() => {
+    const q = tenantSearch.trim().toLowerCase();
+    const source =
+      liveTenants.length > 0
+        ? liveTenants
+        : productions.map((p) => ({
+            slug: p.slug,
+            nameEn: p.nameEn,
+            nameAr: p.nameAr,
+            url: p.url,
+            customDomain: p.customDomain || '',
+            subdomain: p.subdomain || `${p.slug}.marketing-ye.online`,
+            dbName: p.dbName || `eemp_tenant_${p.slug.replace(/[^a-z0-9]+/gi, '_')}`,
+            dbStatus: p.dbStatus || 'isolated_db',
+            dbMode: 'managed',
+            dbHost: 'localhost',
+            dbPort: 5432,
+            dbUser: 'eemp_user',
+            sslMode: 'prefer',
+            dnsStatus: 'verified',
+            migrationStatus: 'managed_ready',
+            lastBackupAt: null,
+            lastVerifiedAt: null,
+            ownerEmail: p.isPlatformTenant ? PLATFORM_SUPER_ADMIN_EMAIL : '',
+            isPlatformTenant: Boolean(p.isPlatformTenant),
+            isActive: true,
+            homePath: p.customDomain ? '/' : `/${p.slug}`,
+            portalPath: p.customDomain ? '/client/portal' : `/${p.slug}/client/portal`,
+          }));
+    if (!q) return source;
+    return source.filter(
+      (t) =>
+        t.slug.toLowerCase().includes(q) ||
+        t.nameEn.toLowerCase().includes(q) ||
+        t.nameAr.toLowerCase().includes(q) ||
+        t.customDomain.toLowerCase().includes(q)
+    );
+  }, [liveTenants, productions, tenantSearch]);
+
+  const managedDbCount = filteredLiveTenants.filter((t) => t.dbMode !== 'external').length;
+  const externalDbCount = filteredLiveTenants.filter((t) => t.dbMode === 'external').length;
+  const activeDomainsCount = filteredLiveTenants.filter((t) => t.customDomain || t.subdomain).length;
 
   const landingCfg: LandingPageCmsConfig = adminSettings.landingPageConfig || DEFAULT_LANDING_CONFIG;
   const adminProfile: AdminUserProfile = adminSettings.adminProfile || DEFAULT_ADMIN_PROFILE;
@@ -620,47 +786,54 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
           </div>
         </div>
 
-        {/* Sub-Navigation */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-4 border-t border-slate-100 dark:border-slate-800">
+        {/* Compact Top Status Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>
+                {healthInfo?.status === 'ok'
+                  ? isAr
+                    ? `الخدمة نشطة (${healthInfo.database || 'eemp_db'})`
+                    : `API & PostgreSQL Active (${healthInfo.database || 'eemp_db'})`
+                  : isAr
+                  ? 'لوحة تحكم مدير النظام العام'
+                  : 'Super-Admin Control Plane'}
+              </span>
+            </span>
+            <span className="text-slate-500 font-mono-tabular">
+              {filteredLiveTenants.length} {isAr ? 'شركات تسويق' : 'Tenants'} · {managedDbCount} Managed / {externalDbCount} BYO-DB
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadPlatformAdminData()}
+            disabled={loadingLiveTenants}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingLiveTenants ? 'animate-spin' : ''}`} />
+            <span>{isAr ? 'تحديث البيانات الحية' : 'Refresh Live Telemetry'}</span>
+          </button>
+        </div>
+      </section>
+
+      {/* ENTERPRISE 2-COLUMN SHELL: LEFT SIDEBAR + MAIN CONTENT */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <aside className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-1 lg:sticky lg:top-20">
+          <p className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            {isAr ? 'إدارة المنصة العامة' : 'Super-Admin Console'}
+          </p>
           {(
             [
-              {
-                id: 'profile',
-                icon: UserCircle2,
-                en: 'Admin Profile & Security',
-                ar: 'ملف المدير والأمان',
-              },
-              {
-                id: 'branding',
-                icon: Palette,
-                en: 'EEMP Brand Settings & UI',
-                ar: 'هوية EEMP وإعدادات الواجهة',
-              },
-              { id: 'overview', icon: Activity, en: 'Executive Overview', ar: 'نظرة عامة' },
-              {
-                id: 'landing',
-                icon: Globe,
-                en: `Landing Page & Sales Tiers (${landingCfg.salesTiers.length})`,
-                ar: `الصفحة الرئيسية والباقات (${landingCfg.salesTiers.length})`,
-              },
-              {
-                id: 'tenants',
-                icon: Building2,
-                en: `Tenants & Quotas (${productions.length})`,
-                ar: `المنشآت والحصص (${productions.length})`,
-              },
-              {
-                id: 'rbac',
-                icon: Shield,
-                en: `Team & RBAC (${adminSettings.teamMembers.length})`,
-                ar: `الفريق والصلاحيات (${adminSettings.teamMembers.length})`,
-              },
-              {
-                id: 'audit',
-                icon: Lock,
-                en: `Audit Log (${adminSettings.auditLogs.length})`,
-                ar: `سجل التدقيق (${adminSettings.auditLogs.length})`,
-              },
+              { id: 'overview', icon: Activity, en: 'Overview', ar: 'نظرة عامة' },
+              { id: 'tenants', icon: Building2, en: `Tenants Registry (${filteredLiveTenants.length})`, ar: `سجل شركات التسويق (${filteredLiveTenants.length})` },
+              { id: 'domains', icon: Globe, en: 'Domains & Routing', ar: 'النطاقات والتوجيه' },
+              { id: 'databases', icon: Database, en: 'Databases & Migrations', ar: 'قواعد البيانات والترحيل' },
+              { id: 'profile', icon: Users, en: 'Global Users & Access', ar: 'المستخدمون والصلاحيات' },
+              { id: 'landing', icon: CreditCard, en: 'Plans, Tiers & Billing', ar: 'الباقات والأسعار والعملات' },
+              { id: 'branding', icon: Palette, en: 'Platform Brand & CMS', ar: 'هوية المنصة والواجهة' },
+              { id: 'rbac', icon: Shield, en: `Operators RBAC (${adminSettings.teamMembers.length})`, ar: `فريق الإدارة (${adminSettings.teamMembers.length})` },
+              { id: 'audit', icon: Lock, en: 'Health, Backups & Audit', ar: 'الصحة والنسخ وسجل التدقيق' },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -670,34 +843,195 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold rounded-xl transition-colors text-start ${
                   active
-                    ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    ? 'bg-teal-700 text-white shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{isAr ? tab.ar : tab.en}</span>
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{isAr ? tab.ar : tab.en}</span>
               </button>
             );
           })}
-        </div>
-      </section>
+        </aside>
+
+        <div className="lg:col-span-9 space-y-6 min-w-0">
+
+      {/* TAB: DOMAINS & ROUTING */}
+      {activeTab === 'domains' && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              {isAr ? 'النطاقات الفرعية والنطاقات المخصصة وحالة DNS' : 'Tenant Subdomains, Custom Domains & DNS Routing'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isAr
+                ? 'كل وكالة تسويق تحصل على نطاق فرعي مسبق <slug>.marketing-ye.online ومسار /<slug>/client/portal، أو نطاق مخصص مباشر بدون بادئة (agencybrand.com/client/portal).'
+                : 'Every marketing agency gets <slug>.marketing-ye.online + /<slug>/client/portal, or a direct custom domain without prefix (agencybrand.com/client/portal).'}
+            </p>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+            <table className="w-full text-xs text-start">
+              <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3 text-start">{isAr ? 'الشركة (<slug>)' : 'Tenant (<slug>)'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'النطاق الفرعي' : 'Subdomain'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'النطاق المخصص' : 'Custom Domain'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'حالة DNS / SSL' : 'DNS / SSL'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'إجراء' : 'Action'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredLiveTenants.map((t) => (
+                  <tr key={t.slug}>
+                    <td className="px-4 py-3">
+                      <p className="font-bold text-slate-900 dark:text-white">{isAr ? t.nameAr : t.nameEn}</p>
+                      <p dir="ltr" className="font-mono-tabular text-[11px] text-slate-500">{t.homePath}</p>
+                    </td>
+                    <td dir="ltr" className="px-4 py-3 font-mono-tabular text-teal-700 dark:text-teal-300">
+                      {t.subdomain}
+                    </td>
+                    <td dir="ltr" className="px-4 py-3 font-mono-tabular text-slate-600 dark:text-slate-300">
+                      {t.customDomain || '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold ${
+                          t.dnsStatus === 'verified'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3 h-3" />
+                        {t.dnsStatus === 'verified' ? 'Verified · TLS' : 'Pending DNS'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        disabled={verifyingSlug === t.slug}
+                        onClick={() => void handleVerifyTenantDns(t.slug, t.customDomain)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-teal-700 hover:text-white rounded-lg transition-colors"
+                      >
+                        {verifyingSlug === t.slug ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                        <span>{isAr ? 'فحص DNS' : 'Verify DNS'}</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* TAB: DATABASES & BYO-DB MIGRATIONS */}
+      {activeTab === 'databases' && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              {isAr ? 'قواعد بيانات المنشآت المعزولة والترحيل الخارجي (BYO-DB)' : 'Isolated PostgreSQL Databases & BYO-DB Migrations'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isAr
+                ? 'لوحة التحكم (eemp_db) + قاعدة مستقلة لكل شركة تسويق (eemp_tenant_<slug>) مع إمكانية التصدير أو الترحيل لخادم العميل.'
+                : 'Control Plane (eemp_db) + dedicated isolated PostgreSQL DB per agency (eemp_tenant_<slug>) with verified external BYO-DB migration.'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">{isAr ? 'قاعدة لوحة التحكم' : 'Control Plane DB'}</p>
+              <p dir="ltr" className="font-mono-tabular font-bold text-sm text-teal-700 dark:text-teal-300 mt-1">eemp_db</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">{isAr ? 'قواعد مدارة معزولة' : 'Managed Isolated DBs'}</p>
+              <p className="font-mono-tabular font-bold text-sm text-slate-900 dark:text-white mt-1">{managedDbCount}</p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">{isAr ? 'قواعد خارجية (BYO-DB)' : 'External BYO-DBs'}</p>
+              <p className="font-mono-tabular font-bold text-sm text-amber-600 dark:text-amber-400 mt-1">{externalDbCount}</p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+            <table className="w-full text-xs text-start">
+              <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-4 py-3 text-start">{isAr ? 'المنشأة' : 'Tenant'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'قاعدة البيانات' : 'Database'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'الوضع' : 'Mode'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'آخر نسخة' : 'Last Backup'}</th>
+                  <th className="px-4 py-3 text-start">{isAr ? 'إدارة' : 'Manage'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredLiveTenants.map((t) => (
+                  <tr key={t.slug}>
+                    <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">
+                      {isAr ? t.nameAr : t.nameEn} <span dir="ltr" className="font-mono-tabular text-slate-400 font-normal">({t.slug})</span>
+                    </td>
+                    <td dir="ltr" className="px-4 py-3 font-mono-tabular text-teal-700 dark:text-teal-300">
+                      {t.dbName}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-semibold ${
+                          t.dbMode === 'external'
+                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                            : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300'
+                        }`}
+                      >
+                        {t.dbMode === 'external' ? 'External BYO-DB' : 'Managed Isolated'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 font-mono-tabular text-slate-500">
+                      {t.lastBackupAt ? new Date(t.lastBackupAt).toLocaleDateString() : '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => setDbModalTarget({ slug: t.slug, name: isAr ? t.nameAr : t.nameEn })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                      >
+                        <Server className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'فحص / نسخ / ترحيل' : 'Inspect / Backup / Migrate'}</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* TAB 1: EXECUTIVE OVERVIEW */}
       {activeTab === 'overview' && (
         <section className="space-y-6">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
             {[
               {
-                en: 'Active Tenants',
-                ar: 'المنشآت النشطة',
-                val: productions.length,
+                en: 'Active Marketing Agencies',
+                ar: 'شركات التسويق النشطة',
+                val: filteredLiveTenants.filter((t) => t.isActive).length,
               },
               {
-                en: 'Portal Clients',
-                ar: 'عملاء البوابة',
+                en: 'Total Marketing Customers',
+                ar: 'إجمالي عملاء التسويق',
                 val: portalState.clients.length,
+              },
+              {
+                en: 'Managed / External DBs',
+                ar: 'قواعد البيانات (مدارة / خارجية)',
+                val: `${managedDbCount} / ${externalDbCount}`,
+              },
+              {
+                en: 'Active Domains & Routes',
+                ar: 'النطاقات والمسارات النشطة',
+                val: activeDomainsCount,
               },
               {
                 en: 'Monthly Retainer MRR',
@@ -705,9 +1039,9 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 val: `$${totalMrr.toLocaleString()}`,
               },
               {
-                en: 'Workspace Footprint',
-                ar: 'مساحة التخزين المحلية',
-                val: `${storageKb} KB`,
+                en: 'Platform API Health',
+                ar: 'حالة خادم المنصة',
+                val: healthInfo?.status === 'ok' ? (isAr ? 'نشط 100%' : 'Active · Healthy') : 'Checking...',
               },
             ].map((kpi, idx) => (
               <div
@@ -759,9 +1093,133 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
         </section>
       )}
 
-      {/* TAB 2: TENANT GOVERNANCE */}
+      {/* TAB 2: TENANT GOVERNANCE & LIVE REGISTRY */}
       {activeTab === 'tenants' && (
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <section className="space-y-5">
+          {/* Live PostgreSQL Marketing Company Tenants Registry */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  {isAr ? 'سجل شركات التسويق المسجّلة (<slug>)' : 'Registered Marketing Company Tenants (<slug>)'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {isAr
+                    ? 'تحكم بحالة المنشأة وقاعدة بياناتها المعزولة، افتح مساحة عملها بنقرة، أو انسخ رابط بوابة عملائها.'
+                    : 'Search, activate/suspend, inspect DB mode, open any tenant workspace, or copy its isolated client portal URL.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={tenantSearch}
+                    onChange={(e) => setTenantSearch(e.target.value)}
+                    placeholder={isAr ? 'بحث بالمعرّف أو الاسم...' : 'Search slug or name...'}
+                    className="ps-8 pe-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenAddProduction}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'إضافة شركة تسويق' : 'Provision Tenant'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+              <table className="w-full text-xs text-start">
+                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3 text-start">{isAr ? 'الشركة (<slug>)' : 'Agency (<slug>)'}</th>
+                    <th className="px-4 py-3 text-start">{isAr ? 'الحالة' : 'Status'}</th>
+                    <th className="px-4 py-3 text-start">{isAr ? 'قاعدة البيانات' : 'DB Mode'}</th>
+                    <th className="px-4 py-3 text-start">{isAr ? 'إجراءات سريعة' : 'Quick Actions'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredLiveTenants.map((t) => {
+                    const portalFullUrl = t.customDomain
+                      ? `https://${t.customDomain}/client/portal`
+                      : `https://${t.slug}.marketing-ye.online/client/portal`;
+                    return (
+                      <tr key={t.slug}>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-900 dark:text-white">{isAr ? t.nameAr : t.nameEn}</span>
+                            {t.isPlatformTenant && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 rounded">
+                                Flagship
+                              </span>
+                            )}
+                          </div>
+                          <p dir="ltr" className="font-mono-tabular text-[11px] text-slate-500">{t.slug} · {t.dbName}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-semibold ${
+                              t.isActive
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            {t.isActive ? (isAr ? 'نشط' : 'Active') : isAr ? 'معلّق' : 'Suspended'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => setDbModalTarget({ slug: t.slug, name: isAr ? t.nameAr : t.nameEn })}
+                            className="inline-flex items-center gap-1 px-2 py-1 font-mono-tabular text-[11px] bg-slate-100 dark:bg-slate-800 hover:bg-teal-700 hover:text-white rounded-lg transition-colors"
+                          >
+                            <Database className="w-3 h-3" />
+                            <span>{t.dbMode === 'external' ? 'BYO-DB' : 'Managed'}</span>
+                          </button>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {onOpenTenantWorkspace && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenTenantWorkspace(t.slug)}
+                                className="px-2.5 py-1 font-semibold bg-teal-700 text-white hover:bg-teal-800 rounded-lg"
+                              >
+                                {isAr ? 'فتح مساحة العمل' : 'Open Workspace'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => copyAdminText(`portal_${t.slug}`, portalFullUrl)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
+                            >
+                              {copiedKey === `portal_${t.slug}` ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                              <span>{isAr ? 'نسخ رابط البوابة' : 'Copy Portal URL'}</span>
+                            </button>
+                            {!t.isPlatformTenant && (
+                              <button
+                                type="button"
+                                disabled={togglingSlug === t.slug}
+                                onClick={() => void handleToggleTenantStatus(t.slug, t.isActive)}
+                                className="px-2.5 py-1 font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:border-rose-500"
+                              >
+                                {t.isActive ? (isAr ? 'تعليق' : 'Suspend') : isAr ? 'تفعيل' : 'Activate'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -879,6 +1337,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 </div>
               );
             })}
+          </div>
           </div>
         </section>
       )}
@@ -1634,6 +2093,23 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
             </div>
           </div>
         </section>
+      )}
+        </div>
+      </div>
+
+      {dbModalTarget && (
+        <TenantDatabaseManagerModal
+          isOpen={Boolean(dbModalTarget)}
+          tenantSlug={dbModalTarget.slug}
+          tenantName={dbModalTarget.name}
+          authHeaders={authHeaders || {}}
+          uiLang={uiLang}
+          onClose={() => setDbModalTarget(null)}
+          onNotify={onNotify}
+          onStatusChanged={() => {
+            void loadPlatformAdminData();
+          }}
+        />
       )}
     </div>
   );

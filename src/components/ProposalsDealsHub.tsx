@@ -420,8 +420,8 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
         <div className="space-y-1">
           <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-300 uppercase tracking-wider">
             {isAr
-              ? 'بوابة العروض والمناقصات والمحادثة والعقود — EEMP والمنشآت وبوابات العملاء'
-              : 'EEMP & Multi-Tenant Deal Room · Proposals, Quotations, RFP Chat & AI Contracts'}
+              ? 'بوابة العروض والمناقصات والمحادثة والعقود — EEMP والوكالات وبوابات العملاء'
+              : 'EEMP & Multi-Agency Deal Room · Proposals, Quotations, RFP Chat & AI Contracts'}
           </p>
           <h2 className="text-xl font-bold text-slate-900 dark:text-slate-50">
             {isAr
@@ -436,11 +436,11 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
             onChange={(e) => setScopeFilter(e.target.value)}
             className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100"
           >
-            <option value="all">{isAr ? 'كل البوابات (EEMP + المنشآت)' : 'All Portals (EEMP + Tenants)'}</option>
+            <option value="all">{isAr ? 'كل البوابات (EEMP + الوكالات)' : 'All Portals (EEMP + Agencies)'}</option>
             <option value="_platform">{isAr ? 'بوابة عملاء EEMP الرئيسية' : 'EEMP Core Client Portal'}</option>
             {productions.map((p) => (
               <option key={p.slug} value={p.slug}>
-                {isAr ? `بوابة المنشأة: ${p.nameAr}` : `Tenant Portal: ${p.nameEn}`}
+                {isAr ? `بوابة الوكالة: ${p.nameAr}` : `Agency Portal: ${p.nameEn}`}
               </option>
             ))}
           </select>
@@ -650,7 +650,7 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      {isAr ? 'المنشأة / البوابة' : 'Issuer Tenant / Portal'}
+                      {isAr ? 'الوكالة / البوابة' : 'Issuer Agency / Portal'}
                     </label>
                     <select
                       value={tenantSlug}

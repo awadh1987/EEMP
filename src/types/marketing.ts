@@ -27,6 +27,11 @@ export interface ProductionProfile {
   targetMarkets: string[];
   isCustom?: boolean;
   firestoreId?: string;
+  customDomain?: string;
+  subdomain?: string;
+  dbName?: string;
+  dbStatus?: string;
+  isPlatformTenant?: boolean;
 }
 
 export interface LiveSiteAudit {

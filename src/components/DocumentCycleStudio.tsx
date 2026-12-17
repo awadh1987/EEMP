@@ -536,7 +536,7 @@ export const DocumentCycleStudio: React.FC<DocumentCycleStudioProps> = ({
             <p className="text-xs text-slate-500">
               {isAr
                 ? 'معاينة فورية للأعمدة والصفوف قبل الاعتماد في قاعدة بيانات المنشأة.'
-                : 'Instant schema preview and validation before committing to your isolated tenant PostgreSQL record.'}
+                : 'Instant schema preview and validation before committing to your isolated workspace PostgreSQL record.'}
             </p>
           </div>
 

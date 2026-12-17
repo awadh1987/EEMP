@@ -45,8 +45,27 @@ import type { GeneratedGraphicAsset, GraphicQuickSeed } from '../types/graphicSt
 import type { UiLanguage } from '../i18n/uiStrings';
 import { EempBrandMark } from './EempBrandMark';
 import { GoogleMapsContactsSection } from './GoogleMapsContactsSection';
-import { HomePriceOfferSuite } from './HomePriceOfferSuite';
+import { HomePriceOfferSuite, type OfferPrefillPayload } from './HomePriceOfferSuite';
+import {
+  MotionModeToggle,
+  SlideIn,
+  SlideMotionProvider,
+  Tilt3DCard,
+  type SlideDirection,
+} from './SlideMotion';
 import type { OfficeLocationRecord } from '../types/dealsMaps';
+import {
+  CAMPAIGN_BRIEF_PRESETS,
+  INTERACTIVE_SERVICES,
+  MARKET_ORDER,
+  MARKET_PROFILES,
+  marketFromCurrency,
+  readMarketFromUrl,
+  syncMarketToUrl,
+  type BriefGoalId,
+  type InteractiveServiceItem,
+  type MarketCode,
+} from '../data/marketAndServices';
 
 interface StudioHomeLandingProps {
   studioName: string;
@@ -94,6 +113,7 @@ interface StudioHomeLandingProps {
       | 'tenantHome'
   ) => void;
   onOpenTenantHome: (prod: ProductionProfile) => void;
+  onOpenRegisterTenant?: () => void;
   onOpenSelfRegister?: (model: 'saas' | 'one_time') => void;
   onOpenAiConcierge?: () => void;
   onOpenGraphicWithSeed: (seed: GraphicQuickSeed) => void;
@@ -151,7 +171,7 @@ const MARKETING_SHOWS: MarketingShowItem[] = [
     descEn:
       'Generate studio-grade posters, packaging mockups, and bilingual social banners with live Arabic/English typography compositing and zero gibberish text.',
     descAr:
-      'أنتج بوسترات احترافية وتصاميم سوشيال ثنائية اللغة بدقة تصل إلى 2K مع محرر نصوص مدمج وهوية كل منشأة بدون أي تشوهات نصية.',
+      'أنتج بوسترات احترافية وتصاميم سوشيال ثنائية اللغة بدقة تصل إلى 2K مع محرر نصوص مدمج وهوية كل وكالة بدون أي تشوهات نصية.',
     outcomeEn: 'Export 1080×1080, 1080×1920 & 1600×900 PNGs in seconds',
     outcomeAr: 'تصدير فوري بمقاسات 1080×1080 و 1080×1920 و 1600×900',
     targetView: 'graphics',
@@ -237,9 +257,9 @@ const MARKETING_SHOWS: MarketingShowItem[] = [
     titleEn: 'Tactile Brand Books & Corporate Stationery',
     titleAr: 'أدلة الهوية والورق الرسمي والفواتير',
     descEn:
-      'Vector SVG logos, editable palettes, A4 bilingual letterheads, SOW proposals, and exportable CSS/JSON tokens per tenant.',
+      'Vector SVG logos, editable palettes, A4 bilingual letterheads, SOW proposals, and exportable CSS/JSON tokens per agency.',
     descAr:
-      'شعارات SVG متجهة وورق رسمي A4 وعروض تجارية ورموز ألوان قابلة للتصدير لكل منشأة.',
+      'شعارات SVG متجهة وورق رسمي A4 وعروض تجارية ورموز ألوان قابلة للتصدير لكل وكالة.',
     outcomeEn: 'Complete brand kit downloadable as HTML + ZIP',
     outcomeAr: 'حزمة هوية كاملة قابلة للطباعة والتصدير',
     targetView: 'brand',
@@ -252,12 +272,12 @@ const MARKETING_SHOWS: MarketingShowItem[] = [
     spanClass: 'lg:col-span-4',
     image: saasArchitectureImg,
     aspectClass: 'aspect-[4/3]',
-    formatMetaEn: 'Multi-Tenant SaaS · Client Portal & Admin',
-    formatMetaAr: 'منصة SaaS متعددة المنشآت',
+    formatMetaEn: 'Multi-Agency SaaS · Client Portal & Admin',
+    formatMetaAr: 'منصة SaaS متعددة الوكالات',
     titleEn: 'Executive Governance & White-Label Client Portals',
     titleAr: 'حوكمة تنفيذية وبوابات عملاء بالعلامة البيضاء',
     descEn:
-      'Onboard agencies and enterprise tenants with isolated brand books, graphic libraries, billing retainers, and self-service client accounts.',
+      'Onboard agencies and enterprise workspaces with isolated brand books, graphic libraries, billing retainers, and self-service client portals.',
     descAr:
       'أدِر عدة عملاء وشركات ضمن مساحات معزولة مع تسجيل ذاتي للعملاء وفواتير وموافقات فورية.',
     outcomeEn: 'Role-based permissions, audit trail & Admin Security Vault',
@@ -288,6 +308,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
   onChangeUiLang,
   onEnterWorkspace,
   onOpenTenantHome,
+  onOpenRegisterTenant,
   onOpenSelfRegister,
   onOpenAiConcierge,
   onOpenGraphicWithSeed,
@@ -297,10 +318,55 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
   const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
 
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
-  const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>(defaultCurrency);
+  const [market, setMarket] = useState<MarketCode>(() => readMarketFromUrl(defaultCurrency));
+  const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>(
+    () => MARKET_PROFILES[readMarketFromUrl(defaultCurrency)].currency
+  );
   const [showFilter, setShowFilter] = useState<ShowFilterKey>('all');
   const [mediaTab, setMediaTab] = useState<MediaSpotlightKey>('graphics');
   const [lightboxShow, setLightboxShow] = useState<MarketingShowItem | null>(null);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([
+    'Brand Identity',
+    'Paid Ads (Meta/Google/TikTok)',
+  ]);
+  const [inspectedService, setInspectedService] = useState<InteractiveServiceItem | null>(null);
+  const [briefGoal, setBriefGoal] = useState<BriefGoalId>('lead_gen');
+  const [briefBudget, setBriefBudget] = useState<string>('$2,500 - $5,000');
+  const [offerPrefill, setOfferPrefill] = useState<OfferPrefillPayload | null>(null);
+
+  const activeMarketProfile = MARKET_PROFILES[market];
+
+  const handleSelectMarket = (nextMarket: MarketCode) => {
+    setMarket(nextMarket);
+    setCurrency(MARKET_PROFILES[nextMarket].currency);
+    syncMarketToUrl(nextMarket);
+  };
+
+  const handleSelectCurrency = (nextCurr: 'USD' | 'SAR' | 'AED' | 'YER') => {
+    setCurrency(nextCurr);
+    const derived = marketFromCurrency(nextCurr);
+    setMarket(derived);
+    syncMarketToUrl(derived);
+  };
+
+  const toggleServiceInScope = (catalogId: string) => {
+    setSelectedServiceIds((prev) =>
+      prev.includes(catalogId) ? prev.filter((id) => id !== catalogId) : [...prev, catalogId]
+    );
+  };
+
+  const scrollToOfferAndPrefill = (payload: Omit<OfferPrefillPayload, 'version'>) => {
+    setOfferPrefill({
+      ...payload,
+      currency: payload.currency || currency,
+      countryCity: payload.countryCity || (isAr ? activeMarketProfile.citiesAr : activeMarketProfile.citiesEn),
+      version: Date.now(),
+    });
+    const el = document.getElementById('request-offer');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const filteredShows = useMemo(
     () =>
@@ -311,6 +377,9 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
   );
 
   const formatPrice = (monthlyUsd: number): string => {
+    if (!monthlyUsd || monthlyUsd <= 0) {
+      return isAr ? 'مجاني ($0)' : 'Free ($0)';
+    }
     const discount =
       billingCycle === 'annual' ? Math.max(0, Math.min(50, config.annualDiscountPercent || 20)) : 0;
     const effectiveUsd = Math.round(monthlyUsd * (1 - discount / 100));
@@ -358,13 +427,13 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
         '8 print & social formats (1:1, 4:5, 9:16, 16:9, 3:4, 4:3, 21:9)',
         'AI Art Director prompt enhancer + bilingual overlay copy',
         'Iterative image-to-image AI visual remixing',
-        'Crisp 1080px–1890px PNG export with tenant brand mark',
+        'Crisp 1080px–1890px PNG export with agency brand mark',
       ],
       deliverablesAr: [
         '8 مقاسات احترافية للسوشيال والطباعة والبانرات العريضة',
         'توجيه فني بالذكاء الاصطناعي وتوليد نصوص إعلانية باللغتين',
         'تعديل وإعادة تصميم فوري للصور بالذكاء الاصطناعي',
-        'تصدير PNG عالي الدقة مدمج بهوية وشعار المنشأة',
+        'تصدير PNG عالي الدقة مدمج بهوية وشعار الوكالة',
       ],
       targetView: 'graphics',
       ctaEn: 'Open Graphic Generator',
@@ -396,8 +465,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
       image: videoCinemaImg,
     },
     brand: {
-      titleEn: 'Per-Tenant Brand Identity Systems & Print-Ready Corporate Docs',
-      titleAr: 'أنظمة الهوية البصرية الكاملة والوثائق الرسمية لكل منشأة',
+      titleEn: 'Per-Agency Brand Identity Systems & Print-Ready Corporate Docs',
+      titleAr: 'أنظمة الهوية البصرية الكاملة والوثائق الرسمية لكل وكالة',
       descEn:
         'Architect complete brand guidelines, custom SVG logo lockups, editable color tokens, A4 bilingual letterheads, commercial proposals, branded invoices, email signatures, and vCards.',
       descAr:
@@ -447,7 +516,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
       titleEn: 'Public Learning Academies & Multimodal User Instructions',
       titleAr: 'أكاديميات التعليم العام والإرشادات متعددة الوسائط',
       descEn:
-        'Turn every live tenant into an interactive bilingual customer academy with illustrated step-by-step lessons, 6s video walkthroughs, spoken voice lessons, quizzes, and standalone HTML export.',
+        'Turn every agency workspace into an interactive bilingual customer academy with illustrated step-by-step lessons, 6s video walkthroughs, spoken voice lessons, quizzes, and standalone HTML export.',
       descAr:
         'حوّل كل منصة إلى أكاديمية تعليمية عامة ثنائية اللغة بدروس مصوّرة، وفيديوهات توضيحية، ودروس صوتية، واختبارات تفاعلية، مع تصدير صفحة HTML مستقلة.',
       deliverablesEn: [
@@ -479,7 +548,37 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
     [savedGraphics]
   );
 
+  const serviceCardDirs: SlideDirection[] = [
+    'from-top-left',
+    'from-top',
+    'from-top-right',
+    'from-bottom-left',
+    'from-bottom',
+    'from-bottom-right',
+  ];
+  const diffCardDirs: SlideDirection[] = [
+    'from-top-left',
+    'from-bottom-left',
+    'from-bottom-right',
+    'from-top-right',
+  ];
+  const showcaseDirs: SlideDirection[] = [
+    'from-top-left',
+    'from-top-right',
+    'perspective-rise',
+    'from-bottom-left',
+    'flip-3d-y',
+    'from-bottom-right',
+  ];
+  const tierDirs: SlideDirection[] = [
+    'from-bottom-left',
+    'perspective-rise',
+    'zoom-in',
+    'from-bottom-right',
+  ];
+
   return (
+    <SlideMotionProvider defaultRepeatOnScroll className="overflow-x-clip">
     <div
       data-eemp-landing="true"
       className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
@@ -488,257 +587,347 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
           TOP EXECUTIVE HEADER — Adapted to Reference Dark/Light Amber Layout
       ==================================================================== */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0e0d0b]/95 backdrop-blur border-b border-slate-200 dark:border-[#242019]">
-        {/* Row 1: Brand · Clean Nav Links · Utility Controls & Solid Amber CTA */}
-        <div className="max-w-[1360px] mx-auto px-5 h-16 flex items-center justify-between gap-4">
+        {/* Clean Single-Row Executive Header (Never Wraps Awkwardly) */}
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-5 h-16 flex items-center justify-between gap-3">
           <a href="#top" className="shrink-0">
             <EempBrandMark brand={brandSettings} uiLang={uiLang} size="sm" />
           </a>
 
-          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-300">
+          <nav className="hidden xl:flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <a
+              href="#service-explorer"
+              className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isAr ? 'الخدمات والنطاق' : 'Services'}
+            </a>
+            <a
+              href="#process-brief"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              {isAr ? 'آلية العمل' : 'Process'}
+            </a>
             <a
               href="#request-offer"
               className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
             >
               {isAr ? 'طلب عرض سعر' : 'Price Offer'}
             </a>
-            <a
-              href="#ai-showcase"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              {isAr ? 'القدرات' : 'Capabilities'}
-            </a>
-            {config.showLivePortfolio && (
-              <a
-                href="#portfolio"
-                className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-              >
-                {isAr ? 'المنشآت' : 'Tenants'}
-              </a>
-            )}
             {config.showSalesTiers && (
               <a
                 href="#sales-tiers"
                 className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
               >
-                {isAr ? 'باقات SaaS' : 'SaaS Plans'}
+                {isAr ? 'باقات الوكالات' : 'Agency Plans'}
               </a>
             )}
             <a
               href="#contacts-map"
               className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              {isAr ? 'الخريطة' : 'Map'}
+              {isAr ? 'التواصل' : 'Contacts'}
             </a>
           </nav>
 
-          {/* Right/End Compact Executive Controls matching Reference */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                onOpenAiConcierge ? onOpenAiConcierge() : onEnterWorkspace('concierge')
-              }
-              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 rounded-xl transition-colors whitespace-nowrap"
+          {/* Compact Single-Row Utility Controls: Market (?market=), Currency, Lang, Theme, Portal & Enter */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <select
+              value={market}
+              onChange={(e) => handleSelectMarket(e.target.value as MarketCode)}
+              aria-label={isAr ? 'اختيار السوق' : 'Select market'}
+              className="px-2 sm:px-2.5 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] rounded-xl text-slate-800 dark:text-slate-200 max-w-[138px]"
             >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>{isAr ? 'المساعد الذكي' : 'AI Assistant'}</span>
-            </button>
+              {MARKET_ORDER.map((code) => (
+                <option key={code} value={code}>
+                  {isAr ? MARKET_PROFILES[code].shortLabelAr : MARKET_PROFILES[code].shortLabelEn}
+                </option>
+              ))}
+            </select>
 
             <select
               value={currency}
-              onChange={(e) => setCurrency(e.target.value as 'USD' | 'SAR' | 'AED' | 'YER')}
+              onChange={(e) => handleSelectCurrency(e.target.value as 'USD' | 'SAR' | 'AED' | 'YER')}
               aria-label={isAr ? 'العملة' : 'Currency'}
-              className="hidden sm:block px-2.5 py-1.5 text-xs font-mono-tabular font-semibold bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] rounded-xl text-slate-800 dark:text-slate-200"
+              className="hidden md:block px-2 py-1.5 text-xs font-mono-tabular font-semibold bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] rounded-xl text-slate-800 dark:text-slate-200"
             >
-              <option value="USD">{isAr ? 'دولار $' : 'USD $'}</option>
-              <option value="SAR">{isAr ? 'ريال سعودي' : 'SAR'}</option>
-              <option value="AED">{isAr ? 'درهم إماراتي' : 'AED'}</option>
-              <option value="YER">{isAr ? 'ريال يمني' : 'YER'}</option>
+              <option value="USD">USD $</option>
+              <option value="SAR">SAR</option>
+              <option value="AED">AED</option>
+              <option value="YER">YER</option>
             </select>
+
+            <MotionModeToggle uiLang={uiLang} />
 
             <button
               type="button"
               onClick={() => onChangeUiLang(isAr ? 'en' : 'ar')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] hover:border-amber-500/50 rounded-xl transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] hover:border-amber-500/50 rounded-xl transition-colors whitespace-nowrap"
             >
               <Globe className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
               <span>{isAr ? 'EN' : 'عربي'}</span>
             </button>
 
+            {onCycleSurfaceTheme && (
+              <button
+                type="button"
+                onClick={onCycleSurfaceTheme}
+                aria-label={isAr ? 'تبديل المظهر الداكن والفاتح' : 'Toggle dark and light theme'}
+                className="hidden sm:inline-flex items-center gap-0.5 p-1 rounded-xl bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] shrink-0"
+              >
+                <span
+                  className={`w-5 h-5 rounded-lg inline-flex items-center justify-center transition-colors ${
+                    surfaceTheme === 'light' ? 'bg-amber-500 text-stone-950' : 'text-slate-400'
+                  }`}
+                >
+                  <Sun className="w-3 h-3" />
+                </span>
+                <span
+                  className={`w-5 h-5 rounded-lg inline-flex items-center justify-center transition-colors ${
+                    surfaceTheme !== 'light' ? 'bg-amber-500 text-stone-950' : 'text-slate-500'
+                  }`}
+                >
+                  <Moon className="w-3 h-3" />
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onEnterWorkspace('clientAuth')}
-              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] hover:border-amber-500/50 rounded-xl transition-colors whitespace-nowrap"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#161411] border border-slate-200 dark:border-[#2d2820] hover:border-amber-500/50 rounded-xl transition-colors whitespace-nowrap"
             >
-              <LayoutGrid className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>
-                {clientUser
-                  ? clientUser.fullName
-                  : isAr
-                  ? 'البوابات'
-                  : 'Portals'}
-              </span>
+              <UserCircle2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>{clientUser ? clientUser.fullName : isAr ? 'بوابة العملاء' : 'Client Portal'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => onEnterWorkspace('e2ePlatform')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap shadow-xs"
             >
               {isAuthenticated ? (
                 <LogIn className="w-3.5 h-3.5 shrink-0" />
               ) : (
                 <Lock className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>{isAr ? 'دخول' : 'Enter EEMP'}</span>
+              <span>{isAr ? 'دخول EEMP' : 'Enter EEMP'}</span>
             </button>
-          </div>
-        </div>
-
-        {/* Row 2: Thin Executive Sub-Bar (Zero Scrollbars, Clean Inline Links + Theme Switch) */}
-        <div className="border-t border-slate-200/80 dark:border-[#201c16] bg-slate-50/90 dark:bg-[#11100d]/95">
-          <div className="max-w-[1360px] mx-auto px-5 py-2 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400 overflow-hidden">
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 min-w-0">
-              <a
-                href="#request-offer"
-                className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors font-medium whitespace-nowrap"
-              >
-                {isAr ? 'بوابة العملاء المباشرين' : 'Direct Customer Portal'}
-              </a>
-              <a
-                href="#portfolio"
-                className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors font-medium whitespace-nowrap"
-              >
-                {isAr ? 'بوابة المنشآت' : 'Tenant Portals'}
-              </a>
-              <a
-                href="#sales-tiers"
-                className="lg:hidden hover:text-amber-600 dark:hover:text-amber-400 transition-colors font-medium whitespace-nowrap"
-              >
-                {isAr ? 'باقات SaaS' : 'SaaS Plans'}
-              </a>
-              <button
-                type="button"
-                onClick={() => onEnterWorkspace('clientAuth')}
-                className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors font-medium whitespace-nowrap"
-              >
-                {isAr ? 'حساب العميل' : 'Client Account'}
-              </button>
-            </div>
-
-            <div className="flex items-center gap-3 shrink-0">
-              <span dir="ltr" className="hidden sm:inline font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                1 USD = {CURRENCY_RATES[currency]?.rate || 1} {currency}
-              </span>
-              {onCycleSurfaceTheme && (
-                <button
-                  type="button"
-                  onClick={onCycleSurfaceTheme}
-                  aria-label={isAr ? 'تبديل المظهر الداكن والفاتح' : 'Toggle dark and light theme'}
-                  className="inline-flex items-center gap-1 p-1 rounded-lg bg-white dark:bg-[#1a1713] border border-slate-200 dark:border-[#2f2920] transition-colors shrink-0"
-                >
-                  <span
-                    className={`w-5 h-5 rounded-md inline-flex items-center justify-center transition-colors ${
-                      surfaceTheme === 'light'
-                        ? 'bg-amber-500 text-stone-950'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    <Sun className="w-3 h-3" />
-                  </span>
-                  <span
-                    className={`w-5 h-5 rounded-md inline-flex items-center justify-center transition-colors ${
-                      surfaceTheme !== 'light'
-                        ? 'bg-amber-500 text-stone-950'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    <Moon className="w-3 h-3" />
-                  </span>
-                </button>
-              )}
-            </div>
           </div>
         </div>
       </header>
 
       <main id="top" className="max-w-[1360px] mx-auto px-6">
         {/* ==================================================================
-            1. EXECUTIVE HERO SPLIT (Adapted to Reference Proportions & Contrast)
+            1. EXECUTIVE MARKET-AWARE DUAL-PATH HERO
         ================================================================== */}
         <section className="py-10 lg:py-14 space-y-10">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-            {/* Hero Copy Column */}
-            <div className="lg:col-span-6 flex flex-col justify-between space-y-8 py-2">
-              <div className="space-y-5">
-                <p className="text-xs sm:text-sm font-semibold text-amber-600 dark:text-amber-400">
-                  {isAr ? config.heroEyebrowAr : config.heroEyebrowEn}
-                </p>
+            {/* Hero Copy & Dual-Path Cards */}
+            <div className="lg:col-span-6 flex flex-col justify-between space-y-6 py-1">
+              <SlideIn direction="from-top-left" immediate delayMs={40} className="space-y-4">
+                <div className="inline-flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isAr ? activeMarketProfile.heroBadgeAr : activeMarketProfile.heroBadgeEn}</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {isAr ? activeMarketProfile.citiesAr : activeMarketProfile.citiesEn}
+                  </span>
+                </div>
 
-                <h1 className="text-[clamp(2.35rem,4.1vw,3.65rem)] font-extrabold tracking-tight leading-[1.12] text-slate-950 dark:text-[#f5f2eb] text-balance">
+                <h1 className="text-[clamp(2.2rem,3.9vw,3.45rem)] font-extrabold tracking-tight leading-[1.12] text-slate-950 dark:text-[#f5f2eb] text-balance">
                   {isAr ? config.heroHeadlineAr : config.heroHeadlineEn}
                 </h1>
 
-                <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                  {isAr ? config.heroSubheadlineAr : config.heroSubheadlineEn}
+                <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                  {isAr ? activeMarketProfile.framingAr : activeMarketProfile.framingEn}
                 </p>
-              </div>
+              </SlideIn>
 
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <a
-                  href="#request-offer"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap shadow-xs"
-                >
-                  <span>
-                    {isAr ? 'اطلب عرض سعر مباشر' : 'Request Direct Price Offer'}
-                  </span>
-                  <ArrowIcon className="w-4 h-4" />
-                </a>
+              {/* Unmistakable B2B SaaS-First Dual-Path Cards: Agencies (Primary) vs. Direct Business Campaigns */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <SlideIn direction="from-bottom-left" immediate delayMs={140} className="h-full">
+                <div className="h-full p-4 rounded-2xl bg-white dark:bg-[#161411] border-2 border-amber-500/60 shadow-xs flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+                      {isAr ? 'منصة SaaS لوكالات التسويق' : 'B2B SaaS for Marketing Agencies'}
+                    </p>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-50">
+                      {isAr ? 'أطلق منصة وكالتك المستقلة (<slug>)' : 'Launch Your Branded Agency OS'}
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {isAr
+                        ? 'نطاقك الفرعي أو المخصص (بدون بادئة)، قاعدة PostgreSQL معزولة + BYO-DB، رصيد AI + PAYG وتجربة 30 يوماً.'
+                        : 'Subdomain or direct custom domain (no prefix), isolated PostgreSQL DB + BYO-DB, metered AI credits + PAYG & 30-day free trial.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenRegisterTenant) {
+                          onOpenRegisterTenant();
+                        } else {
+                          onEnterWorkspace('clientAuth');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors"
+                    >
+                      <span>{isAr ? 'ابدأ تجربة 30 يوماً مجاناً' : 'Start 30-Day Free Trial'}</span>
+                      <ArrowIcon className="w-3.5 h-3.5" />
+                    </button>
+                    <a
+                      href="#sales-tiers"
+                      className="px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-amber-600"
+                    >
+                      {isAr ? 'باقات الوكالات' : 'SaaS Pricing'}
+                    </a>
+                  </div>
+                </div>
+                </SlideIn>
 
-                <a
-                  href="#sales-tiers"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-[#161411] border border-slate-300 dark:border-[#322c23] hover:border-amber-500/60 rounded-xl transition-colors whitespace-nowrap"
-                >
-                  <span>{isAr ? 'خطط الاشتراك والأسعار' : 'Subscription Plans & Pricing'}</span>
-                </a>
+                <SlideIn direction="from-bottom-right" immediate delayMs={210} className="h-full">
+                <div className="h-full p-4 rounded-2xl bg-white dark:bg-[#161411] border border-teal-500/40 shadow-xs flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
+                      {isAr ? 'للشركات الباحثة عن حملات مباشرة' : 'For Businesses Wanting Campaigns'}
+                    </p>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-50">
+                      {isAr ? 'اطلب حملة تسويقية من وكالة EEMP' : 'Hire EEMP Direct Marketing Agency'}
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {isAr
+                        ? 'ابنِ نطاق خدماتك واحصل على عرض سعر مخصص حسب النطاق مع بوابة عميل لمتابعة المخرجات.'
+                        : 'Build your scope and request a tailored custom quote with a dedicated client portal for approvals.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="#request-offer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
+                    >
+                      <span>{isAr ? 'اطلب عرض سعر مباشر' : 'Request Campaign Offer'}</span>
+                      <ArrowIcon className="w-3.5 h-3.5" />
+                    </a>
+                    {productions.find((p) => p.slug === 'eemp') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const eempAgency = productions.find((p) => p.slug === 'eemp');
+                          if (eempAgency) onOpenTenantHome(eempAgency);
+                        }}
+                        className="px-3 py-2 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline"
+                      >
+                        {isAr ? 'صفحة وكالة EEMP' : 'EEMP Agency Site'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                </SlideIn>
               </div>
             </div>
 
-            {/* Hero Dominant Focal Visual Card (Obsidian-Framed Showcase) */}
-            <div className="lg:col-span-6">
+            {/* Hero Dominant Focal Visual Card (3D Perspective Reveal + Subtle Pointer Tilt) */}
+            <SlideIn direction="from-top-right" immediate delayMs={120} className="lg:col-span-6 h-full">
+              <Tilt3DCard maxTiltDeg={5} className="h-full">
               <div className="relative h-full min-h-[340px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-slate-200 dark:border-[#2a251f] bg-[#131924]">
                 <img
                   src={heroStudioImg}
                   alt={
                     isAr
-                      ? 'منصة التسويق المتكاملة EEMP للتصميم والميديا وإدارة المنشآت'
+                      ? 'منصة التسويق المتكاملة EEMP للتصميم والميديا وإدارة الوكالات'
                       : 'End-to-End Marketing Platform (EEMP) flagship creative and marketing suite'
                   }
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover opacity-85"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#0c0b09]/95 via-[#111520]/45 to-[#0c0b09]/25" />
-                <div className="absolute inset-x-0 bottom-0 p-6 space-y-2 text-white">
+                <div className="absolute inset-x-0 bottom-0 p-6 space-y-2.5 text-white">
                   <p dir="ltr" className="text-xs font-mono-tabular font-semibold text-amber-400">
-                    EEMP · BRAND ↔ MEDIA 2K ↔ ADS ↔ DIRECT OFFERS
+                    {activeMarketProfile.code.toUpperCase()} · {currency} · AI CREDITS + PAYG · CLIENT PORTALS
                   </p>
                   <p className="text-base sm:text-lg font-bold leading-snug text-[#f5f2eb] max-w-lg">
                     {isAr
-                      ? 'توجيه فوري، عروض أسعار رسمية PDF/Excel، وإدارة متكاملة بأربع عملات'
-                      : 'Instant direct quotations, 2K AI media production, and 4-currency SaaS billing'}
+                      ? 'توجيه فوري حسب السوق، باني نطاق خدمات تفاعلي، وعروض أسعار PDF/Excel رسمية'
+                      : 'Market-aware scope builder, 2K AI media production, and instant PDF/Excel quotations'}
                   </p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {(isAr ? activeMarketProfile.topChannelsAr : activeMarketProfile.topChannelsEn).map((ch) => (
+                      <span
+                        key={ch}
+                        className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-white/10 backdrop-blur border border-white/15 text-stone-100"
+                      >
+                        {ch}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
+              </Tilt3DCard>
+            </SlideIn>
+          </div>
+
+          {/* EEMP Platform-Only B2B SaaS Differentiators Strip (Not Shown on Individual Agency Pages) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {[
+              {
+                tagEn: 'DOMAIN ROUTING',
+                tagAr: 'توجيه النطاقات',
+                titleEn: '<slug>.marketing-ye.online + Direct Custom Domains',
+                titleAr: 'نطاق فرعي مسبق + نطاق مخصص مباشر',
+                descEn: 'Launch instantly on your prefix subdomain or map agencybrand.com directly without any slug prefix.',
+                descAr: 'انطلق فوراً عبر <slug>.marketing-ye.online أو اربط نطاق وكالتك المخصص مباشرة بدون بادئة.',
+              },
+              {
+                tagEn: 'DATA SOVEREIGNTY',
+                tagAr: 'سيادة البيانات',
+                titleEn: 'Isolated PostgreSQL DBs + BYO-DB Migration',
+                titleAr: 'قواعد PostgreSQL معزولة + ترحيل BYO-DB',
+                descEn: 'Every agency runs on its own isolated database with 1-click SQL export and external server migration.',
+                descAr: 'تحصل كل وكالة على قاعدة بيانات مستقلة مع تصدير SQL وترحيل موثق إلى خادمك الخارجي.',
+              },
+              {
+                tagEn: 'TRANSPARENT BILLING',
+                tagAr: 'فوترة شفافة',
+                titleEn: '30-Day Trial + Metered AI Credits & PAYG',
+                titleAr: 'تجربة 30 يوماً + رصيد AI مقاس و PAYG',
+                descEn: 'Start on Free ($0) or Paid Monthly/Annual tiers (20% off) with weighted AI credits, spend caps & top-ups.',
+                descAr: 'ابدأ مجاناً أو بباقات شهرية/سنوية (خصم 20%) مع رصيد AI مقاس وسقوف إنفاق وشحن فوري.',
+              },
+              {
+                tagEn: 'WHITE-LABEL PORTALS',
+                tagAr: 'بوابات العلامة البيضاء',
+                titleEn: 'Isolated /client/portal & Executive Governance',
+                titleAr: 'بوابة عملاء معزولة وحوكمة تنفيذية',
+                descEn: 'Deliver quotes, approvals, invoices & per-request chat under your agency brand with full RBAC.',
+                descAr: 'قدّم العروض والموافقات والفواتير والمحادثات بهوية وكالتك الكاملة مع صلاحيات فريق متعددة.',
+              },
+            ].map((item, idx) => (
+              <SlideIn key={idx} direction={diffCardDirs[idx % diffCardDirs.length]} delayMs={idx * 70} className="h-full">
+              <div
+                className="h-full p-4 rounded-xl bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] space-y-1.5"
+              >
+                <p className="text-[10px] font-mono-tabular font-bold tracking-wider text-teal-700 dark:text-teal-400">
+                  {isAr ? item.tagAr : item.tagEn}
+                </p>
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                  {isAr ? item.titleAr : item.titleEn}
+                </h3>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {isAr ? item.descAr : item.descEn}
+                </p>
+              </div>
+              </SlideIn>
+            ))}
           </div>
 
           {/* Full-Width 4-Column Quantified Proof Strip */}
+          <SlideIn direction="zoom-in" delayMs={80}>
           <div className="grid grid-cols-2 lg:grid-cols-4 border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 divide-y lg:divide-y-0 divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden">
             {[
               {
                 value: `${productions.length}`,
-                labelEn: 'Active Branded Tenants',
-                labelAr: 'منشآت وعملاء منصة نشطين',
+                labelEn: 'Active Branded Agencies',
+                labelAr: 'وكالات ومساحات عمل نشطة',
               },
               {
                 value: `${savedGraphics.length + MARKETING_SHOWS.length}`,
@@ -752,7 +941,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               },
               {
                 value: `${clientsCount}`,
-                labelEn: 'Active Customer Accounts',
+                labelEn: 'Active Client Accounts',
                 labelAr: 'حسابات عملاء نشطة',
               },
             ].map((stat, idx) => (
@@ -766,21 +955,324 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               </div>
             ))}
           </div>
+          </SlideIn>
         </section>
 
         {/* ==================================================================
-            1B. ON-PAGE REQUEST FOR PRICE OFFER & DIRECT CUSTOMER ACCOUNT SUITE
+            1A. INTERACTIVE SERVICE EXPLORER & SCOPE BUILDER
+        ================================================================== */}
+        <section
+          id="service-explorer"
+          className="py-12 border-t border-slate-200 dark:border-slate-800 space-y-6"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div className="space-y-1.5 max-w-2xl">
+              <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                {isAr
+                  ? `باني نطاق الخدمات التفاعلي · ${activeMarketProfile.nameAr}`
+                  : `Interactive Service Explorer & Scope Builder · ${activeMarketProfile.nameEn}`}
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+                {isAr
+                  ? 'اختر خدماتك، استعرض المخرجات الملموسة، واطلب عرض سعر مخصصاً'
+                  : 'Inspect Concrete Deliverables, Build Your Scope & Request a Tailored Offer'}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] rounded-xl px-4 py-2.5">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                {isAr
+                  ? `الخدمات المختارة: ${selectedServiceIds.length}`
+                  : `Selected Scope: ${selectedServiceIds.length} service${selectedServiceIds.length === 1 ? '' : 's'}`}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  scrollToOfferAndPrefill({
+                    services: selectedServiceIds.length > 0 ? selectedServiceIds : ['Full 360 Marketing Retainer'],
+                    projectTitle: isAr
+                      ? `نطاق حملة مخصص (${activeMarketProfile.nameAr})`
+                      : `Custom Campaign Scope (${activeMarketProfile.nameEn})`,
+                    notes: isAr
+                      ? `الخدمات المختارة من باني النطاق لسوق ${activeMarketProfile.nameAr}: ${selectedServiceIds.join('، ')}`
+                      : `Selected from Interactive Scope Builder for ${activeMarketProfile.nameEn}: ${selectedServiceIds.join(', ')}`,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors"
+              >
+                <span>{isAr ? 'تعبئة عرض السعر الآن' : 'Build Scope & Request Offer'}</span>
+                <ArrowIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {INTERACTIVE_SERVICES.map((svc, idx) => {
+              const isSelected = selectedServiceIds.includes(svc.serviceCatalogId);
+              return (
+                <SlideIn
+                  key={svc.id}
+                  direction={serviceCardDirs[idx % serviceCardDirs.length]}
+                  delayMs={idx * 60}
+                  className="h-full"
+                >
+                <div
+                  className={`h-full p-5 rounded-2xl border transition-all flex flex-col justify-between gap-4 bg-white dark:bg-[#161411] ${
+                    isSelected
+                      ? 'border-amber-500 ring-1 ring-amber-500/40'
+                      : 'border-slate-200 dark:border-[#2a251f] hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                        {isAr ? svc.badgeAr : svc.badgeEn}
+                      </span>
+                      <span className="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70">
+                        {isAr ? svc.pricingLabelAr : svc.pricingLabelEn}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-50">
+                        {isAr ? svc.titleAr : svc.titleEn}
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {isAr ? svc.taglineAr : svc.taglineEn}
+                      </p>
+                    </div>
+
+                    <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 pt-2 border-t border-slate-100 dark:border-[#26221c]">
+                      {(isAr ? svc.deliverablesAr : svc.deliverablesEn).slice(0, 3).map((d, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                          <span>{d}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 dark:border-[#26221c] flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInspectedService(svc)}
+                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                    >
+                      {isAr ? 'عرض المخرجات والجدول' : 'Inspect Deliverables'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleServiceInScope(svc.serviceCatalogId)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        isSelected
+                          ? 'bg-amber-500 text-stone-950'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-3.5 h-3.5" />}
+                      <span>{isSelected ? (isAr ? 'مضاف للنطاق' : 'In Scope') : isAr ? '+ أضف للنطاق' : '+ Add to Scope'}</span>
+                    </button>
+                  </div>
+                </div>
+                </SlideIn>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* ==================================================================
+            1B. 3-STEP PROCESS & INTERACTIVE CAMPAIGN BRIEF HELPER
+        ================================================================== */}
+        <section
+          id="process-brief"
+          className="py-12 border-t border-slate-200 dark:border-slate-800 space-y-8"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              {
+                num: '01',
+                titleEn: 'Market Review & Audit',
+                titleAr: '1. مراجعة السوق والفحص الرقمي',
+                descEn: `We audit your website, competitors, and regional demand across ${activeMarketProfile.citiesEn} before quoting a single dollar.`,
+                descAr: `نفحص موقعك والمنافسين والطلب الفعلي في ${activeMarketProfile.citiesAr} قبل اعتماد خطة الميزانية.`,
+              },
+              {
+                num: '02',
+                titleEn: 'Strategy & AI-Assisted Production',
+                titleAr: '2. الاستراتيجية والإنتاج الإبداعي',
+                descEn: 'We produce bilingual plans, 2K visuals, 720p Reels, ad copy, and landing pages with transparent milestones.',
+                descAr: 'ننتج الخطط الثنائية وتصاميم 2K وفيديوهات الريلز ونصوص الإعلانات وصفحات الهبوط بجدول واضح.',
+              },
+              {
+                num: '03',
+                titleEn: 'Client Portal Delivery & Approval',
+                titleAr: '3. التسليم والاعتماد عبر بوابة العميل',
+                descEn: 'Review every asset, approve deliverables, chat per request, and download PDF/Excel invoices in your isolated Client Portal.',
+                descAr: 'راجع كل مخرج واعتمد التصاميم وتواصل لكل طلب وحمّل عروض الأسعار والفواتير من بوابة العميل المعزولة.',
+              },
+            ].map((step, idx) => (
+              <SlideIn
+                key={step.num}
+                direction={idx === 0 ? 'from-left' : idx === 1 ? 'perspective-rise' : 'from-right'}
+                delayMs={idx * 80}
+                className="h-full"
+              >
+              <div
+                className="h-full p-5 rounded-2xl bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] space-y-2"
+              >
+                <span className="inline-block text-xs font-mono-tabular font-bold px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                  {isAr ? `المرحلة ${step.num}` : `STEP ${step.num}`}
+                </span>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-50">
+                  {isAr ? step.titleAr : step.titleEn}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {isAr ? step.descAr : step.descEn}
+                </p>
+              </div>
+              </SlideIn>
+            ))}
+          </div>
+
+          {/* Lightweight Interactive Campaign Brief Helper */}
+          <SlideIn direction="perspective-rise" delayMs={80}>
+          <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 to-slate-950 text-white border border-slate-800 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+            <div className="lg:col-span-6 space-y-4">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-amber-400 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'مساعد بناء الموجز الإعلاني الفوري' : 'Interactive Campaign Brief Helper'}</span>
+                </p>
+                <h3 className="text-xl font-bold text-white">
+                  {isAr
+                    ? 'غير متأكد من الباقة الأنسب؟ اختر هدفك وسنقترح القنوات والمخرجات'
+                    : 'Not sure where to start? Pick your goal for instant channel & deliverable recommendations'}
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(Object.keys(CAMPAIGN_BRIEF_PRESETS) as BriefGoalId[]).map((gKey) => {
+                  const preset = CAMPAIGN_BRIEF_PRESETS[gKey];
+                  const active = briefGoal === gKey;
+                  return (
+                    <button
+                      key={gKey}
+                      type="button"
+                      onClick={() => {
+                        setBriefGoal(gKey);
+                        setBriefBudget(preset.recommendedBudget);
+                      }}
+                      className={`text-start p-3 rounded-xl border text-xs transition-colors ${
+                        active
+                          ? 'bg-amber-500 text-stone-950 border-amber-400 font-bold'
+                          : 'bg-white/5 text-slate-200 border-white/10 hover:border-amber-400/50'
+                      }`}
+                    >
+                      {isAr ? preset.labelAr : preset.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400">{isAr ? 'الميزانية المقترحة:' : 'Target Budget:'}</span>
+                {['$1,000 - $2,500', '$2,500 - $5,000', '$5,000 - $12,000', '$12,000+'].map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setBriefBudget(b)}
+                    className={`px-2.5 py-1 rounded-lg border font-mono-tabular ${
+                      briefBudget === b
+                        ? 'bg-teal-600 text-white border-teal-500 font-bold'
+                        : 'bg-white/5 text-slate-300 border-white/10'
+                    }`}
+                  >
+                    {b}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 p-5 rounded-xl bg-white/5 border border-white/10 space-y-4">
+              <div className="space-y-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-teal-300">
+                  {isAr
+                    ? `التوصية الفورية لسوق ${activeMarketProfile.nameAr} (${currency})`
+                    : `Recommended Blueprint for ${activeMarketProfile.nameEn} (${currency})`}
+                </p>
+                <p className="text-xs text-slate-300">
+                  {isAr ? CAMPAIGN_BRIEF_PRESETS[briefGoal].summaryAr : CAMPAIGN_BRIEF_PRESETS[briefGoal].summaryEn}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold text-slate-400">
+                  {isAr ? 'القنوات المقترحة:' : 'Recommended Channels:'}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(isAr ? activeMarketProfile.topChannelsAr : activeMarketProfile.topChannelsEn).map((c) => (
+                    <span key={c} className="px-2.5 py-1 rounded-md bg-teal-500/20 text-teal-200 text-[11px] font-medium">
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <ul className="space-y-1.5 text-xs text-slate-200">
+                {(isAr
+                  ? CAMPAIGN_BRIEF_PRESETS[briefGoal].deliverablesAr
+                  : CAMPAIGN_BRIEF_PRESETS[briefGoal].deliverablesEn
+                ).map((item, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <Check className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400">
+                  {isAr ? activeMarketProfile.paymentNoteAr : activeMarketProfile.paymentNoteEn}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const preset = CAMPAIGN_BRIEF_PRESETS[briefGoal];
+                    setSelectedServiceIds(preset.recommendedServiceIds);
+                    scrollToOfferAndPrefill({
+                      services: preset.recommendedServiceIds,
+                      budgetRange: briefBudget,
+                      projectTitle: isAr ? preset.labelAr : preset.labelEn,
+                      notes: isAr
+                        ? `الهدف: ${preset.labelAr} · السوق: ${activeMarketProfile.nameAr} (${activeMarketProfile.citiesAr}) · القنوات المقترحة: ${activeMarketProfile.topChannelsAr.join('، ')}`
+                        : `Goal: ${preset.labelEn} · Market: ${activeMarketProfile.nameEn} (${activeMarketProfile.citiesEn}) · Recommended Channels: ${activeMarketProfile.topChannelsEn.join(', ')}`,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors"
+                >
+                  <span>{isAr ? 'تطبيق الموجز على عرض السعر' : 'Apply Brief to Price Offer'}</span>
+                  <ArrowIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+          </SlideIn>
+        </section>
+
+        {/* ==================================================================
+            1C. ON-PAGE REQUEST FOR PRICE OFFER & DIRECT CLIENT ACCOUNT SUITE
         ================================================================== */}
         <HomePriceOfferSuite
           scope="eemp"
-          tenantSlug="_platform"
-          tenantNameEn="End-to-End Marketing Platform (EEMP)"
-          tenantNameAr="منصة التسويق المتكاملة (EEMP)"
+          tenantSlug="eemp"
+          tenantNameEn="EEMP Direct Marketing Agency"
+          tenantNameAr="وكالة EEMP للتسويق المتكامل"
           uiLang={uiLang}
-          defaultCurrency={defaultCurrency}
+          defaultCurrency={currency}
           contactEmail={config.contactEmail}
           whatsappNumber={config.whatsappNumber}
           sectionId="request-offer"
+          prefill={offerPrefill}
         />
 
         {/* ==================================================================
@@ -831,14 +1323,18 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             </div>
           </div>
 
-          {/* Asymmetric Bento Showcase Grid */}
+          {/* Asymmetric Bento Showcase Grid with Varied PowerPoint Entrances & Subtle 3D Tilt */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {filteredShows.map((item) => (
-              <article
+            {filteredShows.map((item, idx) => (
+              <SlideIn
                 key={item.id}
-                className={`${
-                  showFilter === 'all' ? item.spanClass : 'lg:col-span-6'
-                } group relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 flex flex-col justify-end min-h-[340px]`}
+                direction={showcaseDirs[idx % showcaseDirs.length]}
+                delayMs={idx * 60}
+                className={`${showFilter === 'all' ? item.spanClass : 'lg:col-span-6'} h-full`}
+              >
+              <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <article
+                className="h-full group relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 flex flex-col justify-end min-h-[340px]"
               >
                 <img
                   src={item.image}
@@ -888,6 +1384,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                   </div>
                 </div>
               </article>
+              </Tilt3DCard>
+              </SlideIn>
             ))}
           </div>
 
@@ -1045,17 +1543,17 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               <div className="lg:col-span-5 space-y-4">
                 <p className="text-xs font-semibold text-teal-700 dark:text-teal-300">
-                  {isAr ? 'معمارية SaaS متعددة المنشآت' : 'Multi-Tenant SaaS Architecture'}
+                  {isAr ? 'معمارية SaaS متعددة الوكالات' : 'Multi-Agency SaaS Architecture'}
                 </p>
                 <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
                   {isAr
-                    ? 'مساحة عمل مستقلة وهوية مخصصة لكل عميل ومنصة'
-                    : 'Dedicated Workspaces, Brand Books & Client Portals Per Tenant'}
+                    ? 'مساحة عمل مستقلة وهوية مخصصة لكل وكالة وعميل'
+                    : 'Dedicated Workspaces, Brand Books & Client Portals Per Agency'}
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                   {isAr
-                    ? 'أضف أي عدد من العلامات التجارية أو المنصات الحية. تحصل كل منشأة على مكتبة جرافيك معزولة، وهوية بصرية رسمية، وبوابة عملاء مستقلة.'
-                    : 'Provision unlimited brands or live digital platforms. Each tenant maintains its own isolated graphic library, brand identity system, marketing plans, and client approval portal.'}
+                    ? 'أضف أي عدد من العلامات التجارية أو الوكالات. تحصل كل وكالة على مكتبة جرافيك معزولة، وهوية بصرية رسمية، وبوابة عملاء مستقلة.'
+                    : 'Provision unlimited brands or agencies. Each agency maintains its own isolated graphic library, brand identity system, marketing plans, and client approval portal.'}
                 </p>
               </div>
 
@@ -1063,21 +1561,21 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                 {[
                   {
                     num: '01.',
-                    titleEn: 'Branded Tenant Home Pages',
-                    titleAr: 'صفحة رئيسية مستقلة لكل منشأة',
+                    titleEn: 'Branded Agency Home Pages',
+                    titleAr: 'صفحة رئيسية مستقلة لكل وكالة',
                     descEn:
-                      'Every tenant gets its own public home page, Google Map office contacts, and direct price offer intake form.',
+                      'Every agency gets its own public home page, Google Map office contacts, and direct price offer intake form.',
                     descAr:
-                      'تحصل كل منشأة على صفحة رئيسية مستقلة وخريطة مواقع ونموذج طلب عرض سعر خاص بعملائها.',
+                      'تحصل كل وكالة على صفحة رئيسية مستقلة وخريطة مواقع ونموذج طلب عرض سعر خاص بعملائها.',
                   },
                   {
                     num: '02.',
                     titleEn: 'Two-Color Brand & Dark/Light UI',
                     titleAr: 'هوية متناسقة ومظهر داكن وفاتح',
                     descEn:
-                      'Clean two-color corporate identity with crisp Dark and Light modes across EEMP and tenant portals.',
+                      'Clean two-color corporate identity with crisp Dark and Light modes across EEMP and agency portals.',
                     descAr:
-                      'هوية مؤسسية متناسقة بلونين مع مظهر داكن وفاتح عالي الوضوح عبر المنصة وبوابات المنشآت.',
+                      'هوية مؤسسية متناسقة بلونين مع مظهر داكن وفاتح عالي الوضوح عبر المنصة وبوابات الوكالات.',
                   },
                   {
                     num: '03.',
@@ -1097,10 +1595,15 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                     descAr:
                       'مساحة عمل داخلية متكاملة للمحاسبة والتحليلات ومحرك المعرفات والنسخ الاحتياطي والأتمتة.',
                   },
-                ].map((cap) => (
-                  <div
+                ].map((cap, idx) => (
+                  <SlideIn
                     key={cap.num}
-                    className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
+                    direction={diffCardDirs[idx % diffCardDirs.length]}
+                    delayMs={idx * 65}
+                    className="h-full"
+                  >
+                  <div
+                    className="h-full p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
                   >
                     <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                       <span className="font-mono-tabular text-teal-700 dark:text-teal-400 me-1.5">
@@ -1112,22 +1615,28 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       {isAr ? cap.descAr : cap.descEn}
                     </p>
                   </div>
+                  </SlideIn>
                 ))}
               </div>
             </div>
 
-            {/* Live Tenant Cards — Visit Tenant Home & Request Offer */}
+            {/* Live Agency Cards — Visit Agency Home & Request Offer */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {productions.map((prod) => {
+              {productions.map((prod, idx) => {
                 const brand = brandsBySlug[prod.slug];
                 const host = prod.url.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
                 const tenantGfxCount = savedGraphics.filter((g) => g.tenantSlug === prod.slug).length;
                 const hasMedia = Boolean(mediaPackagesBySlug[prod.slug]);
 
                 return (
-                  <div
+                  <SlideIn
                     key={prod.slug}
-                    className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-4"
+                    direction={tierDirs[idx % tierDirs.length]}
+                    delayMs={(idx % 4) * 65}
+                    className="h-full"
+                  >
+                  <div
+                    className="h-full p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-4"
                   >
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -1149,7 +1658,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
 
                       <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
                         {tenantGfxCount} {isAr ? 'تصاميم' : 'assets'} ·{' '}
-                        {brand ? (isAr ? 'هوية جاهزة' : 'Brand ready') : isAr ? 'منصة نشطة' : 'Live tenant'}{' '}
+                        {brand ? (isAr ? 'هوية جاهزة' : 'Brand ready') : isAr ? 'وكالة نشطة' : 'Live agency'}{' '}
                         · {hasMedia ? (isAr ? 'ميديا جاهزة' : 'Media kit') : isAr ? 'عروض مباشرة' : 'Direct offers'}
                       </p>
                     </div>
@@ -1160,7 +1669,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                         onClick={() => onOpenTenantHome(prod)}
                         className="w-full px-3 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors"
                       >
-                        {isAr ? 'صفحة المنشأة وطلب عرض سعر' : 'Tenant Home & Price Offer'}
+                        {isAr ? 'صفحة الوكالة وطلب عرض سعر' : 'Agency Home & Price Offer'}
                       </button>
                       <button
                         type="button"
@@ -1168,10 +1677,11 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                         className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
                       >
                         {!isAuthenticated && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
-                        <span>{isAr ? 'دخول مساحة عمل المنشأة' : 'Open Tenant Workspace'}</span>
+                        <span>{isAr ? 'دخول مساحة عمل الوكالة' : 'Open Agency Workspace'}</span>
                       </button>
                     </div>
                   </div>
+                  </SlideIn>
                 );
               })}
             </div>
@@ -1189,12 +1699,12 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
               <div className="space-y-2 max-w-2xl">
                 <p className="text-xs font-semibold text-teal-700 dark:text-teal-300">
-                  {isAr ? 'باقات الاشتراك للشركات والوكالات' : 'Transparent Multi-Tenant SaaS Tiers'}
+                  {isAr ? 'باقات الاشتراك للشركات والوكالات' : 'Transparent Multi-Agency SaaS Tiers'}
                 </p>
                 <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50 text-balance">
                   {isAr
-                    ? 'اختر الباقة المناسبة لحجم منشآتك وفريق التسويق'
-                    : 'Choose the SaaS Capacity Built for Your Team'}
+                    ? 'اختر الباقة المناسبة لحجم وكالتك وفريق التسويق'
+                    : 'Choose the SaaS Capacity Built for Your Agency'}
                 </h2>
               </div>
 
@@ -1240,11 +1750,16 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-              {config.salesTiers.map((tier) => (
-                <div
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 items-stretch">
+              {config.salesTiers.map((tier, idx) => (
+                <SlideIn
                   key={tier.id}
-                  className={`eemp-light-card eemp-glass-surface p-7 rounded-2xl flex flex-col justify-between space-y-6 border ${
+                  direction={tierDirs[idx % tierDirs.length]}
+                  delayMs={idx * 75}
+                  className="h-full"
+                >
+                <div
+                  className={`h-full eemp-light-card eemp-glass-surface p-6 rounded-2xl flex flex-col justify-between space-y-6 border ${
                     tier.featured
                       ? 'bg-slate-900 dark:bg-slate-900 text-white border-teal-600'
                       : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-800'
@@ -1336,10 +1851,12 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                     {isAr ? tier.ctaLabelAr : tier.ctaLabelEn}
                   </button>
                 </div>
+                </SlideIn>
               ))}
             </div>
 
             {/* Clean Customer-Facing Engagement Choice Strip (Accounting & Domains moved inside Workspace) */}
+            <SlideIn direction="perspective-rise" delayMs={70}>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 p-6 sm:p-7 rounded-2xl bg-slate-900 text-white border border-slate-800 items-center">
               <div className="lg:col-span-7 space-y-2">
                 <p className="text-xs font-semibold text-teal-400">
@@ -1354,8 +1871,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
                   {isAr
-                    ? 'سجّل كمنشأة لإدارة حملاتك بنفسك، أو اطلب عرض سعر مباشر من فريق EEMP كعميل مباشر بدون الحاجة لاشتراك SaaS.'
-                    : 'Register as a SaaS tenant to operate your own end-to-end marketing suite, or request a direct price offer as a direct EEMP customer without a SaaS subscription.'}
+                    ? 'سجّل كوكالة لإدارة حملاتك وعملائك بنفسك، أو اطلب عرض سعر مباشر من فريق EEMP كعميل مباشر بدون الحاجة لاشتراك SaaS.'
+                    : 'Register as a marketing agency to operate your own end-to-end marketing suite, or request a direct price offer as a direct EEMP customer without a SaaS subscription.'}
                 </p>
               </div>
               <div className="lg:col-span-5 flex flex-wrap gap-2.5 lg:justify-end">
@@ -1380,6 +1897,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                 </a>
               </div>
             </div>
+            </SlideIn>
           </section>
         )}
 
@@ -1390,12 +1908,14 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
           id="contacts-map"
           className="py-14 border-t border-slate-200 dark:border-slate-800"
         >
+          <SlideIn direction="from-bottom" delayMs={60}>
           <GoogleMapsContactsSection
             locations={locations}
             productions={productions}
             uiLang={uiLang}
             mode="landing"
           />
+          </SlideIn>
         </section>
       </main>
 
@@ -1422,7 +1942,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               href="#portfolio"
               className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
             >
-              {isAr ? 'صفحات المنشآت' : 'Tenant Home Pages'}
+              {isAr ? 'صفحات الوكالات' : 'Agency Home Pages'}
             </a>
             <button
               type="button"
@@ -1437,6 +1957,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             >
               {isAr ? 'التواصل والخريطة' : 'Contacts & Map'}
             </a>
+            <MotionModeToggle uiLang={uiLang} />
+
             <button
               type="button"
               onClick={() => onChangeUiLang(isAr ? 'en' : 'ar')}
@@ -1447,6 +1969,116 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
           </div>
         </div>
       </footer>
+
+      {/* ====================================================================
+          INTERACTIVE SERVICE DELIVERABLES MODAL
+      ==================================================================== */}
+      {inspectedService && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setInspectedService(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            dir={isAr ? 'rtl' : 'ltr'}
+            onClick={(e) => e.stopPropagation()}
+            className="eemp-modal-pop w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xl"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950">
+              <div>
+                <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                  {isAr ? inspectedService.badgeAr : inspectedService.badgeEn} · {isAr ? activeMarketProfile.nameAr : activeMarketProfile.nameEn}
+                </p>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-50">
+                  {isAr ? inspectedService.titleAr : inspectedService.titleEn}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedService(null)}
+                aria-label={isAr ? 'إغلاق' : 'Close'}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {isAr ? inspectedService.taglineAr : inspectedService.taglineEn}
+              </p>
+              <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-amber-900 dark:text-amber-200">
+                  {isAr ? inspectedService.cadenceAr : inspectedService.cadenceEn}
+                </span>
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  {isAr
+                    ? inspectedService.indicativeRangeByMarket[market].ar
+                    : inspectedService.indicativeRangeByMarket[market].en}
+                </span>
+              </div>
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {isAr ? 'المخرجات الملموسة المشمولة:' : 'Concrete Deliverables Included:'}
+                </p>
+                <ul className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
+                  {(isAr ? inspectedService.deliverablesAr : inspectedService.deliverablesEn).map((d, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <Check className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                      <span>{d}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <strong className="text-slate-800 dark:text-slate-200">
+                  {isAr ? 'النتيجة المتوقعة: ' : 'Expected Outcome: '}
+                </strong>
+                {isAr ? inspectedService.outcomeAr : inspectedService.outcomeEn}
+              </p>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleServiceInScope(inspectedService.serviceCatalogId);
+                  }}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500"
+                >
+                  {selectedServiceIds.includes(inspectedService.serviceCatalogId)
+                    ? isAr
+                      ? 'إزالة من النطاق'
+                      : 'Remove from Scope'
+                    : isAr
+                    ? '+ إضافة للنطاق'
+                    : '+ Add to Scope'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextServices = selectedServiceIds.includes(inspectedService.serviceCatalogId)
+                      ? selectedServiceIds
+                      : [...selectedServiceIds, inspectedService.serviceCatalogId];
+                    setSelectedServiceIds(nextServices);
+                    const chosen = inspectedService;
+                    setInspectedService(null);
+                    scrollToOfferAndPrefill({
+                      services: nextServices,
+                      projectTitle: isAr ? chosen.titleAr : chosen.titleEn,
+                      notes: isAr
+                        ? `طلب عرض سعر لخدمة ${chosen.titleAr} (${activeMarketProfile.nameAr}) — ${chosen.cadenceAr}`
+                        : `Price offer request for ${chosen.titleEn} (${activeMarketProfile.nameEn}) — ${chosen.cadenceEn}`,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950"
+                >
+                  <span>{isAr ? 'تعبئة عرض السعر بهذه الخدمة' : 'Build Scope & Request Offer'}</span>
+                  <ArrowIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ====================================================================
           SHOWCASE LIGHTBOX MODAL
@@ -1460,7 +2092,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             role="dialog"
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xl"
+            className="eemp-modal-pop w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xl"
           >
             <div className="relative aspect-[16/9] bg-slate-950">
               <img
@@ -1511,5 +2143,6 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
         </div>
       )}
     </div>
+    </SlideMotionProvider>
   );
 };

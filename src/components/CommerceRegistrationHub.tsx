@@ -23,7 +23,7 @@ import type {
   OneTimeClientProject,
   PaymentMethodId,
 } from '../types/enterpriseOps';
-import type { PortalRegisteredUser, SalesTierPackage } from '../types/enterpriseStudio';
+import type { ClientAccountTier, PortalRegisteredUser, SalesTierPackage } from '../types/enterpriseStudio';
 import type { UiLanguage } from '../i18n/uiStrings';
 
 interface CommerceRegistrationHubProps {
@@ -58,7 +58,7 @@ export const CommerceRegistrationHub: React.FC<CommerceRegistrationHubProps> = (
   const [engagementModel, setEngagementModel] = useState<EngagementModel>(initialModel);
   const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>('USD');
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
-  const [selectedTierKey, setSelectedTierKey] = useState<'starter' | 'growth' | 'enterprise'>('growth');
+  const [selectedTierKey, setSelectedTierKey] = useState<ClientAccountTier>('growth');
   const [selectedOneTimeId, setSelectedOneTimeId] = useState<string>(ONE_TIME_PACKAGE_CATALOG[1].id);
   const [customProjectTitle, setCustomProjectTitle] = useState('');
   const [customProjectBudgetUsd, setCustomProjectBudgetUsd] = useState(1600);
@@ -547,7 +547,7 @@ export const CommerceRegistrationHub: React.FC<CommerceRegistrationHubProps> = (
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                         {salesTiers.map((tier) => {
                           const active = selectedTierKey === tier.tierKey;
                           const displayPrice =

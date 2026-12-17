@@ -36,6 +36,17 @@ import {
   submitEempPriceOffer,
 } from '../utils/eempOffersClient';
 
+export interface OfferPrefillPayload {
+  services?: string[];
+  budgetRange?: string;
+  notes?: string;
+  projectTitle?: string;
+  targetAudience?: string;
+  countryCity?: string;
+  currency?: 'USD' | 'SAR' | 'AED' | 'YER';
+  version: number;
+}
+
 interface HomePriceOfferSuiteProps {
   scope: 'eemp' | 'tenant';
   tenantSlug: string;
@@ -46,6 +57,7 @@ interface HomePriceOfferSuiteProps {
   contactEmail?: string;
   whatsappNumber?: string;
   sectionId?: string;
+  prefill?: OfferPrefillPayload | null;
 }
 
 type SuiteTab = 'request_offer' | 'my_account' | 'offer_chat';
@@ -78,10 +90,13 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
   contactEmail,
   whatsappNumber,
   sectionId = 'request-offer',
+  prefill = null,
 }) => {
   const isAr = uiLang === 'ar';
+  const effectiveTenantSlug =
+    tenantSlug && tenantSlug !== '_platform' ? tenantSlug.trim().toLowerCase() : 'eemp';
   const entityName = isAr ? tenantNameAr : tenantNameEn;
-  const storageKey = `eemp_direct_session_${scope}_${tenantSlug}`;
+  const storageKey = `eemp_direct_session_${scope}_${effectiveTenantSlug}`;
 
   const [activeTab, setActiveTab] = useState<SuiteTab>('request_offer');
 
@@ -139,13 +154,22 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
   const chatFileRef = useRef<HTMLInputElement | null>(null);
   const chatCameraRef = useRef<HTMLInputElement | null>(null);
 
-  // Restore saved direct customer session for this EEMP/Tenant scope
+  // Reset transient state and restore saved direct customer session when tenant scope changes
   useEffect(() => {
+    setReceipt(null);
+    setFormError(null);
+    setLookupError(null);
+    setActiveCustomer(null);
+    setCustomerRequests([]);
+    setChatMessages([]);
+    setChatRequestId('');
+    setLookupQuery('');
+    setActiveTab('request_offer');
     try {
       const saved = localStorage.getItem(storageKey);
       if (saved) {
         const parsed = JSON.parse(saved) as { customerId?: string };
-        if (parsed.customerId) {
+        if (parsed?.customerId) {
           setLookupQuery(parsed.customerId);
           void runCustomerLookup(parsed.customerId, true);
         }
@@ -155,6 +179,38 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storageKey]);
+
+  // Keep currency synced when market switcher changes defaultCurrency
+  useEffect(() => {
+    setCurrency(defaultCurrency);
+  }, [defaultCurrency]);
+
+  // Apply interactive Service Explorer / Campaign Brief Helper pre-fill
+  useEffect(() => {
+    if (!prefill || !prefill.version) return;
+    if (Array.isArray(prefill.services) && prefill.services.length > 0) {
+      setSelectedServices(prefill.services);
+    }
+    if (prefill.budgetRange) {
+      setBudgetRange(prefill.budgetRange);
+    }
+    if (prefill.currency) {
+      setCurrency(prefill.currency);
+    }
+    if (prefill.projectTitle) {
+      setProjectTitle(prefill.projectTitle);
+    }
+    if (prefill.targetAudience) {
+      setTargetAudience(prefill.targetAudience);
+    }
+    if (prefill.countryCity) {
+      setCountryCity(prefill.countryCity);
+    }
+    if (prefill.notes) {
+      setRequirementsBrief(prefill.notes);
+    }
+    setActiveTab('request_offer');
+  }, [prefill]);
 
   const estimatedUsd = useMemo(() => {
     if (selectedServices.length === 0) return 1500;
@@ -212,7 +268,12 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
         setLookupError(null);
       }
       try {
-        const res = await fetch(`/api/direct/lookup?query=${encodeURIComponent(q)}`);
+        const res = await fetch(
+          `/api/direct/lookup?query=${encodeURIComponent(q)}&tenantSlug=${encodeURIComponent(effectiveTenantSlug)}`,
+          {
+            headers: { 'X-Tenant-Slug': effectiveTenantSlug },
+          }
+        );
         const data = await res.json();
         if (!res.ok) {
           if (!silent) {
@@ -253,10 +314,13 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
     try {
       const qs = new URLSearchParams({
         customerId: activeCustomer.customerId,
+        tenantSlug: effectiveTenantSlug,
         chatScope,
         ...(chatScope === 'request_specific' ? { requestId: chatRequestId } : {}),
       });
-      const res = await fetch(`/api/direct/chat?${qs.toString()}`);
+      const res = await fetch(`/api/direct/chat?${qs.toString()}`, {
+        headers: { 'X-Tenant-Slug': effectiveTenantSlug },
+      });
       if (res.ok) {
         const data = await res.json();
         setChatMessages(Array.isArray(data.messages) ? data.messages : []);
@@ -307,10 +371,13 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
     try {
       const res = await fetch('/api/direct/requests', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Tenant-Slug': effectiveTenantSlug,
+        },
         body: JSON.stringify({
-          tenantSlug: scope === 'eemp' ? '_platform' : tenantSlug,
-          tenantName: scope === 'eemp' ? 'EEMP' : tenantNameEn,
+          tenantSlug: effectiveTenantSlug,
+          tenantName: scope === 'eemp' ? 'EEMP Direct Marketing Agency' : tenantNameEn,
           existingCustomerId: customerMode === 'returning' ? existingCustomerId.trim() : undefined,
           companyName: companyName.trim(),
           contactName: contactName.trim(),
@@ -321,8 +388,11 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
           countryCity: countryCity.trim(),
           websiteUrl: websiteUrl.trim(),
           projectTitle: projectTitle.trim(),
+          selectedServices:
+            selectedServices.length > 0 ? selectedServices : ['Full 360 Marketing Retainer'],
           serviceCategories:
             selectedServices.length > 0 ? selectedServices : ['Full 360 Marketing Retainer'],
+          estimatedUsd,
           requirementsBrief: requirementsBrief.trim(),
           targetAudience: targetAudience.trim(),
           budgetRange,
@@ -338,11 +408,11 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
 
       // Sync direct price offer to EEMP PostgreSQL API without blocking primary flow
       submitEempPriceOffer({
-        company_name: companyName.trim(),
-        contact_name: contactName.trim(),
-        email: email.trim(),
+        company_name: companyName.trim() || data.customer?.companyName || 'Direct Client',
+        contact_name: contactName.trim() || data.customer?.contactName || 'Client',
+        email: email.trim() || data.customer?.email || 'client@marketing-ye.online',
         whatsapp: whatsapp.trim() || phone.trim() || whatsappNumber?.trim() || DEFAULT_EEMP_WHATSAPP,
-        tenant_slug: scope === 'eemp' ? '_platform' : tenantSlug,
+        tenant_slug: effectiveTenantSlug,
         currency,
         notes: [projectTitle.trim(), budgetRange, deadlineDate, requirementsBrief.trim()]
           .filter(Boolean)
@@ -353,8 +423,12 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
       if (briefAttachments.length > 0 && data.customer?.customerId && data.request?.requestId) {
         await fetch('/api/direct/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Tenant-Slug': effectiveTenantSlug,
+          },
           body: JSON.stringify({
+            tenantSlug: effectiveTenantSlug,
             customerId: data.customer.customerId,
             requestId: data.request.requestId,
             chatScope: 'request_specific',
@@ -395,8 +469,12 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
     try {
       const res = await fetch('/api/direct/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Tenant-Slug': effectiveTenantSlug,
+        },
         body: JSON.stringify({
+          tenantSlug: effectiveTenantSlug,
           customerId: activeCustomer.customerId,
           requestId: chatScope === 'request_specific' ? chatRequestId : '',
           chatScope,
@@ -422,8 +500,12 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
   ) => {
     const res = await fetch(`/api/direct/requests/${reqItem.id}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Tenant-Slug': effectiveTenantSlug,
+      },
       body: JSON.stringify({
+        tenantSlug: effectiveTenantSlug,
         status: decision,
         customerDecisionNotes:
           decision === 'accepted'

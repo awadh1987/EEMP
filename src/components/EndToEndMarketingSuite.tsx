@@ -664,7 +664,7 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
               {isAr
                 ? 'أدر دورة التسويق الكاملة في مساحة واحدة: ذكاء السوق والمنافسين، جدولة المحتوى متعدد القنوات، أتمتة رحلات العملاء، تجارب A/B، وقياس العائد ROAS مع تصدير تنفيذي فوري.'
-                : 'Run every stage from market intel and omnichannel publishing to customer journey automation, A/B experimentation, and multi-touch ROAS attribution in one isolated tenant workspace.'}
+                : 'Run every stage from market intel and omnichannel publishing to customer journey automation, A/B experimentation, and multi-touch ROAS attribution in one isolated agency workspace.'}
             </p>
           </div>
 

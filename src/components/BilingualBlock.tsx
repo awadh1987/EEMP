@@ -2,13 +2,19 @@ import React from 'react';
 import type { BilingualText, ViewLanguageMode } from '../types/marketing';
 
 interface BilingualBlockProps {
-  text: BilingualText;
+  text?: BilingualText | string | null;
   viewMode: ViewLanguageMode;
   className?: string;
   as?: 'p' | 'h3' | 'h4' | 'div';
   enClassName?: string;
   arClassName?: string;
 }
+
+const getLangValue = (val: BilingualText | string | null | undefined, lang: 'en' | 'ar'): string => {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  return val[lang] ?? '';
+};
 
 export const BilingualBlock: React.FC<BilingualBlockProps> = ({
   text,
@@ -19,11 +25,13 @@ export const BilingualBlock: React.FC<BilingualBlockProps> = ({
   arClassName = '',
 }) => {
   const Tag = as;
+  const enText = getLangValue(text, 'en');
+  const arText = getLangValue(text, 'ar');
 
   if (viewMode === 'en') {
     return (
       <Tag dir="ltr" className={`${className} ${enClassName}`}>
-        {text.en}
+        {enText}
       </Tag>
     );
   }
@@ -31,7 +39,7 @@ export const BilingualBlock: React.FC<BilingualBlockProps> = ({
   if (viewMode === 'ar') {
     return (
       <Tag dir="rtl" className={`font-arabic ${className} ${arClassName}`}>
-        {text.ar}
+        {arText}
       </Tag>
     );
   }
@@ -39,13 +47,13 @@ export const BilingualBlock: React.FC<BilingualBlockProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-6 items-start">
       <Tag dir="ltr" className={`${className} ${enClassName}`}>
-        {text.en}
+        {enText}
       </Tag>
       <Tag
         dir="rtl"
         className={`font-arabic lg:border-s lg:border-slate-200 dark:lg:border-slate-800 lg:ps-6 ${className} ${arClassName}`}
       >
-        {text.ar}
+        {arText}
       </Tag>
     </div>
   );

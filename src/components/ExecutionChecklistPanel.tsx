@@ -9,19 +9,30 @@ interface ExecutionChecklistPanelProps {
   viewMode: ViewLanguageMode;
 }
 
+const getBiText = (val: unknown, lang: 'en' | 'ar'): string => {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object') {
+    const rec = val as Record<string, unknown>;
+    const pick = rec[lang];
+    if (typeof pick === 'string') return pick;
+  }
+  return '';
+};
+
 function buildDefaultChecklist(planContent: MarketingPlanContent): ChecklistTask[] {
   const tasks: ChecklistTask[] = [];
-  planContent.siteAuditFindings.slice(0, 4).forEach((f, idx) => {
+  (planContent.siteAuditFindings ?? []).slice(0, 4).forEach((f, idx) => {
     tasks.push({
       id: `audit-${idx}`,
       phase: 'seo_trust',
-      titleEn: `[SEO/Audit] ${f.area.en}: ${f.action.en.slice(0, 120)}`,
-      titleAr: `[فحص الموقع] ${f.area.ar}: ${f.action.ar.slice(0, 120)}`,
+      titleEn: `[SEO/Audit] ${getBiText(f?.area, 'en')}: ${getBiText(f?.action, 'en').slice(0, 120)}`,
+      titleAr: `[فحص الموقع] ${getBiText(f?.area, 'ar')}: ${getBiText(f?.action, 'ar').slice(0, 120)}`,
       completed: false,
     });
   });
 
-  planContent.contentCalendar.slice(0, 4).forEach((w) => {
+  (planContent.contentCalendar ?? []).slice(0, 4).forEach((w) => {
     const phase =
       w.weekNumber === 1
         ? 'week_1'
@@ -33,8 +44,8 @@ function buildDefaultChecklist(planContent: MarketingPlanContent): ChecklistTask
     tasks.push({
       id: `week-${w.weekNumber}`,
       phase,
-      titleEn: `Week ${w.weekNumber} (${w.channelFocus}): ${w.theme.en}`,
-      titleAr: `الأسبوع ${w.weekNumber}: ${w.theme.ar}`,
+      titleEn: `Week ${w.weekNumber} (${w.channelFocus}): ${getBiText(w?.theme, 'en')}`,
+      titleAr: `الأسبوع ${w.weekNumber}: ${getBiText(w?.theme, 'ar')}`,
       completed: false,
     });
   });

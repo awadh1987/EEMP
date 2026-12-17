@@ -1,4 +1,5 @@
 import type { User } from 'firebase/auth';
+import type { ProductionProfile } from '../types/marketing';
 import type { PortalRegisteredUser } from '../types/enterpriseStudio';
 import type { WorkspaceViewId } from '../components/WorkspaceLauncherNav';
 
@@ -7,6 +8,25 @@ export const PUBLIC_WORKSPACE_VIEWS: ReadonlySet<WorkspaceViewId> = new Set([
   'tenantHome',
   'clientAuth',
 ]);
+
+export const ROOT_PLATFORM_HOSTS = new Set([
+  'marketing-ye.online',
+  'www.marketing-ye.online',
+  'localhost',
+  '127.0.0.1',
+]);
+
+const RESERVED_SUBDOMAINS = new Set([
+  'www',
+  'app',
+  'api',
+  'portal',
+  'webhooks',
+  'cdn',
+  'docs',
+]);
+
+const VALID_TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 const PUBLIC_LANDING_HASHES = new Set([
   '',
@@ -62,58 +82,261 @@ const ROUTE_VIEW_MAP: Record<string, WorkspaceViewId> = {
 export interface ParsedUrlTarget {
   view: WorkspaceViewId;
   tenantSlug?: string;
+  portalScope?: string;
+  offerFocused?: boolean;
+  redirectToUrl?: string;
 }
+
+export interface CanonicalWorkspaceUrls {
+  routingMode: 'custom_domain' | 'subdomain_prefix';
+  host: string;
+  homeUrl: string;
+  clientPortalUrl: string;
+  clientPortalScopeUrl: (scope: string) => string;
+  offerUrl: string;
+  workspaceUrl: string;
+  homePath: string;
+  clientPortalPath: string;
+  offerPath: string;
+  workspacePath: string;
+}
+
+export function buildWorkspaceUrls(agency: {
+  slug: string;
+  customDomain?: string | null;
+  subdomain?: string | null;
+}): CanonicalWorkspaceUrls {
+  const slug = (agency.slug || 'eemp').trim().toLowerCase();
+  const rootDomain = 'marketing-ye.online';
+  const customHost = normalizeHost(agency.customDomain);
+  const isRealCustom =
+    Boolean(customHost) &&
+    !ROOT_PLATFORM_HOSTS.has(customHost) &&
+    !customHost.endsWith(`.${rootDomain}`);
+
+  if (isRealCustom) {
+    // Custom domain resolves directly WITHOUT prepending <slug>
+    return {
+      routingMode: 'custom_domain',
+      host: customHost,
+      homeUrl: `https://${customHost}/`,
+      clientPortalUrl: `https://${customHost}/client/portal`,
+      clientPortalScopeUrl: (scope: string) =>
+        `https://${customHost}/client/portal/${encodeURIComponent(scope.trim().toLowerCase())}`,
+      offerUrl: `https://${customHost}/offer`,
+      workspaceUrl: `https://${customHost}/workspace`,
+      homePath: '/',
+      clientPortalPath: '/client/portal',
+      offerPath: '/offer',
+      workspacePath: '/workspace',
+    };
+  }
+
+  const subHost = normalizeHost(agency.subdomain) || `${slug}.${rootDomain}`;
+  return {
+    routingMode: 'subdomain_prefix',
+    host: subHost,
+    homeUrl: `https://${subHost}/`,
+    clientPortalUrl: `https://${subHost}/client/portal`,
+    clientPortalScopeUrl: (scope: string) =>
+      `https://${subHost}/client/portal/${encodeURIComponent(scope.trim().toLowerCase())}`,
+    offerUrl: `https://${subHost}/offer`,
+    workspaceUrl: `https://${subHost}/workspace`,
+    homePath: '/',
+    clientPortalPath: '/client/portal',
+    offerPath: '/offer',
+    workspacePath: '/workspace',
+  };
+}
+
+export function normalizeHost(rawHost: string | undefined | null): string {
+  if (!rawHost) return '';
+  return rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split(':')[0]
+    .replace(/\.+$/, '');
+}
+
+export function resolveTenantSlugFromHostname(
+  hostname: string | undefined | null,
+  tenants: Array<Pick<ProductionProfile, 'slug' | 'url' | 'customDomain' | 'subdomain'>>
+): string | null {
+  const host = normalizeHost(hostname);
+  if (!host || ROOT_PLATFORM_HOSTS.has(host)) return null;
+  const strippedWww = host.startsWith('www.') ? host.slice(4) : host;
+
+  // 1. Subdomain prefix pattern on EEMP platform domain: <slug>.marketing-ye.online
+  if (host.endsWith('.marketing-ye.online')) {
+    const sub = host.slice(0, -'.marketing-ye.online'.length);
+    if (sub && !RESERVED_SUBDOMAINS.has(sub) && VALID_TENANT_SLUG_RE.test(sub)) {
+      return sub;
+    }
+    return null;
+  }
+
+  // 2. Direct exact match for configured customDomain (WITHOUT prepending <slug>)
+  for (const t of tenants) {
+    if (!t || !t.slug) continue;
+    const customHost = normalizeHost(t.customDomain);
+    if (customHost && (customHost === host || customHost === strippedWww)) {
+      return t.slug.toLowerCase();
+    }
+    const subHost = normalizeHost(t.subdomain);
+    if (subHost && subHost === host) return t.slug.toLowerCase();
+    const urlHost = normalizeHost(t.url);
+    if (urlHost && !ROOT_PLATFORM_HOSTS.has(urlHost) && (urlHost === host || urlHost === strippedWww)) {
+      return t.slug.toLowerCase();
+    }
+  }
+  return null;
+}
+
+const RESERVED_ROOT_PATHS = new Set([
+  'api',
+  'health',
+  'assets',
+  'static',
+  'favicon.ico',
+  'robots.txt',
+  'sitemap.xml',
+]);
 
 export function parseWorkspaceUrlTarget(
   pathname: string,
   hash: string,
-  knownTenantSlugs: string[]
+  knownTenantSlugs: string[],
+  hostname?: string,
+  tenants?: Array<Pick<ProductionProfile, 'slug' | 'url' | 'customDomain' | 'subdomain'>>
 ): ParsedUrlTarget | null {
   const knownSet = new Set(knownTenantSlugs.map((s) => s.trim().toLowerCase()));
-  const cleanPath = pathname.replace(/^\/+|\/+$/g, '');
-  const segments = cleanPath ? cleanPath.split('/').map((s) => decodeURIComponent(s).trim()) : [];
+  const cleanPath = (pathname || '').replace(/^\/+|\/+$/g, '');
+  const segments = cleanPath
+    ? cleanPath.split('/').map((s) => {
+        try {
+          return decodeURIComponent(s).trim();
+        } catch {
+          return s.trim();
+        }
+      })
+    : [];
   const lowerFirst = (segments[0] || '').toLowerCase();
-  const cleanHash = hash.replace(/^#\/?/, '').trim().toLowerCase();
+  const lowerSecond = (segments[1] || '').toLowerCase();
+  const lowerThird = (segments[2] || '').toLowerCase();
+  const cleanHash = (hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+
+  const hostTenantSlug =
+    hostname && tenants ? resolveTenantSlugFromHostname(hostname, tenants) : null;
 
   // Root path or index.html
   if (!lowerFirst || lowerFirst === 'index.html') {
     if (!cleanHash || PUBLIC_LANDING_HASHES.has(cleanHash)) {
+      if (hostTenantSlug) {
+        return { view: 'tenantHome', tenantSlug: hostTenantSlug };
+      }
       return null;
     }
     const hashBase = cleanHash.split('/')[0];
     const hashTarget = ROUTE_VIEW_MAP[hashBase];
     if (hashTarget) {
-      return { view: hashTarget };
+      return { view: hashTarget, tenantSlug: hostTenantSlug || undefined };
+    }
+    if (hostTenantSlug) {
+      return { view: 'tenantHome', tenantSlug: hostTenantSlug };
     }
     return null;
   }
 
-  // Public tenant home: /tenant/<slug>
-  if (lowerFirst === 'tenant' && segments[1]) {
+  // Clean paths on a custom domain OR <slug>.marketing-ye.online (no <slug> in path)
+  if (hostTenantSlug) {
+    if (lowerFirst === 'client' && lowerSecond === 'portal') {
+      return {
+        view: 'clientAuth',
+        tenantSlug: hostTenantSlug,
+        portalScope: lowerThird || undefined,
+      };
+    }
+    if (lowerFirst === 'offer' || lowerFirst === 'quote') {
+      return { view: 'tenantHome', tenantSlug: hostTenantSlug, offerFocused: true };
+    }
+    if (lowerFirst === 'workspace' || lowerFirst === 'studio') {
+      return {
+        view: lowerFirst === 'studio' ? 'studio' : 'e2ePlatform',
+        tenantSlug: hostTenantSlug,
+      };
+    }
+  }
+
+  // Direct /client/portal[/<scope>] on root domain (defaults to EEMP direct client portal)
+  if (lowerFirst === 'client' && lowerSecond === 'portal') {
+    return {
+      view: 'clientAuth',
+      tenantSlug: hostTenantSlug || 'eemp',
+      portalScope: lowerThird || undefined,
+    };
+  }
+
+  // Legacy /tenants/<slug>[/rest] on root domain -> redirect to https://<slug>.marketing-ye.online/<rest>
+  if ((lowerFirst === 'tenants' || lowerFirst === 'tenant') && segments[1]) {
     const slug = segments[1].toLowerCase();
-    if (knownSet.has(slug)) {
-      return { view: 'tenantHome', tenantSlug: slug };
+    if (knownSet.has(slug) || VALID_TENANT_SLUG_RE.test(slug)) {
+      const rest = segments.slice(2).join('/');
+      const normRest = rest === 'portal' ? 'client/portal' : rest;
+      const targetAgency = tenants?.find((t) => t.slug.toLowerCase() === slug);
+      const urls = buildWorkspaceUrls({
+        slug,
+        customDomain: targetAgency?.customDomain,
+        subdomain: targetAgency?.subdomain,
+      });
+      return {
+        view: 'home',
+        redirectToUrl: normRest ? `${urls.homeUrl}${normRest}` : urls.homeUrl,
+      };
     }
     return null;
   }
 
-  // Protected tenant workspace: /workspace/<slug> or /tenant-workspace/<slug>
+  // Protected workspace: /workspace/<slug>
   if ((lowerFirst === 'workspace' || lowerFirst === 'tenant-workspace') && segments[1]) {
     const slug = segments[1].toLowerCase();
-    if (knownSet.has(slug)) {
-      return { view: 'overview', tenantSlug: slug };
+    if (knownSet.has(slug) || VALID_TENANT_SLUG_RE.test(slug)) {
+      return { view: 'e2ePlatform', tenantSlug: slug };
     }
-    return { view: 'overview' };
+    return { view: 'e2ePlatform' };
   }
 
-  // Direct protected control-panel / auth paths (e.g. /admin, /admin#contacts-map, /studio, etc.)
+  // Direct protected control-panel / auth paths (e.g. /admin, /studio, /portal)
   const matchedView = ROUTE_VIEW_MAP[lowerFirst];
   if (matchedView) {
     const secondSlug = segments[1] ? segments[1].toLowerCase() : undefined;
-    if (secondSlug && knownSet.has(secondSlug)) {
+    if (secondSlug && (knownSet.has(secondSlug) || VALID_TENANT_SLUG_RE.test(secondSlug))) {
       return { view: matchedView, tenantSlug: secondSlug };
     }
-    return { view: matchedView };
+    return { view: matchedView, tenantSlug: hostTenantSlug || undefined };
+  }
+
+  // Enforce <slug>.marketing-ye.online hierarchy: NEVER serve /<slug> as an agency page on marketing-ye.online;
+  // redirect known agency slugs cleanly to https://<slug>.marketing-ye.online (or custom domain)
+  if (!RESERVED_ROOT_PATHS.has(lowerFirst) && knownSet.has(lowerFirst)) {
+    const slug = lowerFirst;
+    const rest = segments.slice(1).join('/');
+    const normRest = rest === 'portal' ? 'client/portal' : rest;
+    const targetAgency = tenants?.find((t) => t.slug.toLowerCase() === slug);
+    const urls = buildWorkspaceUrls({
+      slug,
+      customDomain: targetAgency?.customDomain,
+      subdomain: targetAgency?.subdomain,
+    });
+    return {
+      view: 'home',
+      redirectToUrl: normRest ? `${urls.homeUrl}${normRest}` : urls.homeUrl,
+    };
+  }
+
+  if (hostTenantSlug) {
+    return { view: 'tenantHome', tenantSlug: hostTenantSlug };
   }
 
   return null;
@@ -152,7 +375,7 @@ export function buildWorkspaceAuthHeaders(
   }
 
   if (clientUser && clientToken) {
-    const boundSlug = clientUser.tenantSlug.trim().toLowerCase();
+    const boundSlug = (clientUser.tenantSlug || 'eemp').trim().toLowerCase();
     return {
       Authorization: `Bearer ${clientToken}`,
       'X-Client-Email': clientUser.email.trim().toLowerCase(),

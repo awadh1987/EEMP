@@ -1207,7 +1207,7 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
           >
             <div className="space-y-1">
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {isAr ? 'تهيئة قاعدة بيانات PostgreSQL معزولة لمنشأة' : 'Provision Isolated Tenant PostgreSQL DB'}
+                {isAr ? 'تهيئة قاعدة بيانات PostgreSQL معزولة للوكالة' : 'Provision Isolated Agency PostgreSQL DB'}
               </h2>
               <p className="text-xs text-slate-500">
                 {isAr

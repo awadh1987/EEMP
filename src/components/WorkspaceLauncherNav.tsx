@@ -264,7 +264,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
         { id: 'home', label: t.nav.home, icon: Home },
         {
           id: 'tenantHome',
-          label: isAr ? 'الصفحة الرئيسية للمنشأة' : 'Tenant Home Page',
+          label: isAr ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page',
           icon: Globe,
         },
       ],
@@ -370,7 +370,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                 {tenantMenuOpen && (
                   <div className="absolute start-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2 z-50">
                     <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                      <span>{isAr ? 'المنشآت وعملاء المنصة' : 'Switch Active Tenant'}</span>
+                      <span>{isAr ? 'الوكالات المسجّلة (<slug>)' : 'Registered Agencies (<slug>)'}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -422,7 +422,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
               </div>
             ) : (
               <div
-                title={isAr ? 'مساحة عمل المنشأة المربوطة بحسابك' : 'Authorized tenant workspace'}
+                title={isAr ? 'مساحة عمل الوكالة المربوطة بحسابك' : 'Authorized agency workspace'}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-200 bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/70 rounded-lg max-w-[165px] sm:max-w-[210px]"
               >
                 <Lock className="w-3 h-3 shrink-0 opacity-75" />
@@ -431,6 +431,37 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                 </span>
               </div>
             )}
+
+            {/* Compact Role & Scope Header Badge */}
+            <div
+              title={
+                isAr
+                  ? `الدور النشط ونطاق قاعدة البيانات المعزولة: ${selectedProduction.slug}`
+                  : `Active role & isolated workspace scope: ${selectedProduction.slug}`
+              }
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0"
+            >
+              <span className="text-teal-700 dark:text-teal-300">
+                {isSuperAdmin
+                  ? isAr
+                    ? '[مدير النظام العام]'
+                    : '[Super-Admin]'
+                  : clientUser?.role === 'tenant_admin' ||
+                    clientUser?.role === 'strategist' ||
+                    clientUser?.role === 'designer' ||
+                    clientUser?.role === 'sales_manager'
+                  ? isAr
+                    ? `[إدارة الوكالة: ${selectedProduction.slug}]`
+                    : `[Agency Admin: ${selectedProduction.slug}]`
+                  : clientUser
+                  ? isAr
+                    ? `[بوابة العميل: ${selectedProduction.slug}]`
+                    : `[Customer Portal: ${selectedProduction.slug}]`
+                  : isAr
+                  ? `[مساحة العمل: ${selectedProduction.slug}]`
+                  : `[Workspace: ${selectedProduction.slug}]`}
+              </span>
+            </div>
           </div>
 
           {/* Zone 2: Clean Single-Line Text Links (No Capsules, No Wrapping) */}

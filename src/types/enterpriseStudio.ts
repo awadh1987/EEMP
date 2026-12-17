@@ -109,7 +109,7 @@ export interface TenantBrandIdentity {
  * 2. SALES & CLIENT PORTAL (PER TENANT / PER CLIENT CONTROL PANEL)
  * ========================================================================== */
 
-export type ClientAccountTier = 'starter' | 'growth' | 'enterprise';
+export type ClientAccountTier = 'free' | 'starter' | 'growth' | 'enterprise';
 export type ClientAccountStatus = 'onboarding' | 'active' | 'renewal_due' | 'paused';
 
 export interface PortalClientAccount {
@@ -350,8 +350,10 @@ export interface PortalRegisteredUser {
   id: string;
   email: string;
   fullName: string;
+  fullNameAr?: string;
   jobTitle: string;
   companyName: string;
+  phone?: string;
   whatsapp: string;
   city: string;
   tenantSlug: string;
@@ -359,6 +361,8 @@ export interface PortalRegisteredUser {
   avatarDataUrl: string;
   bio: string;
   preferredLang: UiLanguage;
+  preferredCurrency?: 'USD' | 'SAR' | 'AED' | 'YER';
+  customerId?: string;
   securityQuestion: string;
   notifications: {
     emailUpdates: boolean;
@@ -366,7 +370,9 @@ export interface PortalRegisteredUser {
     invoiceReminders: boolean;
     campaignReports: boolean;
   };
-  status: 'active' | 'suspended';
+  status: 'active' | 'suspended' | 'pending_approval';
+  role?: 'client' | 'tenant_admin' | string;
+  dbName?: string;
   createdAtMs: number;
   lastLoginAtMs: number;
 }
