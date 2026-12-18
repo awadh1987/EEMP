@@ -26,12 +26,14 @@ import type {
   WebhookEventType,
 } from '../types/platformOps';
 import type { UiLanguage } from '../i18n/uiStrings';
+import { WorkspaceWebhooksDomainsPanel } from './WorkspaceWebhooksDomainsPanel';
 
 interface CommsWebhookInfraHubProps {
   uiLang: UiLanguage;
   snapshot: PlatformOpsSnapshot;
   productions: ProductionProfile[];
   selectedTenantSlug: string;
+  isSuperAdmin?: boolean;
   authHeaders?: Record<string, string>;
   onSnapshotUpdated: (next: PlatformOpsSnapshot) => void;
   onFeedback: (state: BrandedFeedbackState | null) => void;
@@ -84,18 +86,20 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
   snapshot,
   productions,
   selectedTenantSlug,
+  isSuperAdmin = false,
   authHeaders,
   onSnapshotUpdated,
   onFeedback,
   onNotify,
 }) => {
+  void productions;
   const isAr = uiLang === 'ar';
   const { runGuarded, isBusy } = useActionGuard();
 
   const [activeTab, setActiveTab] = useState<'channels' | 'webhooks' | 'postgres_domains' | 'production'>(
-    'channels'
+    'webhooks'
   );
-  const [scopeSlug, setScopeSlug] = useState<string>('_platform');
+  const scopeSlug = selectedTenantSlug || 'eemp';
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Channel Editor State
@@ -534,31 +538,13 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {isAr ? 'نطاق التحكم:' : 'Control Scope:'}
-          </label>
-          <select
-            value={scopeSlug}
-            onChange={(e) => setScopeSlug(e.target.value)}
-            className="px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-          >
-            <option value="_platform">
-              {isAr ? 'المنصة الرئيسية (EEMP Core)' : 'EEMP Platform Core (_platform)'}
-            </option>
-            {snapshot.tenants.map((t) => (
-              <option key={t.slug} value={t.slug}>
-                {isAr ? t.nameAr : t.nameEn} ({t.pgSchemaName})
-              </option>
-            ))}
-            {productions
-              .filter((p) => !snapshot.tenants.some((t) => t.slug === p.slug))
-              .map((p) => (
-                <option key={p.slug} value={p.slug}>
-                  {isAr ? p.nameAr : p.nameEn}
-                </option>
-              ))}
-          </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            {isAr ? 'نطاق مساحة العمل المعزول:' : 'Isolated Workspace Scope:'}
+          </span>
+          <span className="px-3 py-1.5 text-xs font-mono font-semibold bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 rounded-lg text-teal-800 dark:text-teal-200">
+            {isSuperAdmin ? (isAr ? 'حوكمة المنصة (مقيّد)' : 'Platform Governance (Restricted)') : scopeSlug}
+          </span>
         </div>
       </div>
 
@@ -605,18 +591,18 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
       <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl w-fit">
         {(
           [
+            { id: 'webhooks', icon: Webhook, en: 'Webhooks & Audit', ar: 'الويب هوك وسجل التدقيق' },
+            {
+              id: 'postgres_domains',
+              icon: Database,
+              en: 'Custom Domain Link/Unlink',
+              ar: 'ربط وفك ربط النطاق المخصص',
+            },
             {
               id: 'channels',
               icon: MessageSquare,
               en: 'Email · WhatsApp · SMS · Phone',
               ar: 'قنوات التواصل (إيميل · واتساب · SMS · هاتف)',
-            },
-            { id: 'webhooks', icon: Webhook, en: 'Webhook System', ar: 'نظام الويب هوك' },
-            {
-              id: 'postgres_domains',
-              icon: Database,
-              en: 'PostgreSQL DB & Custom Domains',
-              ar: 'قواعد PostgreSQL والنطاقات المخصصة',
             },
             {
               id: 'production',
@@ -956,8 +942,34 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
         </div>
       )}
 
-      {/* TAB 2: WEBHOOK SYSTEM */}
+      {/* TAB 2: WORKSPACE WEBHOOK MANAGER (HMAC-SHA256 + SSRF + TEST/RETRY + AUDIT) */}
       {activeTab === 'webhooks' && (
+        <WorkspaceWebhooksDomainsPanel
+          key={`wh_${scopeSlug}`}
+          uiLang={uiLang}
+          workspaceSlug={scopeSlug}
+          isSuperAdmin={isSuperAdmin}
+          authHeaders={authHeaders}
+          initialSection="webhooks"
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* TAB 3: CUSTOM DOMAIN LINK / UNLINK & DNS VERIFICATION */}
+      {activeTab === 'postgres_domains' && (
+        <WorkspaceWebhooksDomainsPanel
+          key={`dom_${scopeSlug}`}
+          uiLang={uiLang}
+          workspaceSlug={scopeSlug}
+          isSuperAdmin={isSuperAdmin}
+          authHeaders={authHeaders}
+          initialSection="domains"
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Legacy TAB 2/3 removed in favor of WorkspaceWebhooksDomainsPanel */}
+      {false && (
         <div className="space-y-6">
           {/* Inbound Webhook Receiver Banner */}
           <div className="eemp-light-card eemp-glass-surface p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -998,7 +1010,7 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => copyText('wh_secret', revealedSecret)}
+                onClick={() => copyText('wh_secret', revealedSecret || '')}
                 className="px-3 py-1.5 text-xs font-semibold bg-amber-600 text-white rounded-lg whitespace-nowrap shrink-0"
               >
                 {copiedId === 'wh_secret' ? (isAr ? 'تم النسخ' : 'Copied') : isAr ? 'نسخ المفتاح' : 'Copy Secret'}
@@ -1198,8 +1210,8 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
         </div>
       )}
 
-      {/* TAB 3: ISOLATED POSTGRESQL DB PER TENANT & OPTIONAL CUSTOM DOMAINS */}
-      {activeTab === 'postgres_domains' && (
+      {/* Legacy TAB 3 replaced by WorkspaceWebhooksDomainsPanel */}
+      {false && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
             onSubmit={handleProvisionTenantDb}

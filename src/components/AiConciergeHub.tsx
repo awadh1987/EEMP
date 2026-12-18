@@ -1,22 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Bot,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Compass,
+  Cpu,
+  Edit3,
   FileText,
   Globe,
+  GraduationCap,
   Headphones,
   Image as ImageIcon,
   Layers,
   Loader2,
   Mic,
+  MicOff,
   Paperclip,
   Receipt,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
   Volume2,
@@ -35,6 +42,7 @@ interface AiConciergeHubProps {
   mode: 'page' | 'drawer';
   uiLang: UiLanguage;
   currentView: string;
+  authHeaders?: Record<string, string>;
   tenantName: string;
   tenantSlug: string;
   rootDomain: string;
@@ -123,7 +131,7 @@ const GUIDED_TOURS: Array<{
     id: 'saas_vs_onetime',
     titleEn: 'SaaS vs. One-Time Client Guide',
     titleAr: 'دليل مقارنة SaaS ومشاريع المرة الواحدة',
-    descEn: 'Decide between monthly multi-tenant SaaS or a fixed-price one-time project.',
+    descEn: 'Decide between monthly isolated workspace SaaS or a fixed-price one-time project.',
     descAr: 'اختر الأنسب بين اشتراك SaaS المتكرر أو مشروع عميل لمرة واحدة بسعر ثابت.',
     promptEn:
       'Compare EEMP SaaS subscriptions versus One-Time Client Project packages and recommend the right option with multi-currency pricing.',
@@ -136,17 +144,62 @@ const GUIDED_TOURS: Array<{
   },
   {
     id: 'domain_setup',
-    titleEn: 'Subdomain & Custom Domain Setup',
-    titleAr: 'إعداد النطاقات والنطاقات الفرعية',
-    descEn: 'Map <tenant>.marketing-ye.online portals and verify custom domain DNS records.',
-    descAr: 'ربط النطاقات الفرعية للمنشآت وتوثيق سجلات DNS وشهادات SSL.',
+    titleEn: 'Custom Domain Link / Unlink & DNS',
+    titleAr: 'ربط وفك ربط النطاق المخصص وDNS',
+    descEn: 'Link or unlink a custom domain, configure CNAME/A/TXT records, and track SSL status.',
+    descAr: 'ربط أو فك ربط النطاق المخصص وتوثيق سجلات CNAME وA وTXT وحالة SSL.',
     promptEn:
-      'Explain the EEMP structured domain and subdomain hierarchy for my tenant and give me exact CNAME and TXT setup guidance.',
+      'Walk me step by step through linking or unlinking a custom domain for my workspace and verifying CNAME, A, and TXT DNS records.',
     promptAr:
-      'اشرح لي هيكل النطاقات والنطاقات الفرعية في EEMP لمنشأتي وأعطني خطوات إعداد سجلات CNAME وTXT بدقة.',
+      'اشرح لي خطوة بخطوة كيفية ربط وفك ربط النطاق المخصص لمساحة عملي وتوثيق سجلات CNAME وA وTXT.',
     steps: [
-      { labelEn: '1. Domain Tree', labelAr: '1. شجرة النطاقات', target: 'domains' },
+      { labelEn: '1. Webhooks & Domains', labelAr: '1. الويب هوك والنطاقات', target: 'commsInfra' },
+      { labelEn: '2. Domain Tree', labelAr: '2. شجرة النطاقات', target: 'domains' },
+    ],
+  },
+  {
+    id: 'webhooks_isolation',
+    titleEn: 'Workspace Webhooks & Isolation',
+    titleAr: 'الويب هوك (HMAC) وعزل مساحة العمل',
+    descEn: 'Configure HMAC-SHA256 webhooks, rotate secrets, test/retry deliveries, and verify strict isolation.',
+    descAr: 'إعداد نقاط الويب هوك بتوقيع HMAC-SHA256 وتدوير المفاتيح واختبار التسليم والتحقق من العزل الصارم.',
+    promptEn:
+      'Teach me how to configure workspace webhooks with HMAC-SHA256 signing, SSRF protection, test/retry delivery, and how strict workspace isolation protects our secrets from Super Admin.',
+    promptAr:
+      'علّمني كيفية إعداد نقاط الويب هوك بتوقيع HMAC-SHA256 وحماية SSRF وإرسال حدث تجريبي، وكيف يحمي العزل الصارم أسرار وكالتنا عن المدير العام.',
+    steps: [
+      { labelEn: '1. Open Webhooks Panel', labelAr: '1. فتح لوحة الويب هوك', target: 'commsInfra' },
       { labelEn: '2. Client Portal', labelAr: '2. بوابة العملاء', target: 'portal' },
+    ],
+  },
+  {
+    id: 'ai_credits_prepaid',
+    titleEn: 'Prepaid AI Credits, Proof & 3-Way Margins',
+    titleAr: 'شحن رصيد الذكاء الاصطناعي والأسعار والهوامش',
+    descEn: 'Unlock AI-API generation with EEMP payment methods, receipt upload, 3-way margins, and reserve/refund safety.',
+    descAr: 'فتح أدوات AI-API عبر وسائل دفع EEMP ورفع إيصال السداد والتسعير الثلاثي وحماية الحجز والاسترداد.',
+    promptEn:
+      'Teach me how to unlock prepaid AI-API credits by submitting payment proof via EEMP payment methods, how 3-way margin pricing works, and how reserve-and-refund protects our balance.',
+    promptAr:
+      'علّمني كيفية شحن رصيد الذكاء الاصطناعي ورفع إيصال السداد عبر وسائل دفع EEMP، وكيف يعمل التسعير الثلاثي (تكلفة Google / الوكالة / العميل) ونظام الحجز والاسترداد.',
+    steps: [
+      { labelEn: '1. Credits & Payment Proof', labelAr: '1. شحن الرصيد والإيصال', target: 'commerce' },
+      { labelEn: '2. AI Strategy Studio', labelAr: '2. استوديو الخطط', target: 'studio' },
+    ],
+  },
+  {
+    id: 'client_first_url',
+    titleEn: 'Client-First Flow (Start with Website URL)',
+    titleAr: 'تدفق العميل أولاً (لصق رابط الموقع)',
+    descEn: 'Start by pasting a client website URL to audit and bind campaigns, branding, and reels cleanly.',
+    descAr: 'ابدأ بلصق رابط موقع العميل لفحصه وربط الحملات والهوية والفيديوهات بسياق معزول.',
+    promptEn:
+      'Walk me through the Client-First URL intake flow for EEMP Direct Provider and agency workspaces.',
+    promptAr:
+      'اشرح لي خطوات تدفق العميل أولاً بدءاً من لصق رابط موقع العميل وفحصه وربطه بالأدوات.',
+    steps: [
+      { labelEn: '1. Launch Studio', labelAr: '1. فتح الاستوديو', target: 'studio' },
+      { labelEn: '2. Multi-Channel Ads', labelAr: '2. الحملات الإعلانية', target: 'campaigns' },
     ],
   },
   {
@@ -445,8 +498,142 @@ interface ConciergeFollowUpChip {
   accentSwitch?: ArabicAccentId;
 }
 
+interface EempConfirmationGate {
+  required: boolean;
+  intent: string;
+  titleAr: string;
+  titleEn: string;
+  summaryAr: string;
+  summaryEn: string;
+  targetView: ConciergeActionTarget;
+  safetyTier: string;
+  fields: Array<{ labelAr: string; labelEn: string; value: string }>;
+  originalText: string;
+  source: 'voice' | 'chat' | 'server';
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+const getSpeechRecognitionCtor = (): (new () => BrowserSpeechRecognition) | null => {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+};
+
+const EEMP_WRITE_GATE_PATTERNS: Array<{
+  intent: string;
+  regex: RegExp;
+  titleAr: string;
+  titleEn: string;
+  targetView: ConciergeActionTarget;
+}> = [
+  {
+    intent: 'create_campaign',
+    regex: /(?:أنشئ|انشئ|أطلق|اطلق|نفذ|نفّذ|اعمل)\s+(?:حملة|حمله)|(?:create|launch|publish|start)\s+(?:a\s+)?campaign/i,
+    titleAr: 'بوابة تأكيد إنشاء الحملة',
+    titleEn: 'Campaign Creation Confirmation Gate',
+    targetView: 'campaigns',
+  },
+  {
+    intent: 'create_client',
+    regex: /(?:أضف|اضف|أنشئ|انشئ|سجل|سجّل)\s+(?:عميل|حساب\s+عميل)|(?:create|add|register)\s+(?:a\s+)?(?:new\s+)?client/i,
+    titleAr: 'بوابة تأكيد إضافة عميل',
+    titleEn: 'Client Onboarding Confirmation Gate',
+    targetView: 'portal',
+  },
+  {
+    intent: 'draft_invoice_or_journal',
+    regex: /(?:أصدر|اصدر|أنشئ|انشئ|سجل|سجّل|رحل|رحّل)\s+(?:فاتورة|فاتوره|قيد|دفعة|دفعه|سند)|(?:create|issue|draft|post)\s+(?:an?\s+)?(?:invoice|journal|payment|ledger)/i,
+    titleAr: 'بوابة تأكيد القيود والفواتير',
+    titleEn: 'Invoice & Ledger Confirmation Gate',
+    targetView: 'accounting',
+  },
+  {
+    intent: 'mutate_webhook_or_domain',
+    regex: /(?:اربط|فك\s*ربط)\s+(?:نطاق|دومين)|(?:احذف|دور|دوّر|أنشئ|انشئ)\s+(?:ويب\s*هوك|مفتاح)|(?:link|unlink)\s+(?:custom\s+)?domain|(?:delete|rotate|create)\s+(?:a\s+)?webhook/i,
+    titleAr: 'بوابة تأكيد تعديل النطاق أو الويب هوك',
+    titleEn: 'Domain / Webhook Change Confirmation Gate',
+    targetView: 'commsInfra',
+  },
+];
+
+const detectEempClientWriteGate = (
+  text: string,
+  workspaceLabel: string,
+  roleLabel: string,
+  source: 'voice' | 'chat'
+): EempConfirmationGate | null => {
+  const clean = text.trim();
+  if (!clean) return null;
+  for (const rule of EEMP_WRITE_GATE_PATTERNS) {
+    if (rule.regex.test(clean)) {
+      return {
+        required: true,
+        intent: rule.intent,
+        titleAr: rule.titleAr,
+        titleEn: rule.titleEn,
+        summaryAr: `تم رصد أمر كتابة/تشغيل عبر ${source === 'voice' ? 'الصوت' : 'المحادثة'} داخل (${workspaceLabel}): «${clean.slice(0, 180)}». لن يتم تنفيذ أو ترحيل أي تعديل قبل تأكيدك الصريح.`,
+        summaryEn: `Detected ${source} write/operational command in (${workspaceLabel}): "${clean.slice(0, 180)}". No mutation will be committed without your explicit confirmation.`,
+        targetView: rule.targetView,
+        safetyTier: 'confirmation_required',
+        fields: [
+          { labelAr: 'الأمر المستخرج', labelEn: 'Extracted Intent', value: rule.intent },
+          { labelAr: 'مساحة العمل', labelEn: 'Workspace', value: workspaceLabel },
+          { labelAr: 'الدور', labelEn: 'Role', value: roleLabel },
+        ],
+        originalText: clean,
+        source,
+      };
+    }
+  }
+  return null;
+};
+
 type ConciergeUiMessage = ConciergeMessage & {
   followUpChips?: ConciergeFollowUpChip[];
+  subagentLabelAr?: string;
+  subagentLabelEn?: string;
+  executionTrace?: {
+    intent: string;
+    subagentLabelAr: string;
+    subagentLabelEn: string;
+    targetRouteOrModal: string;
+    safetyTier: string;
+    identityScope: string;
+    workspaceScope: string;
+  };
 };
 
 const DEFAULT_FOLLOWUP_CHIPS: ConciergeFollowUpChip[] = [
@@ -582,6 +769,7 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
   mode,
   uiLang,
   currentView,
+  authHeaders,
   tenantName,
   tenantSlug,
   rootDomain,
@@ -593,6 +781,8 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
   onCloseDrawer,
 }) => {
   const isAr = uiLang === 'ar';
+  const [teacherMode, setTeacherMode] = useState(false);
+  const [contextBadge, setContextBadge] = useState<{ ar: string; en: string } | null>(null);
 
   const [messages, setMessages] = useState<ConciergeUiMessage[]>([
     {
@@ -605,8 +795,8 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
         ? `مرحباً بك في خدمة العملاء الذكية لـ **End-to-End Marketing Platform (EEMP)**. أنا هنا مع فريق من 5 وكلاء متخصصين لإرشادك صوتياً أو كتابياً، وتحليل ملفات PDF والصور ولقطات الكاميرا المباشرة، ومساعدتك في اختيار باقات SaaS أو مشاريع المرة الواحدة، وبناء شجرة النطاقات، وإدارة المحاسبة. كيف يمكنني خدمتك الآن؟`
         : `Welcome to **End-to-End Marketing Platform (EEMP)** AI Customer Care. Together with 5 specialist subagents, I can guide you by text or voice, inspect uploaded PDFs, images, or live camera captures, compare SaaS vs. One-Time client packages, architect your subdomains, and walk you through billing and double-entry accounting. How can I help you today?`,
       reasoningSummary: isAr
-        ? 'تم تفعيل المرشد الترحيبي مع ربط سياق مساحة العمل الحالية والنطاق الجذري لتقديم مساعدة فورية.'
-        : 'Initialized Visitor & User Guider with live tenant, domain root, and dual-model commerce context.',
+        ? 'تم تفعيل المعلم الذكي والمرشد الترحيبي مع ربط سياق مساحة الوكالة الحالية والنطاق الجذري لتقديم مساعدة فورية.'
+        : 'Initialized Teacher AI & Visitor Guider with live agency workspace, domain root, and dual-model commerce context.',
       suggestedActions: [
         {
           labelEn: 'Self-Register (SaaS / One-Time)',
@@ -636,16 +826,20 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
   const [expandedReasoningIds, setExpandedReasoningIds] = useState<Record<string, boolean>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Voice AI state (Speech-to-Text + Gemini TTS / Browser SpeechSynthesis fallback)
+  // Voice AI state (ar-YE Web Speech API + MediaRecorder fallback + Gemini TTS / Browser SpeechSynthesis fallback)
   const [voiceName, setVoiceName] = useState<'Kore' | 'Zephyr' | 'Puck' | 'Charon'>('Kore');
   const [selectedAccent, setSelectedAccent] = useState<ArabicAccentId>(() => readStoredAccent());
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isListeningSpeech, setIsListeningSpeech] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [autoSendVoice, setAutoSendVoice] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [loadingTtsId, setLoadingTtsId] = useState<string | null>(null);
   const [voiceUnavailable, setVoiceUnavailable] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [pendingGate, setPendingGate] = useState<EempConfirmationGate | null>(null);
 
   // Live Camera Modal state
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -659,6 +853,8 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const speechRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const voiceTranscriptRef = useRef('');
   const audioChunksRef = useRef<Blob[]>([]);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const backendTtsUnavailableRef = useRef(false);
@@ -712,6 +908,14 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
       }
       if (isBrowserSpeechSupported()) {
         window.speechSynthesis.cancel();
+      }
+      if (speechRecognitionRef.current) {
+        try {
+          speechRecognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        speechRecognitionRef.current = null;
       }
       if (cameraStreamRef.current) {
         cameraStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -1017,21 +1221,131 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
     }
   };
 
+  const handleVoiceTranscript = (transcript: string) => {
+    const clean = transcript.trim();
+    if (!clean) return;
+    const roleLabel = isAr ? (isVisitor ? 'زائر' : 'عضو وكالة') : isVisitor ? 'Visitor' : 'Agency Member';
+    const writeGate = detectEempClientWriteGate(clean, tenantName || tenantSlug || 'EEMP', roleLabel, 'voice');
+    if (writeGate) {
+      setInputText(clean);
+      setPendingGate(writeGate);
+      setVoiceNotice(
+        isAr
+          ? 'تم إيقاف التنفيذ الصوتي التلقائي وفتح بوابة تأكيد الأوامر الصوتية والقيود.'
+          : 'Auto-send paused for safety. Please review the Voice Confirmation Gate before proceeding.'
+      );
+      return;
+    }
+    if (autoSendVoice) {
+      void handleSend(clean);
+    } else {
+      setInputText((prev) => (prev.trim() ? `${prev.trim()} ${clean}` : clean));
+      setVoiceNotice(
+        isAr
+          ? 'تم تفريغ الصوت في مربع الكتابة — راجعه ثم اضغط إرسال.'
+          : 'Voice transcribed into the composer — review and press Send.'
+      );
+    }
+  };
+
   const handleToggleMicRecord = async () => {
     setErrorBanner(null);
+    setVoiceNotice(null);
+
+    if (isListeningSpeech && speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setIsListeningSpeech(false);
+      return;
+    }
+
     if (isRecording && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
       return;
     }
 
+    // Prefer live ar-YE / en-US Web Speech API dictation directly into the composer
+    const SpeechRecCtor = getSpeechRecognitionCtor();
+    if (SpeechRecCtor) {
+      try {
+        const recognition = new SpeechRecCtor();
+        recognition.lang = isAr ? 'ar-YE' : 'en-US';
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        voiceTranscriptRef.current = '';
+        setInterimTranscript('');
+
+        recognition.onstart = () => {
+          setIsListeningSpeech(true);
+        };
+
+        recognition.onresult = (event: SpeechRecognitionEventLike) => {
+          let finalPart = '';
+          let interimPart = '';
+          for (let i = event.resultIndex; i < event.results.length; i += 1) {
+            const res = event.results[i];
+            const chunk = res?.[0]?.transcript || '';
+            if (res?.isFinal) {
+              finalPart += chunk;
+            } else {
+              interimPart += chunk;
+            }
+          }
+          if (finalPart) {
+            voiceTranscriptRef.current = `${voiceTranscriptRef.current} ${finalPart}`.trim();
+          }
+          setInterimTranscript(interimPart || voiceTranscriptRef.current);
+        };
+
+        recognition.onerror = (ev: SpeechRecognitionErrorEventLike) => {
+          setIsListeningSpeech(false);
+          setInterimTranscript('');
+          if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+            setVoiceNotice(
+              isAr
+                ? 'تم رفض إذن الميكروفون. يمكنك السماح للمتصفح بالصوت أو متابعة المحادثة كتابياً.'
+                : 'Microphone permission was denied. Allow mic access in your browser or continue by typing.'
+            );
+          } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+            setVoiceNotice(
+              isAr
+                ? 'تعذر الالتقاط الصوتي المباشر حالياً — يمكنك المحاولة مجدداً أو الكتابة نصياً.'
+                : 'Live speech recognition encountered an error — please retry or type your message.'
+            );
+          }
+        };
+
+        recognition.onend = () => {
+          setIsListeningSpeech(false);
+          const captured = voiceTranscriptRef.current.trim();
+          voiceTranscriptRef.current = '';
+          setInterimTranscript('');
+          if (captured) {
+            handleVoiceTranscript(captured);
+          }
+        };
+
+        speechRecognitionRef.current = recognition;
+        recognition.start();
+        return;
+      } catch {
+        setIsListeningSpeech(false);
+      }
+    }
+
+    // Fallback to MediaRecorder + /api/ai/concierge-transcribe (still routed through voice confirmation gate)
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        throw new Error(
+        setVoiceNotice(
           isAr
-            ? 'تسجيل الصوت غير مدعوم في هذا المتصفح.'
-            : 'Voice recording is not supported in this browser.'
+            ? 'الإدخال الصوتي غير مدعوم في هذا المتصفح — يمكنك الكتابة مباشرة أو استخدام المرفقات.'
+            : 'Voice input is not supported in this browser — you can type directly or attach files.'
         );
+        return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
@@ -1071,7 +1385,7 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
           if (!res.ok) throw new Error(data.error || 'Transcription failed.');
           const transcript = (data.transcript || '').trim();
           if (transcript) {
-            await handleSend(transcript);
+            handleVoiceTranscript(transcript);
           }
         } catch (err) {
           setErrorBanner(err instanceof Error ? err.message : 'Unable to transcribe audio.');
@@ -1084,7 +1398,7 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
       recorder.start();
       setIsRecording(true);
     } catch (err) {
-      setErrorBanner(
+      setVoiceNotice(
         err instanceof Error
           ? err.message
           : isAr
@@ -1094,11 +1408,24 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
     }
   };
 
-  const handleSend = async (overrideText?: string, accentOverride?: ArabicAccentId) => {
+  const handleSend = async (
+    overrideText?: string,
+    accentOverride?: ArabicAccentId,
+    options?: { bypassClientGate?: boolean }
+  ) => {
     const query = (overrideText ?? inputText).trim();
     const pendingAttachments = [...attachments];
     if (!query && pendingAttachments.length === 0) return;
     if (isSending) return;
+
+    if (!options?.bypassClientGate && query) {
+      const roleLabel = isAr ? (isVisitor ? 'زائر' : 'عضو وكالة') : isVisitor ? 'Visitor' : 'Agency Member';
+      const clientGate = detectEempClientWriteGate(query, tenantName || tenantSlug || 'EEMP', roleLabel, 'chat');
+      if (clientGate) {
+        setPendingGate(clientGate);
+        return;
+      }
+    }
 
     const effectiveAccent = accentOverride ?? selectedAccent;
     if (accentOverride && accentOverride !== selectedAccent) {
@@ -1134,12 +1461,13 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
       const accentProfile = ARABIC_ACCENT_PROFILES[effectiveAccent];
       const res = await fetch('/api/ai/concierge-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}) },
         body: JSON.stringify({
           message: query,
           uiLang,
           reasoningMode,
-          preferredSubagent: selectedSubagent,
+          preferredSubagent: teacherMode ? 'teacher_ai' : selectedSubagent,
+          teacherMode,
           voiceAccent: effectiveAccent,
           ...(accentProfile.isYemeni
             ? {
@@ -1183,12 +1511,33 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
             .slice(0, 3)
         : [];
 
+      if (data.contextEnvelope) {
+        setContextBadge({ ar: data.contextEnvelope.badgeAr, en: data.contextEnvelope.badgeEn });
+      }
+      if (data.confirmationGate?.required) {
+        setPendingGate({
+          required: true,
+          intent: data.confirmationGate.intent || 'write_action',
+          titleAr: data.confirmationGate.titleAr || 'بوابة تأكيد الأوامر الصوتية والقيود',
+          titleEn: data.confirmationGate.titleEn || 'Voice & Action Confirmation Gate',
+          summaryAr: data.confirmationGate.summaryAr || '',
+          summaryEn: data.confirmationGate.summaryEn || '',
+          targetView: (data.confirmationGate.targetView || 'home') as ConciergeActionTarget,
+          safetyTier: data.confirmationGate.safetyTier || 'confirmation_required',
+          fields: Array.isArray(data.confirmationGate.fields) ? data.confirmationGate.fields : [],
+          originalText: query,
+          source: 'server',
+        });
+      }
       const assistantMsg: ConciergeUiMessage = {
         id: `ast_${Date.now()}`,
         role: 'assistant',
         text: data.reply || '',
         timestampMs: Date.now(),
         primarySubagent: data.primarySubagent || 'concierge_guide',
+        subagentLabelAr: data.subagentLabelAr,
+        subagentLabelEn: data.subagentLabelEn,
+        executionTrace: data.executionTrace,
         consultingSubagents: Array.isArray(data.consultingSubagents)
           ? data.consultingSubagents
           : [],
@@ -1214,6 +1563,47 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
 
   const isDrawer = mode === 'drawer';
 
+  // Fetch authoritative server-verified Context Envelope & re-ground follow-up chips on route/agency switch
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams({
+      view: currentView || 'home',
+      slug: tenantSlug || '',
+      lang: uiLang,
+      accent: selectedAccent,
+    });
+    fetch(`/api/ai/context?${params.toString()}`, {
+      cache: 'no-store',
+      headers: { ...(authHeaders || {}) },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.contextEnvelope) return;
+        setContextBadge({ ar: data.contextEnvelope.badgeAr, en: data.contextEnvelope.badgeEn });
+        if (Array.isArray(data.followUpChips) && data.followUpChips.length > 0) {
+          setMessages((prev) => {
+            if (!prev.length) return prev;
+            const last = prev[prev.length - 1];
+            if (last.role !== 'assistant') return prev;
+            return [
+              ...prev.slice(0, -1),
+              { ...last, followUpChips: data.followUpChips.slice(0, 3) },
+            ];
+          });
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [currentView, tenantSlug, uiLang, selectedAccent, authHeaders]);
+
+  const liveBadgeText = contextBadge
+    ? isAr
+      ? contextBadge.ar
+      : contextBadge.en
+    : isAr
+    ? `${isVisitor ? 'زائر' : 'عضو وكالة'} · ${tenantSlug || 'EEMP'} · ${currentView}`
+    : `${isVisitor ? 'Visitor' : 'Agency Member'} · ${tenantSlug || 'EEMP'} · ${currentView}`;
+
   return (
     <div
       className={
@@ -1227,13 +1617,41 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0 bg-slate-50/70 dark:bg-slate-900/70">
           <div className="min-w-0">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-              {isAr ? 'خدمة العملاء الذكية · EEMP' : 'EEMP AI Customer Care'}
+              {isAr ? 'المساعد الذكي والمعلم · EEMP' : 'EEMP Unified AI & Teacher'}
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {isAr
-                ? '5 وكلاء متخصصين · صوت · PDF · صور · كاميرا'
-                : '5 Subagents · Voice AI · PDF · Images · Camera'}
-            </p>
+            <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
+              <span
+                data-testid="eemp-ai-context-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[10px] font-semibold text-teal-800 dark:text-teal-200 truncate max-w-[210px]"
+                title={liveBadgeText}
+              >
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+                <span className="truncate">{liveBadgeText}</span>
+              </span>
+              <button
+                type="button"
+                data-testid="eemp-ai-teacher-pill"
+                onClick={() => {
+                  const next = !teacherMode;
+                  setTeacherMode(next);
+                  if (next) {
+                    void handleSend(
+                      isAr
+                        ? 'علّمني خطوة بخطوة إدارة مساحة الوكالة والحملات وفيديو 5 ميجا / 15 ثانية وبوابة العملاء.'
+                        : 'Teach me step by step how to manage our agency workspace, campaigns, 5 MB / 15s media, and client portal.'
+                    );
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors ${
+                  teacherMode
+                    ? 'bg-amber-500 text-slate-950 border-amber-500'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700 hover:bg-amber-100'
+                }`}
+              >
+                <GraduationCap className="w-3 h-3" />
+                <span>{isAr ? 'المعلم الذكي' : 'Teacher AI'}</span>
+              </button>
+            </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {(isAr || autoSpeak || Boolean(speakingMsgId) || selectedAccent !== 'msa') && (
@@ -1697,13 +2115,29 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
                           </span>
                         </button>
                         {showReasoning && (
-                          <p
-                            dir="auto"
-                            style={{ unicodeBidi: 'plaintext' }}
-                            className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
-                          >
-                            {msg.reasoningSummary}
-                          </p>
+                          <div className="mt-1.5 space-y-1.5">
+                            <p
+                              dir="auto"
+                              style={{ unicodeBidi: 'plaintext' }}
+                              className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                            >
+                              {msg.reasoningSummary}
+                            </p>
+                            {msg.executionTrace && (
+                              <div className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-[10px] font-mono space-y-0.5 text-slate-600 dark:text-slate-300">
+                                <div className="flex items-center gap-1 font-bold text-teal-700 dark:text-teal-300">
+                                  <Cpu className="w-3 h-3" />
+                                  <span>{isAr ? 'تتبع التنفيذ والنطاق' : 'Execution & Scope Trace'}</span>
+                                </div>
+                                <div>Intent: {msg.executionTrace.intent}</div>
+                                <div>Subagent: {isAr ? msg.executionTrace.subagentLabelAr : msg.executionTrace.subagentLabelEn}</div>
+                                <div>Target: {msg.executionTrace.targetRouteOrModal}</div>
+                                <div>Safety: {msg.executionTrace.safetyTier}</div>
+                                <div>Identity: {msg.executionTrace.identityScope}</div>
+                                <div>Workspace: {msg.executionTrace.workspaceScope}</div>
+                              </div>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -1786,6 +2220,129 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
             )}
             <div ref={chatBottomRef} />
           </div>
+
+          {/* Interactive Voice & Action Confirmation Gate */}
+          {pendingGate && (
+            <div
+              data-testid="eemp-voice-confirmation-gate"
+              className="mx-4 mb-2.5 rounded-xl border-2 border-amber-400/80 dark:border-amber-500/70 bg-amber-50/95 dark:bg-amber-950/50 p-3.5 shadow-md space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-900 dark:text-amber-100">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <div>
+                    <div className="text-xs font-extrabold">
+                      {isAr ? 'بوابة تأكيد الأوامر الصوتية والقيود' : 'Voice & Action Confirmation Gate'}
+                    </div>
+                    <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                      {isAr ? pendingGate.titleAr : pendingGate.titleEn}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingGate(null)}
+                  className="p-1 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-200/50"
+                  aria-label={isAr ? 'إغلاق بوابة التأكيد' : 'Close confirmation gate'}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p
+                dir="auto"
+                style={{ unicodeBidi: 'plaintext' }}
+                className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed"
+              >
+                {isAr ? pendingGate.summaryAr : pendingGate.summaryEn}
+              </p>
+              {pendingGate.fields.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px]">
+                  {pendingGate.fields.map((f, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg bg-white/80 dark:bg-slate-900/80 border border-amber-200/80 dark:border-amber-800/70 px-2.5 py-1.5"
+                    >
+                      <div className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
+                        {isAr ? f.labelAr : f.labelEn}
+                      </div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {f.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const gate = pendingGate;
+                    setPendingGate(null);
+                    onNavigateView(gate.targetView);
+                    if (isDrawer) onCloseDrawer?.();
+                    if (gate.source !== 'server' && gate.originalText) {
+                      void handleSend(gate.originalText, undefined, { bypassClientGate: true });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-colors"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'تأكيد وفتح الشاشة' : 'Confirm & Open Screen'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputText(pendingGate.originalText);
+                    setPendingGate(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 text-xs font-semibold hover:bg-amber-100/60 transition-colors"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'تعديل' : 'Edit'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingGate(null);
+                    setVoiceNotice(
+                      isAr
+                        ? 'تم إلغاء الأمر — لم يتم تنفيذ أي تعديل.'
+                        : 'Command cancelled — no changes were committed.'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-amber-200/40 transition-colors"
+                >
+                  <span>{isAr ? 'إلغاء' : 'Cancel'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Live Voice Dictation Status / Interim Transcript Bar */}
+          {(isListeningSpeech || interimTranscript) && (
+            <div className="mx-4 mb-2 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-600" />
+                </span>
+                <span dir="auto" style={{ unicodeBidi: 'plaintext' }} className="truncate font-medium">
+                  {interimTranscript
+                    ? interimTranscript
+                    : isAr
+                    ? 'جاري الاستماع (ar-YE)... تحدّث الآن بوضوح'
+                    : 'Listening (ar-YE / EN)... speak clearly now'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleToggleMicRecord()}
+                className="text-[11px] font-bold underline shrink-0"
+              >
+                {isAr ? 'إيقاف' : 'Stop'}
+              </button>
+            </div>
+          )}
 
           {/* Friendly Voice Playback Notice */}
           {voiceNotice && (
@@ -1895,18 +2452,19 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
                 </button>
                 <button
                   type="button"
+                  data-testid="eemp-ai-mic-btn"
                   onClick={() => void handleToggleMicRecord()}
                   disabled={isTranscribing}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                    isRecording
-                      ? 'bg-red-600 text-white'
+                    isListeningSpeech || isRecording
+                      ? 'bg-rose-600 text-white animate-pulse'
                       : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
                 >
                   {isTranscribing ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : isRecording ? (
-                    <Square className="w-3 h-3 fill-current" />
+                  ) : isListeningSpeech || isRecording ? (
+                    <MicOff className="w-3.5 h-3.5" />
                   ) : (
                     <Mic className="w-3.5 h-3.5" />
                   )}
@@ -1915,14 +2473,36 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
                       ? isAr
                         ? 'جاري التفريغ...'
                         : 'Transcribing...'
-                      : isRecording
+                      : isListeningSpeech || isRecording
                       ? isAr
-                        ? 'إيقاف وإرسال'
-                        : 'Stop & Send'
+                        ? 'إيقاف الاستماع'
+                        : 'Stop Listening'
                       : isAr
-                      ? 'تحدث بالصوت'
-                      : 'Voice AI'}
+                      ? 'تحدث (ar-YE)'
+                      : 'Voice (ar-YE)'}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoSendVoice((v) => !v)}
+                  title={
+                    isAr
+                      ? 'تبديل بين المراجعة قبل الإرسال أو الإرسال السريع للقراءة فقط (الكتابة تمر دائماً ببوابة التأكيد)'
+                      : 'Toggle review-before-send vs hands-free read-only send (writes always trigger Confirmation Gate)'
+                  }
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    autoSendVoice
+                      ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {autoSendVoice
+                    ? isAr
+                      ? 'إرسال صوتي (قراءة فقط)'
+                      : 'Hands-free (Read)'
+                    : isAr
+                    ? 'مراجعة قبل الإرسال'
+                    : 'Review first'}
                 </button>
               </div>
               <span className="text-[11px] text-slate-400 font-mono-tabular">

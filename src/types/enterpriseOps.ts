@@ -17,6 +17,7 @@ export type ConciergeActionTarget =
   | 'accounting'
   | 'portal'
   | 'clientAuth'
+  | 'commsInfra'
   | 'admin'
   | 'concierge';
 

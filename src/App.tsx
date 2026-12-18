@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Headphones,
   Shield,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -82,6 +83,8 @@ import { EndToEndMarketingSuite } from './components/EndToEndMarketingSuite';
 import { DirectMarketingAgencyHub } from './components/DirectMarketingAgencyHub';
 import { UniversalIdControlPanel } from './components/UniversalIdControlPanel';
 import { WorkspaceLauncherNav, type WorkspaceViewId } from './components/WorkspaceLauncherNav';
+import { UserProfileDrawer } from './components/UserProfileDrawer';
+import { WorkspaceAiBillingGate } from './components/WorkspaceAiBillingGate';
 import { TenantOnboardingWizard } from './components/TenantOnboardingWizard';
 import { BillingPaymentModal } from './components/BillingPaymentModal';
 import { BrandedFeedbackOverlay } from './components/BrandedFeedbackOverlay';
@@ -1251,7 +1254,8 @@ export default function App() {
   const isUnauthorizedFirebaseUser =
     isFirebaseVerifiedUser && !isSuperAdmin && !isClientAuthenticated && !firebaseBoundTenantSlug;
   const isSessionActive = isWorkspaceAuthenticated;
-  const canSwitchTenants = isSuperAdmin;
+  const canSwitchTenants = false;
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
 
   const accessibleProductions = useMemo(() => {
     if (isSuperAdmin) return allProductions;
@@ -1534,6 +1538,25 @@ export default function App() {
             ? `لوحة الإدارة العامة مخصصة لمدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}) فقط.`
             : `The Admin Control Panel is restricted to platform super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
         );
+        return;
+      }
+
+      const SUPER_ADMIN_ALLOWED_VIEWS = new Set<WorkspaceViewId>([
+        'admin',
+        'domains',
+        'commerce',
+        'home',
+        'manual',
+        'concierge',
+      ]);
+      if (isSuperAdmin && !SUPER_ADMIN_ALLOWED_VIEWS.has(targetView)) {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? 'عزل صارم: لا يملك المدير العام للمنصة صلاحية الدخول إلى مساحات عمل الوكالات أو بيانات عملائها.'
+            : 'Strict isolation: Platform Super Admin cannot enter isolated agency workspaces or view end-client data.'
+        );
+        setWorkspaceView('admin');
         return;
       }
 
@@ -3177,25 +3200,31 @@ export default function App() {
         {!conciergeDrawerOpen && (
           <button
             type="button"
+            data-testid="eemp-floating-ai-launcher"
             onClick={() => setConciergeDrawerOpen(true)}
             aria-label={
               uiLang === 'ar'
                 ? 'فتح المساعد الذكي والصوتي'
                 : 'Open AI & Voice Concierge'
             }
-            className="fixed bottom-5 end-5 z-40 inline-flex items-center gap-3 px-3.5 py-2.5 bg-white/95 dark:bg-[#161411]/95 backdrop-blur border border-amber-500/40 hover:border-amber-400 rounded-2xl shadow-2xl transition-colors"
+            className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] end-4 sm:end-6 z-40 group inline-flex items-center gap-2.5 p-2.5 md:px-3.5 md:py-2.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-teal-500/40 hover:border-teal-400/80 hover:scale-[1.02] active:scale-[0.98] rounded-2xl shadow-xl transition-all duration-200 cursor-pointer"
           >
-            <span className="w-9 h-9 rounded-xl bg-amber-500 text-stone-950 inline-flex items-center justify-center shrink-0">
-              <Headphones className="w-4 h-4" />
+            <span className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md inline-flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
+              <span className="absolute -top-1 -end-1 flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border border-white dark:border-slate-950" />
+              </span>
             </span>
-            <span className="text-start leading-tight">
-              <span className="block text-xs font-bold text-slate-900 dark:text-[#f5f2eb] whitespace-nowrap">
+            <span className="hidden md:flex flex-col items-start text-start leading-tight">
+              <span className="block text-xs font-extrabold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
                 {uiLang === 'ar' ? 'المساعد الذكي والصوتي' : 'AI & Voice Concierge'}
               </span>
-              <span className="block text-[10px] text-slate-500 dark:text-amber-200/70 whitespace-nowrap mt-0.5">
-                {uiLang === 'ar' ? 'إرشاد فوري · دعم 24/7' : 'Live Guide · 24/7 Support'}
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap mt-0.5">
+                {uiLang === 'ar' ? 'المعلم الذكي · دعم 24/7' : 'Teacher AI · 24/7 Care'}
               </span>
             </span>
+            <Headphones className="w-4 h-4 text-teal-600 dark:text-teal-400 hidden md:block opacity-80 group-hover:opacity-100" />
           </button>
         )}
 
@@ -3211,6 +3240,7 @@ export default function App() {
                 mode="drawer"
                 uiLang={uiLang}
                 currentView={workspaceView}
+                authHeaders={workspaceAuthHeaders}
                 tenantName={
                   uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn
                 }
@@ -3331,7 +3361,32 @@ export default function App() {
             onAdd={handleAddProduction}
           />
         )}
-        {renderGlobalConciergeOverlay()}
+        <UserProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        uiLang={uiLang}
+        isSuperAdmin={isSuperAdmin}
+        isSessionActive={isSessionActive}
+        authLoading={authLoading}
+        selectedProduction={selectedProduction}
+        activeAdminProfile={activeAdminProfile}
+        clientUser={clientUser}
+        firebaseUserLabel={user?.displayName || user?.email || null}
+        firebaseUserEmail={user?.email || null}
+        authHeaders={workspaceAuthHeaders}
+        surfaceTheme={surfaceTheme}
+        accentTheme={accentTheme}
+        accentOptions={ACCENT_THEMES}
+        onChangeUiLang={setUiLang}
+        onChangeSurfaceTheme={setSurfaceTheme}
+        onChangeAccentTheme={setAccentTheme}
+        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onNotify={showBanner}
+      />
+
+      {renderGlobalConciergeOverlay()}
         <BrandedFeedbackOverlay
           state={brandedFeedback}
           uiLang={uiLang}
@@ -3380,7 +3435,32 @@ export default function App() {
             requestWorkspaceNavigation('e2ePlatform', { tenantSlug: selectedProduction.slug })
           }
         />
-        {renderGlobalConciergeOverlay()}
+        <UserProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        uiLang={uiLang}
+        isSuperAdmin={isSuperAdmin}
+        isSessionActive={isSessionActive}
+        authLoading={authLoading}
+        selectedProduction={selectedProduction}
+        activeAdminProfile={activeAdminProfile}
+        clientUser={clientUser}
+        firebaseUserLabel={user?.displayName || user?.email || null}
+        firebaseUserEmail={user?.email || null}
+        authHeaders={workspaceAuthHeaders}
+        surfaceTheme={surfaceTheme}
+        accentTheme={accentTheme}
+        accentOptions={ACCENT_THEMES}
+        onChangeUiLang={setUiLang}
+        onChangeSurfaceTheme={setSurfaceTheme}
+        onChangeAccentTheme={setAccentTheme}
+        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onNotify={showBanner}
+      />
+
+      {renderGlobalConciergeOverlay()}
         <BrandedFeedbackOverlay
           state={brandedFeedback}
           uiLang={uiLang}
@@ -3526,6 +3606,8 @@ export default function App() {
         onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
+        onOpenProfileDrawer={() => setProfileDrawerOpen(true)}
+        onOpenAiAssistant={() => setConciergeDrawerOpen(true)}
         onPrimaryAction={
           workspaceView === 'studio'
             ? handleGeneratePlan
@@ -3535,9 +3617,9 @@ export default function App() {
         }
       />
 
-      {/* Full-Width Modern Workspace Viewport (Zero Side or Top Stacked Beams) */}
+      {/* Full-Width Modern Workspace Viewport (Zero Side or Top Stacked Beams, Safe-Area Bottom Clearance for Floating AI) */}
       <ErrorBoundary onReset={resetTransientWorkspaceState}>
-      <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1400px] w-full mx-auto space-y-6">
+      <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-6 pb-28 sm:pb-32 max-w-[1400px] w-full mx-auto space-y-6">
           {/* Self-Guiding 4-Step Workflow Progress Bar */}
           {!guidedBarDismissed && (
             <div className="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
@@ -3673,6 +3755,23 @@ export default function App() {
               </button>
             </div>
           )}
+
+          {/* Prepaid AI-API Payment & Credit Gate for Registered <slug> Agency Workspaces */}
+          {!isSuperAdmin &&
+            !isDirectCustomerSession &&
+            selectedProduction.slug &&
+            selectedProduction.slug !== 'eemp' &&
+            ['studio', 'graphics', 'media', 'campaigns', 'e2ePlatform', 'commerce', 'brand'].includes(
+              workspaceView
+            ) && (
+              <WorkspaceAiBillingGate
+                workspaceSlug={selectedProduction.slug}
+                workspaceLabel={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
+                uiLang={uiLang}
+                authHeaders={workspaceAuthHeaders}
+                compactWhenUnlocked={workspaceView !== 'commerce'}
+              />
+            )}
 
           {workspaceView === 'overview' ? (
             <PortfolioCommandCenter
@@ -3887,8 +3986,8 @@ export default function App() {
                 onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
                 onOpenAddProduction={() => setAddModalOpen(true)}
                 onOpenLandingPage={() => requestWorkspaceNavigation('home')}
-                onOpenTenantWorkspace={(slug) =>
-                  requestWorkspaceNavigation('e2ePlatform', { tenantSlug: slug })
+                onOpenDirectProviderTool={(toolView) =>
+                  requestWorkspaceNavigation(toolView as WorkspaceViewId, { tenantSlug: 'eemp' })
                 }
                 onRefreshTenants={refreshRegisteredTenants}
                 onExportFullBackup={handleExportFullBackup}
@@ -3926,7 +4025,7 @@ export default function App() {
               productions={accessibleProductions}
               viewMode={viewMode}
               isSignedIn={isSessionActive}
-              storageLabel={user ? 'Firestore cloud sync' : 'Local tenant workspace'}
+              storageLabel={user ? 'Firestore cloud sync' : 'Local workspace'}
               isLoading={loadingCloudData}
               onSignIn={handleSignIn}
               onOpenPlan={handleOpenSavedPlan}
@@ -3990,6 +4089,7 @@ export default function App() {
               mode="page"
               uiLang={uiLang}
               currentView={workspaceView}
+              authHeaders={workspaceAuthHeaders}
               tenantName={
                 uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn
               }
@@ -4040,6 +4140,7 @@ export default function App() {
               snapshot={platformSnapshot}
               productions={accessibleProductions}
               selectedTenantSlug={selectedProduction.slug}
+              isSuperAdmin={isSuperAdmin}
               authHeaders={workspaceAuthHeaders}
               onSnapshotUpdated={setPlatformSnapshot}
               onFeedback={setBrandedFeedback}
@@ -4245,6 +4346,31 @@ export default function App() {
         onAddProduction={() => {
           if (isSuperAdmin) setAddModalOpen(true);
         }}
+      />
+
+      <UserProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        uiLang={uiLang}
+        isSuperAdmin={isSuperAdmin}
+        isSessionActive={isSessionActive}
+        authLoading={authLoading}
+        selectedProduction={selectedProduction}
+        activeAdminProfile={activeAdminProfile}
+        clientUser={clientUser}
+        firebaseUserLabel={user?.displayName || user?.email || null}
+        firebaseUserEmail={user?.email || null}
+        authHeaders={workspaceAuthHeaders}
+        surfaceTheme={surfaceTheme}
+        accentTheme={accentTheme}
+        accentOptions={ACCENT_THEMES}
+        onChangeUiLang={setUiLang}
+        onChangeSurfaceTheme={setSurfaceTheme}
+        onChangeAccentTheme={setAccentTheme}
+        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onNotify={showBanner}
       />
 
       {renderGlobalConciergeOverlay()}

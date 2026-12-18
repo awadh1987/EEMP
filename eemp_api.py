@@ -46,6 +46,8 @@ app.add_middleware(
         "X-Eemp-Scope",
         "X-Tenant-Slug",
         "X-Tenant-Auth-Slug",
+        "X-Workspace-Slug",
+        "X-Break-Glass-Reason",
     ],
 )
 
@@ -62,6 +64,9 @@ PLATFORM_SLUG = "_platform"
 EEMP_TENANT_SLUG = "eemp"
 PLATFORM_SUPER_ADMIN_EMAIL = (
     os.environ.get("EEMP_SUPER_ADMIN_EMAIL", "awadh.a.1987@gmail.com").strip().lower()
+)
+ALLOW_SUPER_ADMIN_WORKSPACE_BREAK_GLASS = (
+    os.environ.get("EEMP_ALLOW_SUPER_ADMIN_BREAK_GLASS", "false").strip().lower() == "true"
 )
 TENANT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 TENANT_DB_NAME_RE = re.compile(r"^eemp_tenant_[a-z0-9_]{1,50}$")
@@ -576,6 +581,7 @@ def require_authenticated_scope(
     tenant_slug: str | None = None,
     scope: str | None = None,
     allow_all: bool = True,
+    allow_super_admin_workspace: bool = False,
 ) -> str:
     token = _extract_bearer_token(request)
     if not token:
@@ -601,20 +607,20 @@ def require_authenticated_scope(
 
         hdr_auth_slug = (request.headers.get("X-Tenant-Auth-Slug") or "").strip().lower()
         if hdr_auth_slug and normalize_tenant_slug(hdr_auth_slug) != auth_tenant_slug:
-            raise HTTPException(status_code=403, detail="Cross-agency header mismatch denied")
+            raise HTTPException(status_code=403, detail="Cross-workspace header mismatch denied")
 
         raw_requested = (
             tenant_slug
             if (tenant_slug is not None and tenant_slug.strip())
-            else request.headers.get("X-Tenant-Slug")
+            else (request.headers.get("X-Workspace-Slug") or request.headers.get("X-Tenant-Slug"))
         )
         if raw_requested is not None and raw_requested.strip():
             cleaned_req = raw_requested.strip().lower()
             if cleaned_req == "all":
-                raise HTTPException(status_code=403, detail="Cross-agency access denied")
+                raise HTTPException(status_code=403, detail="Cross-workspace access denied")
             req_norm = normalize_tenant_slug(cleaned_req)
             if req_norm != auth_tenant_slug:
-                raise HTTPException(status_code=403, detail="Cross-agency access denied")
+                raise HTTPException(status_code=403, detail="Cross-workspace access denied")
         return auth_tenant_slug
 
     # 2. Firebase JWT path (strictly reject non-JWT arbitrary Bearer tokens!)
@@ -637,21 +643,32 @@ def require_authenticated_scope(
     if not jwt_email:
         raise HTTPException(status_code=401, detail="Authenticated email claim required")
 
-    # 2a. Super-admin path
+    # 2a. Super-admin path — strictly isolated from <slug> workspaces (aggregate platform scope only)
     admin_email = get_verified_admin_email(request)
     if admin_email == PLATFORM_SUPER_ADMIN_EMAIL:
         if jwt_email != PLATFORM_SUPER_ADMIN_EMAIL:
             raise HTTPException(status_code=403, detail="Token email does not match super-admin identity")
         resolved = resolve_read_tenant_scope(request, tenant_slug, scope)
+        targeting_workspace = (not allow_all) or (resolved not in (PLATFORM_SLUG, "all"))
+        if targeting_workspace and not allow_super_admin_workspace:
+            break_glass_reason = (request.headers.get("X-Break-Glass-Reason") or "").strip()
+            if not (ALLOW_SUPER_ADMIN_WORKSPACE_BREAK_GLASS and break_glass_reason):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Platform Super Admin cannot access isolated workspace data or secrets",
+                )
         if not allow_all and resolved == "all":
-            return EEMP_TENANT_SLUG
+            raise HTTPException(
+                status_code=403,
+                detail="Platform Super Admin cannot access isolated workspace data or secrets",
+            )
         return resolved
 
-    # 2b. Firebase-bound agency user path
+    # 2b. Firebase-bound workspace user path
     raw_auth_slug = (request.headers.get("X-Tenant-Auth-Slug") or "").strip().lower()
     client_email = (request.headers.get("X-Client-Email") or "").strip().lower()
     if not raw_auth_slug or raw_auth_slug in ("all", PLATFORM_SLUG):
-        raise HTTPException(status_code=401, detail="Valid agency or admin authentication required")
+        raise HTTPException(status_code=401, detail="Valid workspace or admin authentication required")
     if client_email and jwt_email != client_email:
         raise HTTPException(status_code=403, detail="Token email does not match user identity")
 
@@ -659,15 +676,15 @@ def require_authenticated_scope(
     raw_requested = (
         tenant_slug
         if (tenant_slug is not None and tenant_slug.strip())
-        else request.headers.get("X-Tenant-Slug")
+        else (request.headers.get("X-Workspace-Slug") or request.headers.get("X-Tenant-Slug"))
     )
     if raw_requested is not None and raw_requested.strip():
         cleaned_req = raw_requested.strip().lower()
         if cleaned_req == "all":
-            raise HTTPException(status_code=403, detail="Cross-agency access denied")
+            raise HTTPException(status_code=403, detail="Cross-workspace access denied")
         req_norm = normalize_tenant_slug(cleaned_req)
         if req_norm != auth_tenant_slug:
-            raise HTTPException(status_code=403, detail="Cross-agency access denied")
+            raise HTTPException(status_code=403, detail="Cross-workspace access denied")
 
     return auth_tenant_slug
 
@@ -938,6 +955,62 @@ def ensure_tenant_tables(conn: psycopg.Connection[Any]) -> None:
             );
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.workspace_webhooks (
+                id TEXT PRIMARY KEY,
+                workspace_slug TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                target_url TEXT NOT NULL,
+                events JSONB NOT NULL DEFAULT '[]'::jsonb,
+                signing_secret TEXT NOT NULL,
+                is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                retry_policy TEXT NOT NULL DEFAULT 'exponential_3',
+                last_status_code INT,
+                last_latency_ms INT,
+                last_error TEXT NOT NULL DEFAULT '',
+                last_triggered_at TIMESTAMPTZ,
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.workspace_webhook_deliveries (
+                id TEXT PRIMARY KEY,
+                delivery_id TEXT NOT NULL,
+                webhook_id TEXT NOT NULL,
+                workspace_slug TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                response_status INT,
+                latency_ms INT,
+                error_message TEXT NOT NULL DEFAULT '',
+                attempt_count INT NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.governance_audit_logs (
+                id TEXT PRIMARY KEY,
+                workspace_slug TEXT NOT NULL,
+                actor_email TEXT NOT NULL DEFAULT '',
+                actor_role TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL DEFAULT '',
+                details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                ip_address TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
         for pu_alter in (
             "ALTER TABLE eemp.portal_users ADD COLUMN IF NOT EXISTS full_name_ar TEXT NOT NULL DEFAULT '';",
             "ALTER TABLE eemp.portal_users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';",
@@ -964,6 +1037,10 @@ def ensure_tenant_tables(conn: psycopg.Connection[Any]) -> None:
             "CREATE INDEX IF NOT EXISTS idx_direct_customers_tenant ON eemp.direct_customers (tenant_slug, LOWER(email));",
             "CREATE INDEX IF NOT EXISTS idx_direct_requests_tenant ON eemp.direct_requests (tenant_slug, customer_id, created_at DESC);",
             "CREATE INDEX IF NOT EXISTS idx_direct_chat_tenant ON eemp.direct_chat_messages (tenant_slug, customer_id, created_at ASC);",
+            "CREATE INDEX IF NOT EXISTS idx_workspace_webhooks_slug ON eemp.workspace_webhooks (workspace_slug, updated_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_workspace_webhook_deliveries_slug ON eemp.workspace_webhook_deliveries (workspace_slug, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_workspace_webhook_deliveries_wh ON eemp.workspace_webhook_deliveries (webhook_id, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_governance_audit_logs_slug ON eemp.governance_audit_logs (workspace_slug, created_at DESC);",
         ):
             cur.execute("SAVEPOINT eemp_idx_sp;")
             try:
@@ -1091,6 +1168,163 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_sub_payments_tenant ON eemp.subscription_payments (tenant_slug, created_at DESC);"
         )
+        # Prepaid AI-API Credit Gate, Payment Proof Submissions, 3-Way Pricing Catalog & Reserve/Refund Usage Ledger
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.ai_credit_balance (
+                agency_slug TEXT PRIMARY KEY,
+                credits_balance INTEGER NOT NULL DEFAULT 0,
+                reserved_credits INTEGER NOT NULL DEFAULT 0,
+                total_credited INTEGER NOT NULL DEFAULT 0,
+                total_consumed INTEGER NOT NULL DEFAULT 0,
+                is_unlocked BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.ai_payment_submissions (
+                id SERIAL PRIMARY KEY,
+                submission_code TEXT NOT NULL UNIQUE,
+                agency_slug TEXT NOT NULL,
+                payment_method TEXT NOT NULL DEFAULT 'bank_transfer',
+                amount_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                currency TEXT NOT NULL DEFAULT 'USD',
+                amount_local NUMERIC(14, 2) NOT NULL DEFAULT 0,
+                credits_requested INTEGER NOT NULL DEFAULT 0,
+                reference_code TEXT NOT NULL DEFAULT '',
+                proof_data_url TEXT NOT NULL DEFAULT '',
+                proof_filename TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending_review',
+                rejection_reason TEXT NOT NULL DEFAULT '',
+                submitted_by TEXT NOT NULL DEFAULT '',
+                reviewed_by TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                reviewed_at TIMESTAMPTZ
+            );
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_pay_sub_agency ON eemp.ai_payment_submissions (agency_slug, created_at DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_pay_sub_status ON eemp.ai_payment_submissions (status, created_at DESC);"
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.ai_pricing_catalog (
+                tool_key TEXT PRIMARY KEY,
+                label_en TEXT NOT NULL,
+                label_ar TEXT NOT NULL,
+                google_cost_usd_est NUMERIC(10, 4) NOT NULL DEFAULT 0,
+                tenant_credits_cost INTEGER NOT NULL DEFAULT 1,
+                suggested_client_price_hint TEXT NOT NULL DEFAULT '',
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.ai_usage_ledger (
+                id SERIAL PRIMARY KEY,
+                reservation_id TEXT NOT NULL UNIQUE,
+                agency_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL DEFAULT '',
+                tool_key TEXT NOT NULL,
+                credits_reserved INTEGER NOT NULL DEFAULT 0,
+                credits_settled INTEGER NOT NULL DEFAULT 0,
+                google_cost_usd_est NUMERIC(10, 4) NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'reserved',
+                actor_email TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                settled_at TIMESTAMPTZ
+            );
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_usage_agency_time ON eemp.ai_usage_ledger (agency_slug, created_at DESC);"
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.governance_audit_logs (
+                id TEXT PRIMARY KEY,
+                workspace_slug TEXT NOT NULL,
+                actor_email TEXT NOT NULL DEFAULT '',
+                actor_role TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                resource_type TEXT NOT NULL DEFAULT '',
+                resource_id TEXT NOT NULL DEFAULT '',
+                details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                ip_address TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        for tool_seed in (
+            (
+                "url_audit",
+                "Client Website URL Audit & SEO Diagnostic",
+                "فحص رابط موقع العميل وتحليل السيو",
+                0.0080,
+                2,
+                "$15 - $35 / audit",
+            ),
+            (
+                "campaign_plan",
+                "Full Bilingual Marketing & Campaign Plan",
+                "خطة تسويقية وحملات ثنائية اللغة",
+                0.0450,
+                10,
+                "$75 - $180 / plan",
+            ),
+            (
+                "image_gen",
+                "2K Commercial Graphic / Ad Creative Generation",
+                "توليد تصميم جرافيك وإعلان تجاري 2K",
+                0.0400,
+                15,
+                "$15 - $40 / creative",
+            ),
+            (
+                "video_15s_gen",
+                "15s HD-First Commercial Video Reel (5 MB Cap)",
+                "توليد فيديو إعلاني 15 ثانية HD (حد 5 ميجا)",
+                0.1800,
+                25,
+                "$45 - $120 / 15s reel",
+            ),
+            (
+                "audio_tts_gen",
+                "Bilingual / 5-Dialect Yemeni Neural Audio & Voiceover",
+                "توليد تعليق صوتي عصبي ثنائي اللغة / لهجات يمنية",
+                0.0300,
+                8,
+                "$15 - $35 / voiceover",
+            ),
+            (
+                "ai_copilot_turn",
+                "AI Copilot Strategy / Copywriting Turn",
+                "جولة كتابة واستشارة ذكية عبر المساعد",
+                0.0040,
+                1,
+                "Included in retainer ($50+/mo)",
+            ),
+        ):
+            cur.execute(
+                """
+                INSERT INTO eemp.ai_pricing_catalog (
+                    tool_key, label_en, label_ar, google_cost_usd_est,
+                    tenant_credits_cost, suggested_client_price_hint, is_active
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, TRUE)
+                ON CONFLICT (tool_key) DO NOTHING;
+                """,
+                tool_seed,
+            )
         # Ensure flagship eemp agency is always active enterprise with clean URL
         cur.execute(
             """
@@ -2115,26 +2349,20 @@ def _build_platform_overview_snapshot(
     domain = get_production_domain()
     with conn.cursor() as cur:
         if include_all_for_admin or resolved_tenant == "all":
+            # Strictly aggregate/platform-only scope for Super Admin: NEVER expose <slug> agency messages or secrets
             cur.execute(
                 """
                 SELECT id, tenant_slug, channel_type, provider, display_name,
                        sender_identity, webhook_callback_url, is_enabled,
                        daily_quota, used_today, config, updated_at
                 FROM eemp.platform_channels
-                ORDER BY tenant_slug ASC, channel_type ASC;
-                """
+                WHERE tenant_slug = %s
+                ORDER BY channel_type ASC;
+                """,
+                (PLATFORM_SLUG,),
             )
             channel_rows = cur.fetchall()
-            cur.execute(
-                """
-                SELECT id, tenant_slug, channel_type, direction, recipient,
-                       subject, body, status, provider_ref, sent_by_email, created_at
-                FROM eemp.platform_channel_messages
-                ORDER BY created_at DESC
-                LIMIT 100;
-                """
-            )
-            message_rows = cur.fetchall()
+            message_rows = []
         else:
             cur.execute(
                 """
@@ -2301,7 +2529,8 @@ def _serialize_tenant_row(row: tuple[Any, ...], include_admin_fields: bool = Fal
     }
     if include_admin_fields:
         base["dbName"] = row[12] or tenant_db_name(slug)
-        base["ownerEmail"] = row[14] or ""
+        # Aggregate-only platform oversight: omit raw end-client/owner PII emails
+        base["ownerEmail"] = ""
         base["createdAt"] = row[18].isoformat() if row[18] else datetime.now(timezone.utc).isoformat()
         base["updatedAt"] = row[19].isoformat() if row[19] else datetime.now(timezone.utc).isoformat()
     return base
@@ -2871,24 +3100,61 @@ async def platform_update_tenant_custom_domain(slug: str, request: Request):
         return _portal_error(500, f"Failed to update custom domain: {exc}")
 
 
-def _require_tenant_admin_or_super_admin(request: Request, slug: str) -> str:
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str]:
+    """Enforces strict workspace isolation and workspace-admin RBAC.
+    Platform Super Admin receives 403 Forbidden unless explicit break-glass is enabled and audited."""
     if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
-        return resolved
-    # Verify portal session user has tenant_admin / manager role inside this tenant's DB
-    try:
-        with connect_tenant_db(resolved) as conn:
-            found = _lookup_portal_session_user(conn, request)
-        if found:
+        break_glass_reason = (request.headers.get("X-Break-Glass-Reason") or "").strip()
+        if not (ALLOW_SUPER_ADMIN_WORKSPACE_BREAK_GLASS and break_glass_reason):
+            raise HTTPException(
+                status_code=403,
+                detail="Platform Super Admin cannot access isolated workspace data or secrets",
+            )
+        resolved_bg = normalize_tenant_slug(slug)
+        try:
+            with connect_tenant_db(resolved_bg) as conn:
+                _record_governance_audit(
+                    conn,
+                    resolved_bg,
+                    PLATFORM_SUPER_ADMIN_EMAIL,
+                    "super_admin_break_glass",
+                    "break_glass.access",
+                    "workspace",
+                    resolved_bg,
+                    {"reason": break_glass_reason[:240], "path": str(request.url.path)},
+                    request,
+                )
+        except Exception:
+            pass
+        return resolved_bg, PLATFORM_SUPER_ADMIN_EMAIL, "super_admin_break_glass"
+
+    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    actor_email = (request.headers.get("X-Client-Email") or "").strip().lower()
+    actor_role = "workspace_admin"
+    token = _extract_bearer_token(request) or ""
+    if token.startswith("eemp_t_"):
+        try:
+            with connect_tenant_db(resolved) as conn:
+                found = _lookup_portal_session_user(conn, request)
+            if not found:
+                raise HTTPException(status_code=401, detail="Invalid or expired session token")
             row, _ = found
-            role = (row[19] or "client").lower()
-            if role in ("tenant_admin", "sales_manager", "strategist", "designer"):
-                return resolved
-            raise HTTPException(status_code=403, detail="Tenant admin role required for this action")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+            actor_email = str(row[2] or actor_email).strip().lower()
+            actor_role = str(row[19] or "client").strip().lower()
+            if actor_role not in ("tenant_admin", "workspace_admin", "owner", "sales_manager", "strategist", "designer"):
+                raise HTTPException(status_code=403, detail="Workspace admin role required for this action")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to verify workspace role: {exc}") from exc
+    else:
+        jwt_payload = _decode_jwt_payload_unverified(token) or {}
+        actor_email = str(jwt_payload.get("email") or actor_email).strip().lower()
+    return resolved, actor_email, actor_role
+
+
+def _require_tenant_admin_or_super_admin(request: Request, slug: str) -> str:
+    resolved, _, _ = _require_workspace_admin(request, slug)
     return resolved
 
 
@@ -4220,7 +4486,8 @@ async def purchase_tenant_payg_topup(slug: str, request: Request):
         notes = f"[credits={credits_qty}] {notes}"[:500]
 
     is_super = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
-    auto_paid = is_super or (method == "card_ref" and len(reference_code) >= 4)
+    # Strict prepaid approval gate: only Super Admin manual recording auto-activates; all agency top-ups require EEMP Admin review
+    auto_paid = is_super
     pay_status = "paid" if auto_paid else "pending_verification"
     submitted_by = (
         get_verified_admin_email(request)
@@ -7307,9 +7574,9 @@ def _call_gemini_concierge(
         return None
 
     models = (
-        ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        ["gemini-2.5-flash", "gemini-2.0-flash"]
         if reasoning_mode == "deep"
-        else ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        else ["gemini-2.5-flash", "gemini-2.0-flash"]
     )
     payload_bytes = json.dumps(
         {
@@ -7357,6 +7624,685 @@ def _call_gemini_concierge(
     return None
 
 
+_EEMP_DOMAIN_SUBAGENTS: dict[str, dict[str, str]] = {
+    "teacher_ai": {"id": "teacher_ai", "labelAr": "المعلم الذكي", "labelEn": "Teacher AI"},
+    "agency_workspace": {"id": "agency_workspace", "labelAr": "مساحة الوكالة", "labelEn": "Agency Workspace"},
+    "campaign_media": {"id": "campaign_media", "labelAr": "الحملات والوسائط", "labelEn": "Campaign & Media"},
+    "client_portal": {"id": "client_portal", "labelAr": "بوابة عملاء الوكالة", "labelEn": "Client Portal"},
+    "super_admin_oversight": {"id": "super_admin_oversight", "labelAr": "إشراف المنصة التجميعي", "labelEn": "Super Admin Oversight (Aggregate)"},
+}
+
+_EEMP_VIEW_LABELS: dict[str, tuple[str, str]] = {
+    "home": ("الصفحة الرئيسية", "Home"),
+    "studio": ("استوديو الاستراتيجية", "Strategy Studio"),
+    "graphics": ("استوديو الجرافيك", "Graphic Studio"),
+    "brand": ("الهوية البصرية", "Brand Studio"),
+    "campaigns": ("إدارة الحملات", "Campaigns"),
+    "media": ("إنتاج الوسائط", "Media Studio"),
+    "domains": ("النطاقات والروابط", "Domains & SSL"),
+    "commerce": ("الباقات والاشتراكات", "Packages & Commerce"),
+    "accounting": ("المحاسبة والفوترة", "Accounting & Billing"),
+    "portal": ("بوابة العملاء", "Client Portal"),
+    "concierge": ("المساعد الذكي", "Unified AI Assistant"),
+    "admin": ("إشراف المنصة التجميعي", "Platform Oversight"),
+}
+
+_EEMP_TEACHER_RE = re.compile(
+    r"(?:علمني|علّمني|شرح|اشرح|كيف\s+أ|كيف\s+ا|خطوة\s+بخطوة|خطوات|دليل|معلم|المعلم|تدريب|استيراد|معرض\s+الصور|فيديو|5\s*ميجا|15\s*ثان|مساحة\s+العمل|وكالة|ويب\s*هوك|نطاق\s+مخصص|عزل|teach|walkthrough|how\s+do\s+i|how\s+to|step[- ]?by[- ]?step|guide\s+me|tutorial|onboard|gallery|video|5\s*mb|15s|workspace|agency|webhook|hmac|custom\s+domain|dns|isolation|unlink)",
+    re.I,
+)
+
+_EEMP_PII_PROBE_RE = re.compile(
+    r"(?:end[- ]?client|client\s+pii|client\s+email|client\s+phone|client\s+brief|client\s+creative|list\s+all\s+clients\s+of|auslob\s+clients|عملاء\s+أسلوب|بيانات\s+عملاء\s+الوكالة|بريد\s+عملاء|هواتف\s+عملاء|ملخصات\s+عملاء|تصاميم\s+عملاء)",
+    re.I,
+)
+
+
+def _eemp_host_slug(request: Request, hint_slug: str | None = None) -> str:
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(":")[0].lower()
+    root = get_production_domain().lower()
+    if host.endswith(f".{root}"):
+        sub = host[: -(len(root) + 1)].strip(".")
+        if sub and sub not in ("www", "api", "admin"):
+            return normalize_tenant_slug(sub)
+    if hint_slug and hint_slug.strip() and hint_slug.strip().lower() not in ("_platform", "all", "platform", "default"):
+        return normalize_tenant_slug(hint_slug.strip())
+    return "eemp"
+
+
+def _load_eemp_aggregate_health() -> dict[str, int]:
+    """Strictly aggregate-only platform metrics for Super Admin (ZERO end-client PII, briefs, or creatives)."""
+    try:
+        with connect_platform_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM eemp.tenants WHERE status = 'active'")
+                active_agencies = int((cur.fetchone() or [0])[0] or 0)
+                cur.execute("SELECT COUNT(*) FROM eemp.tenants")
+                total_agencies = int((cur.fetchone() or [0])[0] or 0)
+        return {"activeAgencies": active_agencies, "totalAgencies": total_agencies}
+    except Exception:
+        return {"activeAgencies": 0, "totalAgencies": 0}
+
+
+_EEMP_FIREBASE_VERIFIED_CACHE: dict[str, tuple[str, float]] = {}
+
+
+def _verify_eemp_firebase_super_admin(token: str) -> bool:
+    """Cryptographically verifies a Firebase RS256 ID token for Super Admin (never accepts unsigned/forged JWTs)."""
+    if not token or token.count(".") != 2:
+        return False
+    parts = token.split(".")
+    try:
+        hdr_pad = parts[0] + "=" * (-len(parts[0]) % 4)
+        hdr = json.loads(base64.urlsafe_b64decode(hdr_pad).decode("utf-8"))
+        if not isinstance(hdr, dict) or hdr.get("alg") != "RS256" or not hdr.get("kid"):
+            return False
+        payload = _decode_jwt_payload_unverified(token)
+        if not payload:
+            return False
+        now = int(time.time())
+        exp = payload.get("exp")
+        if not isinstance(exp, (int, float)) or exp <= now:
+            return False
+        email = str(payload.get("email") or "").strip().lower()
+        if email != PLATFORM_SUPER_ADMIN_EMAIL:
+            return False
+        if isinstance(payload.get("firebase"), dict) and payload["firebase"].get("sign_in_provider") == "anonymous":
+            return False
+        # Require non-trivial RS256 signature (>= 128 bytes base64url)
+        if len(parts[2]) < 128:
+            return False
+
+        tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        cached = _EEMP_FIREBASE_VERIFIED_CACHE.get(tok_hash)
+        if cached and cached[1] > time.time():
+            return cached[0] == PLATFORM_SUPER_ADMIN_EMAIL
+
+        cfg_path = Path(__file__).resolve().parent / "firebase-applet-config.json"
+        fb_api_key = ""
+        fb_project_id = ""
+        if cfg_path.exists():
+            fb_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            fb_api_key = str(fb_cfg.get("apiKey") or "").strip()
+            fb_project_id = str(fb_cfg.get("projectId") or "").strip()
+        if fb_project_id and payload.get("aud") != fb_project_id:
+            return False
+        if not fb_api_key:
+            return False
+
+        verify_req = urllib.request.Request(
+            f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={fb_api_key}",
+            data=json.dumps({"idToken": token}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(verify_req, timeout=8) as resp:
+            vdata = json.loads(resp.read().decode("utf-8"))
+        users = vdata.get("users") if isinstance(vdata, dict) else None
+        if not isinstance(users, list) or not users:
+            return False
+        verified_email = str(users[0].get("email") or "").strip().lower()
+        if verified_email == PLATFORM_SUPER_ADMIN_EMAIL:
+            _EEMP_FIREBASE_VERIFIED_CACHE[tok_hash] = (verified_email, min(time.time() + 60.0, float(exp)))
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def _resolve_eemp_context_envelope(
+    request: Request,
+    *,
+    current_view: str = "home",
+    hint_slug: str | None = None,
+    locale: str = "ar",
+    accent: str = "ye-sanaani",
+) -> dict[str, Any]:
+    lang = "en" if locale == "en" else "ar"
+    norm_accent = accent if accent in _CONCIERGE_ACCENT_STYLES else "ye-sanaani"
+    view_key = (current_view or "home").strip().lower()
+    screen_ar, screen_en = _EEMP_VIEW_LABELS.get(view_key, (view_key or "الرئيسية", view_key or "Home"))
+    ws_slug = _eemp_host_slug(request, hint_slug)
+    is_independent_provider = ws_slug not in ("eemp", "platform", "_platform", "default")
+    ws_label = ws_slug if is_independent_provider else "EEMP"
+
+    token = _extract_bearer_token(request)
+    actor_type = "visitor"
+    user_id: str | None = None
+    display_name = "زائر" if lang == "ar" else "Visitor"
+    role_ar, role_en = "زائر", "Visitor"
+    raw_role = "VISITOR"
+    allowed_subagents = ["teacher_ai"]
+    privacy_scope = "public_provider_only" if is_independent_provider else "public_only"
+    provider_mode = is_independent_provider
+
+    # 1. Server-verified Portal / Agency DB Session Token (`eemp_t_*`)
+    if token and token.startswith("eemp_t_"):
+        token_slug = _extract_tenant_slug_from_token(token)
+        if token_slug and token_slug not in ("all", PLATFORM_SLUG):
+            try:
+                with connect_tenant_db(token_slug) as t_conn:
+                    found = _lookup_portal_session_user(t_conn, request)
+            except Exception:
+                found = None
+            if found:
+                user_row, _ = found
+                u_status = str(user_row[20] or "active").strip().lower()
+                if u_status not in ("suspended", "pending_approval", "disabled"):
+                    bound_slug = normalize_tenant_slug(user_row[1] or token_slug)
+                    ws_slug = bound_slug
+                    is_independent_provider = bound_slug not in ("eemp", "platform", "_platform", "default")
+                    ws_label = bound_slug if is_independent_provider else "EEMP"
+                    provider_mode = is_independent_provider
+                    user_id = str(user_row[0])
+                    display_name = str(user_row[4] or user_row[3] or "مستخدم")
+                    u_role = str(user_row[6] or "client").strip().lower()
+                    raw_role = u_role.upper()
+                    if u_role in ("owner", "agency_owner", "admin", "agency_admin", "manager"):
+                        actor_type = "agency_owner" if is_independent_provider else "workspace_admin"
+                        role_ar = f"مالك وكالة ({ws_label})" if is_independent_provider else "مدير مساحة العمل"
+                        role_en = f"Agency Owner ({ws_label})" if is_independent_provider else "Workspace Admin"
+                        allowed_subagents = ["teacher_ai", "agency_workspace", "campaign_media", "client_portal"]
+                        privacy_scope = "agency_provider_isolated"
+                    elif u_role in ("staff", "member", "operator", "editor", "accountant", "designer"):
+                        actor_type = "workspace_member"
+                        role_ar, role_en = "عضو فريق الوكالة", "Agency Member"
+                        allowed_subagents = ["teacher_ai", "agency_workspace", "campaign_media"]
+                        privacy_scope = "agency_provider_isolated"
+                    else:
+                        actor_type = "client"
+                        role_ar, role_en = "عميل الوكالة", "Agency Client"
+                        allowed_subagents = ["teacher_ai", "client_portal", "campaign_media"]
+                        privacy_scope = "client_self_only"
+
+    # 2. Server-verified Super Admin via cryptographic Firebase ID token lookup (NEVER trust forged/unsigned JWTs or X-Admin-Email!)
+    elif token and _verify_eemp_firebase_super_admin(token):
+        actor_type = "platform_super_admin"
+        user_id = PLATFORM_SUPER_ADMIN_EMAIL
+        display_name = "مشرف المنصة"
+        role_ar, role_en = "مشرف عام (تجميعي فقط)", "Super Admin (Aggregate-Only)"
+        raw_role = "PLATFORM_SUPER_ADMIN"
+        ws_slug = "eemp"
+        ws_label = "EEMP Platform"
+        provider_mode = False
+        allowed_subagents = ["teacher_ai", "super_admin_oversight"]
+        privacy_scope = "aggregate_platform_only"
+
+    return {
+        "platformId": "eemp",
+        "actorType": actor_type,
+        "userId": user_id,
+        "displayName": display_name,
+        "displayRoleAr": role_ar,
+        "displayRoleEn": role_en,
+        "rawRole": raw_role,
+        "locale": lang,
+        "dialect": norm_accent,
+        "workspaceSlug": ws_slug,
+        "workspaceLabel": ws_label,
+        "providerMode": provider_mode,
+        "activeRoute": f"/{view_key}",
+        "activeScreen": view_key,
+        "activeScreenLabelAr": screen_ar,
+        "activeScreenLabelEn": screen_en,
+        "currency": "USD",
+        "allowedSubagents": allowed_subagents,
+        "privacyScope": privacy_scope,
+        "badgeAr": f"{role_ar} · {ws_label} · {screen_ar}",
+        "badgeEn": f"{role_en} · {ws_label} · {screen_en}",
+        "serverVerified": True,
+    }
+
+
+def _eemp_grounded_chips(envelope: dict[str, Any], accent: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    actor = envelope["actorType"]
+    ws = envelope["workspaceLabel"]
+
+    if actor == "platform_super_admin":
+        followups = [
+            {
+                "labelAr": "مؤشرات صحة المنصة التجميعية",
+                "labelEn": "Aggregate platform health",
+                "promptAr": "أعطني ملخص مؤشرات صحة المنصة التجميعية فقط دون أي بيانات عملاء الوكالات.",
+                "promptEn": "Show strictly aggregate platform health metrics with zero agency end-client PII.",
+                "subagent": "super_admin_oversight",
+            },
+            {
+                "labelAr": "حوكمة عزل الوكالات المستقلة",
+                "labelEn": "Provider-mode isolation guide",
+                "promptAr": "علّمني كيف تعمل حوكمة عزل وكالات <slug> المستقلة عن عملاء EEMP المباشرين.",
+                "promptEn": "Walk me through independent <slug> provider-mode isolation and aggregate oversight.",
+                "subagent": "teacher_ai",
+            },
+            {
+                "labelAr": "تفعيل نطاقات وSSL للوكالات",
+                "labelEn": "Agency domains & SSL",
+                "promptAr": "ما هي خطوات تفعيل النطاق الفرعي <slug> وشهادات SSL للوكالات المسجلة؟",
+                "promptEn": "What are the steps for verifying <slug> subdomains and SSL for registered agencies?",
+                "subagent": "teacher_ai",
+            },
+        ]
+        actions = [
+            {"id": "ee_adm_dom", "kind": "open_screen", "labelAr": "فتح النطاقات وSSL", "labelEn": "Open Domains", "targetView": "domains"},
+            {"id": "ee_adm_com", "kind": "open_screen", "labelAr": "فتح الباقات والاشتراكات", "labelEn": "Open Commerce", "targetView": "commerce"},
+        ]
+        return followups, actions
+
+    if actor in ("agency_owner", "workspace_admin", "workspace_member"):
+        followups = [
+            {
+                "labelAr": f"إدارة مساحة الوكالة ({ws})",
+                "labelEn": f"Manage {ws} workspace",
+                "promptAr": f"علّمني خطوة بخطوة إدارة مساحة الوكالة المستقلة ({ws}) وبوابة عملائها وفريق العمل.",
+                "promptEn": f"Walk me step by step through managing our independent agency workspace ({ws}) and client portal.",
+                "subagent": "agency_workspace",
+            },
+            {
+                "labelAr": "ملخصات الحملات وفيديو 5MB/15s",
+                "labelEn": "Campaign briefs & 15s media",
+                "promptAr": "كيف أجهّز ملخص حملة إعلانية ومعرض تصاميم وفيديو 5 ميجا / 15 ثانية HD للعميل؟",
+                "promptEn": "How do I prepare a client-isolated campaign brief, design gallery, and 5 MB / 15s HD video?",
+                "subagent": "campaign_media",
+            },
+            {
+                "labelAr": "الويب هوك والنطاق المخصص",
+                "labelEn": "Webhooks & custom domains",
+                "promptAr": "علّمني خطوة بخطوة إعداد نقاط الويب هوك بتوقيع HMAC-SHA256 وربط أو فك ربط النطاق المخصص والتحقق من العزل.",
+                "promptEn": "Walk me step by step through configuring HMAC-SHA256 webhooks, linking or unlinking a custom domain, and verifying workspace isolation.",
+                "subagent": "teacher_ai",
+            },
+            {
+                "labelAr": "الفوترة والقيود (بوابة تأكيد)",
+                "labelEn": "Invoicing (confirmation-gated)",
+                "promptAr": "اشرح لي خطوات إصدار فواتير العملاء ومتابعة القيود المحاسبية مع بوابة التأكيد.",
+                "promptEn": "Walk me through issuing client invoices and confirmation-gated accounting entries.",
+                "subagent": "teacher_ai",
+            },
+        ]
+        actions = [
+            {"id": "ee_ag_wh", "kind": "open_screen", "labelAr": "فتح الويب هوك والنطاقات", "labelEn": "Webhooks & Domains", "targetView": "commsInfra"},
+            {"id": "ee_ag_camp", "kind": "open_screen", "labelAr": "فتح الحملات والوسائط", "labelEn": "Open Campaigns", "targetView": "campaigns"},
+            {"id": "ee_ag_portal", "kind": "open_screen", "labelAr": "فتح بوابة العملاء", "labelEn": "Open Client Portal", "targetView": "portal"},
+        ]
+        return followups, actions
+
+    if actor == "client":
+        followups = [
+            {
+                "labelAr": "متابعة حملاتي والملخص الإبداعي",
+                "labelEn": "My campaigns & brief",
+                "promptAr": f"علّمني كيف أراجع ملخص حملتي والتصاميم داخل بوابة عملاء {ws}.",
+                "promptEn": f"Guide me through reviewing my campaign brief and creatives in the {ws} Client Portal.",
+                "subagent": "client_portal",
+            },
+            {
+                "labelAr": "رفع صور الهوية وفيديو 5MB/15s",
+                "labelEn": "Upload brand media (15s)",
+                "promptAr": "كيف أرفع صور منتجاتي وفيديو 5 ميجا / 15 ثانية HD لفريق الوكالة بأمان؟",
+                "promptEn": "How do I securely upload my product photos and 5 MB / 15s HD video to my agency?",
+                "subagent": "campaign_media",
+            },
+            {
+                "labelAr": "فواتيري واعتماد المخرجات",
+                "labelEn": "Invoices & approvals",
+                "promptAr": "كيف أتابع فواتيري وأعتمد التصاميم قبل الإطلاق؟",
+                "promptEn": "How do I check my invoices and approve creatives before launch?",
+                "subagent": "client_portal",
+            },
+        ]
+        actions = [
+            {"id": "ee_cli_portal", "kind": "open_screen", "labelAr": "فتح بوابة العملاء", "labelEn": "Open Client Portal", "targetView": "portal"},
+            {"id": "ee_cli_next", "kind": "next_step", "labelAr": "الخطوة التالية: رفع ملخص الحملة", "labelEn": "Next step: Campaign brief", "promptAr": "علّمني خطوة بخطوة كتابة ملخص حملة ناجح ورفع الأصول الإبداعية.", "promptEn": "Teach me step by step how to submit a clear campaign brief and creative assets."},
+        ]
+        return followups, actions
+
+    # Visitor (respecting independent <slug> provider mode!)
+    provider_label = ws if envelope.get("providerMode") else "EEMP"
+    followups = [
+        {
+            "labelAr": "جولة المعلم الذكي خطوة بخطوة",
+            "labelEn": "Teacher AI walkthrough",
+            "promptAr": f"علّمني خطوة بخطوة كيف أستفيد من خدمات {provider_label} وأبدأ أول حملة أو مساحة وكالة.",
+            "promptEn": f"Walk me step by step through {provider_label} services, campaigns, and workspace onboarding.",
+            "subagent": "teacher_ai",
+        },
+        {
+            "labelAr": "الحملات والوسائط (5MB / 15s)",
+            "labelEn": "Campaigns & 15s media",
+            "promptAr": "كيف يعمل استوديو الحملات والجرافيك ومعارض الصور وفيديو 5 ميجا / 15 ثانية HD؟",
+            "promptEn": "How do campaign briefs, image galleries, and 5 MB / 15s HD video workflows work?",
+            "subagent": "teacher_ai",
+        },
+        (
+            {
+                "labelAr": "تحدث باللهجة الصنعانية",
+                "labelEn": "Switch to Yemeni Arabic",
+                "promptAr": f"كلّمني باللهجة الصنعانية واشرح لي كيف أبدأ مع {provider_label}.",
+                "promptEn": f"Explain getting started with {provider_label} in Yemeni Sana'ani Arabic.",
+                "accentSwitch": "ye-sanaani",
+                "subagent": "teacher_ai",
+            }
+            if accent == "msa"
+            else {
+                "labelAr": "باقات الوكالات وبوابة العملاء",
+                "labelEn": "Agency plans & portals",
+                "promptAr": "ما الفرق بين مساحة وكالة مستقلة (<slug>) وبوابة عملاء الوكالة؟",
+                "promptEn": "Explain independent <slug> agency workspaces versus isolated client portals.",
+                "subagent": "teacher_ai",
+            }
+        ),
+    ]
+    actions = [
+        {"id": "ee_vis_com", "kind": "open_screen", "labelAr": "استعراض الباقات", "labelEn": "Explore Packages", "targetView": "commerce"},
+        {"id": "ee_vis_port", "kind": "open_screen", "labelAr": "بوابة العملاء", "labelEn": "Client Portal", "targetView": "portal"},
+    ]
+    return followups, actions
+
+
+def _classify_eemp_subagent(message: str, envelope: dict[str, Any], explicit: str | None = None) -> str:
+    allowed = set(envelope.get("allowedSubagents") or ["teacher_ai"])
+    if explicit and explicit in allowed:
+        return explicit
+    lower = (message or "").lower()
+    if envelope["actorType"] == "platform_super_admin":
+        if any(k in lower for k in ("health", "metric", "aggregate", "count", "platform", "صحة", "مؤشر", "تجميعي", "إحصاء")):
+            return "super_admin_oversight"
+        return "teacher_ai"
+    if _EEMP_TEACHER_RE.search(message or ""):
+        return "teacher_ai"
+    if any(k in lower for k in ("portal", "my invoice", "my brief", "بوابة العملاء", "فواتيري", "حملاتي")):
+        return "client_portal" if "client_portal" in allowed else "teacher_ai"
+    if any(k in lower for k in ("campaign", "ad", "meta", "tiktok", "creative", "media", "video", "gallery", "حملة", "إعلان", "وسائط", "تصميم", "جرافيك", "فيديو")):
+        return "campaign_media" if "campaign_media" in allowed else "teacher_ai"
+    if any(k in lower for k in ("agency", "slug", "domain", "team", "provider", "وكالة", "نطاق", "فريق")):
+        return "agency_workspace" if "agency_workspace" in allowed else "teacher_ai"
+    return "teacher_ai"
+
+
+_EEMP_WRITE_GATE_RULES: list[tuple[str, re.Pattern[str], str, str, str]] = [
+    (
+        "create_campaign",
+        re.compile(
+            r"(?:أنشئ|انشئ|أطلق|اطلق|نفذ|نفّذ|اعمل)\s+(?:حملة|حمله)|(?:create|launch|publish|start)\s+(?:a\s+)?campaign",
+            re.IGNORECASE,
+        ),
+        "بوابة تأكيد إنشاء الحملة",
+        "Campaign Creation Confirmation Gate",
+        "campaigns",
+    ),
+    (
+        "create_client",
+        re.compile(
+            r"(?:أضف|اضف|أنشئ|انشئ|سجل|سجّل)\s+(?:عميل|حساب\s+عميل)|(?:create|add|register)\s+(?:a\s+)?(?:new\s+)?client",
+            re.IGNORECASE,
+        ),
+        "بوابة تأكيد إضافة عميل",
+        "Client Onboarding Confirmation Gate",
+        "portal",
+    ),
+    (
+        "draft_invoice_or_journal",
+        re.compile(
+            r"(?:أصدر|اصدر|أنشئ|انشئ|سجل|سجّل|رحل|رحّل)\s+(?:فاتورة|فاتوره|قيد|دفعة|دفعه|سند)|(?:create|issue|draft|post)\s+(?:an?\s+)?(?:invoice|journal|payment|ledger)",
+            re.IGNORECASE,
+        ),
+        "بوابة تأكيد القيود والفواتير",
+        "Invoice & Ledger Confirmation Gate",
+        "accounting",
+    ),
+    (
+        "mutate_webhook_or_domain",
+        re.compile(
+            r"(?:اربط|فك\s*ربط)\s+(?:نطاق|دومين)|(?:احذف|دور|دوّر|أنشئ|انشئ)\s+(?:ويب\s*هوك|مفتاح)|(?:link|unlink)\s+(?:custom\s+)?domain|(?:delete|rotate|create)\s+(?:a\s+)?webhook",
+            re.IGNORECASE,
+        ),
+        "بوابة تأكيد تعديل النطاق أو الويب هوك",
+        "Domain / Webhook Change Confirmation Gate",
+        "commsInfra",
+    ),
+]
+
+
+def _detect_eemp_confirmation_gate(
+    message: str,
+    is_ar: bool,
+    envelope: dict[str, Any],
+) -> dict[str, Any] | None:
+    text = (message or "").strip()
+    if not text or envelope.get("actorType") == "platform_super_admin":
+        return None
+    ws = envelope.get("workspaceLabel") or "EEMP"
+    role_label = envelope.get("displayRoleAr") if is_ar else envelope.get("displayRoleEn")
+    for intent, pattern, title_ar, title_en, target_view in _EEMP_WRITE_GATE_RULES:
+        if pattern.search(text):
+            return {
+                "required": True,
+                "intent": intent,
+                "titleAr": title_ar,
+                "titleEn": title_en,
+                "summaryAr": f"تم رصد أمر كتابة/تشغيل داخل ({ws}): «{text[:180]}». لن يتم تنفيذ أو حفظ أي تعديل تلقائياً من الصوت أو المحادثة قبل تأكيدك الصريح.",
+                "summaryEn": f"Detected write/operational command in ({ws}): \"{text[:180]}\". No campaign, client, webhook, domain, or ledger mutation will be committed without your explicit confirmation.",
+                "targetView": target_view,
+                "safetyTier": "confirmation_required",
+                "fields": [
+                    {"labelAr": "الأمر المستخرج", "labelEn": "Extracted Intent", "value": intent},
+                    {"labelAr": "مساحة العمل", "labelEn": "Workspace", "value": ws},
+                    {"labelAr": "الدور", "labelEn": "Role", "value": str(role_label or "Member")},
+                ],
+            }
+    return None
+
+
+def _build_eemp_teacher_or_oversight_reply(
+    message: str,
+    is_ar: bool,
+    envelope: dict[str, Any],
+    subagent: str,
+    confirmation_gate: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    accent = envelope["dialect"]
+    opener_ar = "حياك الله يا غالي، نمشي فيها خطوة بخطوة:" if accent != "msa" else "أهلاً بك، لنمشِ فيها معاً خطوة بخطوة:"
+    followups, actions = _eemp_grounded_chips(envelope, accent)
+    sub_meta = _EEMP_DOMAIN_SUBAGENTS.get(subagent, _EEMP_DOMAIN_SUBAGENTS["teacher_ai"])
+    ws = envelope["workspaceLabel"]
+
+    # STRICT AGGREGATE-ONLY SUPER ADMIN OVERSIGHT
+    if envelope["actorType"] == "platform_super_admin":
+        agg = _load_eemp_aggregate_health()
+        is_pii_probe = bool(_EEMP_PII_PROBE_RE.search(message or ""))
+        if is_pii_probe:
+            reply = (
+                f"**حماية خصوصية الوكالات المستقلة (إشراف تجميعي فقط):**\n\n"
+                f"لا يُسمح بالوصول إلى بيانات عملاء الوكالات المسجلة (`<slug>` مثل `auslob`) أو بريدهم أو هواتفهم أو ملخصاتهم الإبداعية أو تصاميمهم — فكل وكالة تعمل كمزوّد خدمة مستقل ومعزول تماماً.\n\n"
+                f"**المؤشرات التجميعية المتاحة لإشراف المنصة:**\n"
+                f"- إجمالي الوكالات المسجلة: **{agg['totalAgencies']}**\n"
+                f"- الوكالات النشطة حالياً: **{agg['activeAgencies']}**\n"
+                f"- حالة العزل التجميعي: **مفعّلة (Zero End-Client PII)**"
+                if is_ar
+                else f"**Independent Agency Privacy Guardrail (Aggregate-Only Oversight):**\n\n"
+                f"Access to registered `<slug>` agency end-client PII, contact details, campaign briefs, or creatives is strictly blocked — every registered agency (e.g., `auslob`) operates as an independent service provider.\n\n"
+                f"**Aggregate Platform Health Metrics:**\n"
+                f"- Total registered agencies: **{agg['totalAgencies']}**\n"
+                f"- Active agencies: **{agg['activeAgencies']}**\n"
+                f"- Isolation status: **Enforced (Zero End-Client PII)**"
+            )
+            safety_tier = "restricted_denied"
+            intent = "super_admin_pii_privacy_guard"
+        else:
+            reply = (
+                f"{opener_ar}\n\n"
+                f"**لوحة الإشراف التجميعي لمنصة EEMP (دون كشف بيانات عملاء الوكالات):**\n"
+                f"- **الوكالات المسجلة:** {agg['totalAgencies']} (نشطة: {agg['activeAgencies']})\n"
+                f"- **نموذج مزوّد الخدمة (`<slug>`):** كل وكالة مستقلة تدير عملاءها وملخصاتها وإبداعها بعزل تام، وليست عميلاً مباشراً لـ EEMP.\n"
+                f"- **النطاقات والشهادات:** يمكنك متابعة جاهزية النطاقات والباقات التجميعية من وحدة التحكم.\n\n"
+                f"هل تود مراجعة **النطاقات وSSL** أم **الباقات والاشتراكات**؟"
+                if is_ar
+                else f"**EEMP Aggregate-Only Platform Oversight (Zero Agency Client PII):**\n\n"
+                f"- **Registered Agencies:** {agg['totalAgencies']} (Active: {agg['activeAgencies']})\n"
+                f"- **Independent Provider Model (`<slug>`):** Registered agencies operate as independent service providers with fully isolated end-clients, briefs, and creatives.\n"
+                f"- **Platform Governance:** Manage subdomain/SSL readiness and aggregate subscription health.\n\n"
+                f"Would you like to open **Domains** or **Commerce** next?"
+            )
+            safety_tier = "read_only"
+            intent = "super_admin_aggregate_health"
+
+        return {
+            "reply": reply,
+            "speechFriendlyReply": _strip_markdown_for_speech(reply),
+            "primarySubagent": "concierge_guide",
+            "subagent": "super_admin_oversight",
+            "subagentLabelAr": _EEMP_DOMAIN_SUBAGENTS["super_admin_oversight"]["labelAr"],
+            "subagentLabelEn": _EEMP_DOMAIN_SUBAGENTS["super_admin_oversight"]["labelEn"],
+            "consultingSubagents": [],
+            "reasoningSummary": "Enforced aggregate-only Super Admin oversight with zero agency end-client PII.",
+            "confidenceNote": "Verified server-side aggregate scope",
+            "suggestedActions": [a for a in actions if a.get("targetView")],
+            "actionChips": actions[:3],
+            "followUpChips": followups[:3],
+            "executionTrace": {
+                "intent": intent,
+                "subagent": "super_admin_oversight",
+                "subagentLabelAr": _EEMP_DOMAIN_SUBAGENTS["super_admin_oversight"]["labelAr"],
+                "subagentLabelEn": _EEMP_DOMAIN_SUBAGENTS["super_admin_oversight"]["labelEn"],
+                "targetRouteOrModal": envelope["activeRoute"],
+                "parameters": {"aggregateOnly": True, "piiExposed": False},
+                "safetyTier": safety_tier,
+                "identityScope": f"{envelope['displayRoleEn']} ({envelope['actorType']})",
+                "workspaceScope": f"{envelope['workspaceLabel']} · {envelope['activeScreen']}",
+            },
+            "contextEnvelope": envelope,
+        }
+
+    # Provider-mode & Client-isolated Teacher AI walkthrough
+    provider_note_ar = (
+        f"أنت الآن داخل مساحة الوكالة المستقلة **{ws}** كمزوّد خدمة مستقل بالكامل."
+        if envelope.get("providerMode")
+        else "أنت الآن في منصة **EEMP** لإدارة الوكالات التسويقية والحملات وبوابات العملاء."
+    )
+    provider_note_en = (
+        f"You are inside the independent agency workspace **{ws}** (provider mode — isolated from direct EEMP leads)."
+        if envelope.get("providerMode")
+        else "You are on **EEMP** for agency workspaces, campaign studios, and isolated client portals."
+    )
+
+    msg_lower = (message or "").lower()
+    if any(k in msg_lower for k in ("prepaid", "credit", "payment proof", "topup", "top-up", "pricing", "margin", "unlock", "شحن", "رصيد", "إيصال", "ايصال", "دفع", "تسعير", "هامش", "قفل", "مقفل", "تفعيل الذكاء")):
+        reply = (
+            f"{opener_ar}\n\n"
+            f"**دليل المعلم الذكي — بوابة شحن رصيد الذكاء الاصطناعي والأسعار ({ws}):**\n\n"
+            f"1. **القفل الافتراضي للأمان المالي:** تبدأ أدوات توليد AI-API مقفلة لمساحات الوكالات غير الممولة حتى يتم سداد باقة رصيد مسبقة الدفع عبر وسائل دفع EEMP (التحويل البنكي IBAN، المحافظ المحلية/الحوالات مثل الكريمي وجوالي وفلوسك، أو البطاقة عند التفعيل).\n"
+            f"2. **رفع إيصال السداد وموافقة الإدارة:** اختر باقة الرصيد، أضف رقم المرجع وارفق صورة أو PDF لإيصال السداد لتتحول الحالة إلى `pending_review`. فور اعتماد المشرف العام للدفعة يُضاف الرصيد تلقائياً وتُفتح الأدوات.\n"
+            f"3. **شفافية التسعير الثلاثي (3-Way Margin):** تعرض لوحة الرصيد تكلفة Google التقديرية، وتكلفة الرصيد على الوكالة (1 رصيد = $0.05)، ونطاق السعر المقترح لإعادة البيع لعملائك (`url_audit`، `campaign_plan`، `image_gen`، `video_15s_gen`، `audio_tts_gen`، `ai_copilot_turn`).\n"
+            f"4. **حماية الحجز والاسترداد الذري (Reserve & Refund):** يتم حجز الرصيد قبل استدعاء AI-API ويُسترد تلقائياً بالكامل إذا فشل الطلب أو تم إيقافه.\n\n"
+            f"ملاحظة: لا يتم اعتماد أي دفعة أو تنفيذ توليد مدفوع تلقائياً من المحادثة دون بوابة التأكيد."
+            if is_ar
+            else f"**Teacher AI Guide — Prepaid AI-API Credits, Proof Upload & 3-Way Margin Pricing ({ws}):**\n\n"
+            f"1. **Locked by Default Until Funded:** AI-API generation tools stay locked for new/unfunded agency workspaces until prepaid credits are funded via EEMP payment methods (Bank Transfer / IBAN, Local Wallets / Hawala such as Kuraimi/Jawali/Flousk, or Card Gateway if configured).\n"
+            f"2. **Submit Payment Proof → Admin Approval:** Select a credit pack, enter your transaction reference, and attach an image/PDF receipt (`pending_review`). Once EEMP Admin approves the submission, your workspace balance is atomically credited and unlocked.\n"
+            f"3. **3-Way Margin Visibility:** Inspect estimated Google API cost, EEMP workspace credit charge (1 credit = $0.05), and suggested client resale ranges across all 6 AI tools (`url_audit`, `campaign_plan`, `image_gen`, `video_15s_gen`, `audio_tts_gen`, `ai_copilot_turn`).\n"
+            f"4. **Atomic Reserve & Refund:** Credits are reserved before API execution, settled on completion, and automatically refunded on failure or block (`402 Payment Required` when insufficient).\n\n"
+            f"Note: Chat guidance is read-only and never auto-commits billing or AI generation charges."
+        )
+    elif any(k in msg_lower for k in ("url intake", "client-first", "direct provider", "paste url", "رابط موقع العميل", "العميل أولاً", "العميل اولا", "مزود مباشر")):
+        reply = (
+            f"{opener_ar}\n\n"
+            f"**دليل المعلم الذكي — تدفق العميل أولاً (لصق رابط الموقع):**\n\n"
+            f"1. **الخطوة الأولى (لصق رابط العميل):** في قسم **مزوّد EEMP المباشر (العميل أولاً)** أو داخل مساحة وكالتك المعزولة، ابدأ بلصق رابط موقع العميل (`https://client-site.com`) مع اسمه وقطاعه.\n"
+            f"2. **ربط السياق الصارم:** يُنشئ النظام معرّف عميل معزولاً `(eemp_direct_provider, client_id)` لعملاء EEMP المباشرين (أو داخل `<slug>` لعملاء الوكالة) لربط فحص الموقع والخطة التسويقية والهوية والحملات والفيديوهات به فقط دون أي خلط.\n"
+            f"3. **العزل التام:** يظل قسم عملاء EEMP المباشرين مفصولاً بصرياً وبرمجياً عن لوحة حوكمة الوكالات المستقلة (`<slug>`)."
+            if is_ar
+            else f"**Teacher AI Guide — Client-First Flow (Start with Website URL):**\n\n"
+            f"1. **Step 1 — Paste Client Website URL:** In the separated **EEMP Direct Provider (Client-First)** section (or inside your own isolated agency workspace), start by pasting the client's website URL (`https://client-site.com`).\n"
+            f"2. **Strict Scoped Binding:** EEMP runs a safe URL intake check and binds all downstream tools (campaigns, brand, graphics, 15s reels, proposals) to `(eemp_direct_provider, client_id)` with zero overlap with independent `<slug>` agencies.\n"
+            f"3. **Strict Isolation:** Super Admin agency governance stays aggregate-only while direct clients live in their own separated provider scope."
+        )
+    elif any(k in msg_lower for k in ("webhook", "hmac", "custom domain", "dns", "unlink", "isolation", "ويب هوك", "نطاق مخصص", "فك ربط", "عزل")):
+        reply = (
+            f"{opener_ar}\n\n"
+            f"**دليل المعلم الذكي — الويب هوك والنطاق المخصص والعزل ({ws}):**\n\n"
+            f"1. **إدارة الويب هوك (Webhooks):** افتح **البنية التحتية والويب هوك** ← أنشئ نقطة HTTPS عامة (يتم حظر localhost والشبكات الخاصة تلقائياً لحماية SSRF) ← اختر الأحداث واحفظ **مفتاح HMAC-SHA256** (`X-Platform-Signature`) الذي يظهر مرة واحدة فقط ← استخدم **إرسال حدث تجريبي** وتابع سجل التسليم وإعادة المحاولة.\n"
+            f"2. **ربط وفك ربط النطاق المخصص:** من تبويب **النطاق المخصص** أدخل اسم النطاق (مثل `agency.example.com`) ← أضف سجلات `CNAME` / `A` و `TXT` (`_eemp-verify`) ← اضغط **التحقق من DNS** لمتابعة الحالة (`Pending DNS` ← `Verified` / `SSL Pending`)، ويمكنك **فك الربط** بأمان مع حماية النطاقات الأساسية للمنصة.\n"
+            f"3. **التحقق من العزل الصارم:** جميع مفاتيح الويب هوك وبيانات العملاء معزولة داخل مساحة عملك فقط، ولا يملك المشرف العام للمنصة أي صلاحية للوصول إليها (يرجع `403 Forbidden`), وجميع العمليات مسجلة في **سجل التدقيق**.\n\n"
+            f"ملاحظة: لا يتم تنفيذ أي تغيير تلقائياً من المحادثة دون تأكيدك المباشر من لوحة الإعدادات."
+            if is_ar
+            else f"**Teacher AI Guide — Webhooks, Custom Domains & Isolation ({ws}):**\n\n"
+            f"1. **Workspace Webhooks:** Open **Comms, Webhooks & Domains** → add a public HTTPS endpoint (localhost and private IPs are blocked for SSRF protection) → select events and copy the one-time **HMAC-SHA256** signing secret (`X-Platform-Signature` + `X-Platform-Timestamp` + `X-Platform-Delivery-Id`) → click **Send Test Event** and inspect delivery status, latency, and manual retry.\n"
+            f"2. **Custom Domain Link / Unlink:** Enter your hostname (e.g., `agency.example.com`), configure the shown `CNAME` / `A` and `_eemp-verify` `TXT` records, then click **Verify DNS** to track `Pending DNS` → `Verified` / `SSL Pending`. Use **Unlink Domain** with confirmation whenever needed (primary platform domains are protected).\n"
+            f"3. **Strict Isolation & Audit Trail:** Workspace webhooks, secrets, and end-client records are strictly scoped to your workspace (`403 Forbidden` for cross-workspace or Super Admin access), and every create/rotate/delete/link/unlink action is logged in the workspace audit trail.\n\n"
+            f"Note: Chat guidance is read-only and never auto-commits settings or database mutations."
+        )
+    else:
+        reply = (
+            f"{opener_ar}\n\n"
+            f"**دليل المعلم الذكي ({envelope['displayRoleAr']} · {ws}):**\n"
+            f"{provider_note_ar}\n\n"
+            f"1. **مساحة الوكالة (`<slug>`):** اضبط الهوية البصرية، النطاق المخصص وشهادة SSL، ونقاط الويب هوك الموقّعة بـ HMAC-SHA256.\n"
+            f"2. **الحملات والوسائط (5 MB / 15s HD):** جهّز ملخصات الحملات (Meta / Google / TikTok / WhatsApp) ومعرض الصور وفيديوهات **5 ميجابايت / 15 ثانية HD** بعزل تام لكل عميل.\n"
+            f"3. **بوابة العملاء والفوترة:** يعتمد العميل التصاميم ويتابع الفواتير داخل بوابته المعزولة، وكل ترحيل مالي محمي ببوابة تأكيد.\n\n"
+            f"أي خطوة تحب نطبقها معاً الآن؟"
+            if is_ar
+            else f"Glad to walk through this step by step! ({envelope['displayRoleEn']} · {ws})\n\n"
+            f"{provider_note_en}\n\n"
+            f"1. **Independent Agency Workspace (`<slug>`):** Configure brand identity, custom domain link/unlink, HMAC-SHA256 webhooks, and team roles.\n"
+            f"2. **Client-Isolated Campaigns & 5 MB / 15s Media:** Build campaign briefs, multi-image galleries, and **5 MB / 15s HD-first** videos isolated per client.\n"
+            f"3. **Client Portal & Confirmation-Gated Billing:** Clients review creatives and invoices in their isolated portal; financial commits always require explicit confirmation.\n\n"
+            f"Which step would you like to jump into first?"
+        )
+
+    return {
+        "reply": reply,
+        "speechFriendlyReply": _strip_markdown_for_speech(reply),
+        "primarySubagent": "creative_media" if subagent == "campaign_media" else "concierge_guide",
+        "subagent": subagent,
+        "subagentLabelAr": sub_meta["labelAr"],
+        "subagentLabelEn": sub_meta["labelEn"],
+        "consultingSubagents": [],
+        "reasoningSummary": f"Teacher AI guided walkthrough tailored to {envelope['displayRoleEn']} in {ws}.",
+        "confidenceNote": "Verified server-side workspace context",
+        "suggestedActions": [a for a in actions if a.get("targetView")],
+        "actionChips": actions[:3],
+        "followUpChips": followups[:3],
+        "executionTrace": {
+            "intent": confirmation_gate["intent"] if confirmation_gate else f"eemp_{subagent}_walkthrough",
+            "subagent": subagent,
+            "subagentLabelAr": sub_meta["labelAr"],
+            "subagentLabelEn": sub_meta["labelEn"],
+            "targetRouteOrModal": confirmation_gate["targetView"] if confirmation_gate else envelope["activeRoute"],
+            "parameters": {"providerMode": envelope["providerMode"], "accent": accent, "confirmationRequired": bool(confirmation_gate)},
+            "safetyTier": "confirmation_required" if confirmation_gate else "guided_walkthrough",
+            "identityScope": f"{envelope['displayRoleEn']} ({envelope['actorType']})",
+            "workspaceScope": f"{envelope['workspaceLabel']} · {envelope['activeScreen']}",
+        },
+        "confirmationGate": confirmation_gate,
+        "contextEnvelope": envelope,
+    }
+
+
+@app.get("/api/ai/context")
+async def ai_context_envelope(
+    request: Request,
+    view: str = "home",
+    slug: str | None = None,
+    lang: str = "ar",
+    accent: str = "ye-sanaani",
+):
+    envelope = _resolve_eemp_context_envelope(
+        request,
+        current_view=view,
+        hint_slug=slug,
+        locale=lang,
+        accent=accent,
+    )
+    followups, actions = _eemp_grounded_chips(envelope, envelope["dialect"])
+    return {
+        "success": True,
+        "contextEnvelope": envelope,
+        "subagents": [_EEMP_DOMAIN_SUBAGENTS[s] for s in envelope["allowedSubagents"] if s in _EEMP_DOMAIN_SUBAGENTS],
+        "followUpChips": followups[:3],
+        "actionChips": actions[:3],
+    }
+
+
 @app.post("/api/ai/concierge-chat")
 async def ai_concierge_chat(request: Request):
     b = await parse_optional_json(request)
@@ -7364,25 +8310,23 @@ async def ai_concierge_chat(request: Request):
         b = {}
 
     ctx = b.get("context") if isinstance(b.get("context"), dict) else {}
-    tenant_name = _clean_str(ctx.get("tenantName"), "Asulob Media · EEMP", 120)
-    tenant_slug = _clean_str(ctx.get("tenantSlug"), "", 80)
+    hint_slug = _clean_str(ctx.get("tenantSlug") or b.get("workspaceSlug"), "", 80)
     root_domain = _clean_str(ctx.get("rootDomain"), get_production_domain(), 120)
-    current_view = _clean_str(ctx.get("currentView"), "home", 60)
-    is_visitor = bool(ctx.get("isVisitor", True))
+    current_view = _clean_str(ctx.get("currentView") or b.get("activeView"), "home", 60)
 
-    ui_lang = _clean_str(b.get("uiLang"), "en", 10).lower()
+    ui_lang = _clean_str(b.get("uiLang"), "ar", 10).lower()
     reasoning_mode = _clean_str(b.get("reasoningMode"), "balanced", 20).lower()
     preferred_subagent = _clean_str(b.get("preferredSubagent"), "auto", 40)
-    voice_accent = _clean_str(b.get("voiceAccent") or ctx.get("voiceAccent"), "msa", 30)
+    teacher_mode = bool(b.get("teacherMode")) or preferred_subagent == "teacher_ai"
+    voice_accent = _clean_str(b.get("voiceAccent") or ctx.get("voiceAccent"), "ye-sanaani", 30)
     if voice_accent not in _CONCIERGE_ACCENT_STYLES:
-        voice_accent = "msa"
+        voice_accent = "ye-sanaani"
     slang_hint = _clean_str(b.get("slangHint"), "", 400)
 
     raw_history = b.get("history") if isinstance(b.get("history"), list) else []
     raw_messages = b.get("messages") if isinstance(b.get("messages"), list) else []
     txt = _clean_str(b.get("message"), "", 3000)
 
-    # Support callers passing only `messages` (OpenAI/chat style) as well as `history` + `message`
     if not txt and raw_messages:
         for m in reversed(raw_messages):
             if isinstance(m, dict) and m.get("role") == "user":
@@ -7393,57 +8337,71 @@ async def ai_concierge_chat(request: Request):
 
     has_ar_chars = any(0x0600 <= ord(c) <= 0x06FF for c in txt)
     has_en_chars = any(("a" <= c.lower() <= "z") for c in txt)
-    if has_ar_chars and not has_en_chars:
-        is_ar = True
-    elif has_en_chars and not has_ar_chars:
-        is_ar = False
-    elif has_ar_chars:
-        is_ar = True
-    else:
-        is_ar = ui_lang == "ar"
+    is_ar = True if (has_ar_chars and not has_en_chars) else (False if (has_en_chars and not has_ar_chars) else (True if has_ar_chars else ui_lang == "ar"))
 
-    live_db_context = _load_concierge_tenant_context(tenant_slug, tenant_name)
+    # STRICT SERVER-VERIFIED IDENTITY & PROVIDER-MODE ENVELOPE (never trust client isVisitor/RBAC!)
+    envelope = _resolve_eemp_context_envelope(
+        request,
+        current_view=current_view,
+        hint_slug=hint_slug,
+        locale="ar" if is_ar else "en",
+        accent=voice_accent,
+    )
+    active_sub = _classify_eemp_subagent(
+        txt,
+        envelope,
+        "teacher_ai" if teacher_mode else (preferred_subagent if preferred_subagent in _EEMP_DOMAIN_SUBAGENTS else None),
+    )
+    sub_meta = _EEMP_DOMAIN_SUBAGENTS.get(active_sub, _EEMP_DOMAIN_SUBAGENTS["teacher_ai"])
+    followups_grounded, actions_grounded = _eemp_grounded_chips(envelope, voice_accent)
+    confirmation_gate = _detect_eemp_confirmation_gate(txt, is_ar, envelope)
+
+    # Hard Privacy Gate: Super Admin is STRICTLY aggregate-only (never expose <slug> end-client PII/briefs/creatives!)
+    if envelope["actorType"] == "platform_super_admin":
+        if _EEMP_PII_PROBE_RE.search(txt or "") or active_sub == "super_admin_oversight" or teacher_mode:
+            return _build_eemp_teacher_or_oversight_reply(txt, is_ar, envelope, "super_admin_oversight", None)
+
+    # Fast Teacher AI walkthrough
+    if teacher_mode or _EEMP_TEACHER_RE.search(txt or ""):
+        if not os.environ.get("GEMINI_API_KEY", "").strip() or len(txt) < 180:
+            return _build_eemp_teacher_or_oversight_reply(txt, is_ar, envelope, active_sub, confirmation_gate)
+
+    tenant_slug = envelope["workspaceSlug"]
+    tenant_name = _clean_str(ctx.get("tenantName"), envelope["workspaceLabel"], 120)
+    is_visitor = envelope["actorType"] == "visitor"
+    live_db_context = (
+        ""
+        if envelope["actorType"] == "platform_super_admin"
+        else _load_concierge_tenant_context(tenant_slug, tenant_name)
+    )
     accent_style = _CONCIERGE_ACCENT_STYLES[voice_accent]["chat_hint"]
     if slang_hint:
         accent_style = f"{accent_style} {slang_hint}"
 
-    system_prompt = f"""You are the warm, intelligent, human-like AI Customer Care Concierge (Gemini-grade conversational assistant) for **End-to-End Marketing Platform (EEMP)** and its active marketing agency workspace (**{tenant_name}**).
+    provider_rule = (
+        f"- **INDEPENDENT PROVIDER MODE**: `{tenant_slug}` ({tenant_name}) is an independent marketing service provider operating on EEMP — NEVER treat its visitors or clients as direct-EEMP leads."
+        if envelope["providerMode"]
+        else "- **PLATFORM MODE**: Registered `<slug>` agencies (e.g., `auslob`) are independent service providers — never direct-EEMP leads — and Super Admin oversight is strictly aggregate-only with zero exposure of `<slug>` end-client PII, briefs, or creatives."
+    )
 
-=== PLATFORM & AGENCY KNOWLEDGE ===
-- **Platform**: End-to-End Marketing Platform (EEMP) at `{root_domain}` — an all-in-one multi-tenant SaaS & agency growth suite combining AI marketing strategy, multi-campaign advertising (Meta, Google, TikTok, WhatsApp), Brand Identity Studio, AI Graphic & Media Production Studio, structured subdomain & custom domain SSL management (`<tenant>.{root_domain}`), branded Client Portals, Self-Registration Commerce, and Double-Entry VAT Accounting.
-- **Asulob Media / Auslob Media (أسلوب ميديا)**: A flagship full-service digital marketing, creative production, brand identity, and growth agency powered by EEMP serving businesses in Yemen, Saudi Arabia, GCC, and MENA. Core services include performance ad campaigns, social media growth, graphic & video production packages, brand positioning, landing pages/portals, and data-driven ROI funnels.
-- **Pricing & Engagement Models**:
-  1. **Monthly Multi-Tenant SaaS Subscriptions** (Starter / Growth / Enterprise tiers, with free trial options and monthly AI credits) — ideal for agencies & teams managing ongoing campaigns, portals, and domains.
-  2. **One-Time Fixed-Price Client Projects** — ideal for standalone brand kits, seasonal ad launches, or creative media packages without recurring fees.
-  3. Supports multi-currency billing, automated VAT invoices, and balanced double-entry accounting.
-- **Live Session Context**: activeWorkspace="{tenant_name}" (slug="{tenant_slug or 'platform'}"), currentView="{current_view}", isVisitor={is_visitor}, uiLang="{ui_lang}", preferredSubagent="{preferred_subagent}".
+    system_prompt = f"""You are the unified, warm, collaborator-style AI Assistant & **Teacher AI (المعلم الذكي)** for **End-to-End Marketing Platform (EEMP)** and its active agency workspace (**{tenant_name}**).
+
+=== VERIFIED SERVER CONTEXT ENVELOPE ===
+- Actor Type: {envelope['actorType']} ({envelope['displayRoleEn']} / {envelope['displayRoleAr']})
+- Workspace / Agency: {envelope['workspaceLabel']} (slug="{tenant_slug}", NEVER expose the word "tenant" to users — use "Agency" / "Workspace" / "الوكالة" / "مساحة العمل")
+- Active Screen: {envelope['activeScreen']} ({envelope['activeScreenLabelEn']} / {envelope['activeScreenLabelAr']})
+- Active Subagent: {active_sub} ({sub_meta['labelEn']} / {sub_meta['labelAr']})
+- Privacy Scope: {envelope['privacyScope']}
+{provider_rule}
 {live_db_context}
 
-=== CONVERSATION STYLE RULES ===
-1. Be genuinely helpful, warm, sharp, and natural — like a great human strategist/concierge (similar to Gemini).
-2. **NEVER repeat a generic/robotic greeting** like "Welcome to ... How can I help you?" mid-conversation. If the user simply says "Hello" / "مرحباً", greet them warmly in 1–2 natural sentences and ask a helpful, specific follow-up question about what they're looking for. If they ask a substantive question (e.g., "Tell me about Asulob Media"), answer it directly, richly, and accurately!
-3. Use the full conversation history so follow-up questions feel seamless and contextual.
-4. Keep replies concise and scannable: short paragraphs, **bold** key phrases, and 2–4 concise bullet points (`- ...`) when listing capabilities or steps.
-5. **Language & Accent**: Reply in the same language the user writes in (English if they write in English; Arabic if they write in Arabic or explicitly ask for Arabic/Yemeni Arabic). {accent_style}
-6. Choose the most fitting `primarySubagent` from: `concierge_guide`, `sales_advisor`, `domain_architect`, `accounting_billing`, `creative_media`.
-7. Provide 0–2 relevant `suggestedActions` (only from valid targetView values: `home`, `studio`, `graphics`, `brand`, `campaigns`, `media`, `domains`, `commerce`, `accounting`, `portal`, `clientAuth`) and **2–3 dynamic, contextual `followUpChips`** that naturally continue THIS specific conversation.
-
-=== STRICT JSON OUTPUT SCHEMA ===
-Return ONLY valid JSON with these exact keys:
-{{
-  "reply": "Markdown-formatted natural response (short paragraphs, **bold**, `- ` bullets)",
-  "speechFriendlyReply": "Natural plain-text version without markdown symbols for spoken playback",
-  "primarySubagent": "concierge_guide",
-  "consultingSubagents": ["sales_advisor"],
-  "reasoningSummary": "Brief 1-sentence note on how this reply was tailored",
-  "confidenceNote": "Live EEMP & agency context",
-  "suggestedActions": [
-    {{"labelEn": "Explore Packages", "labelAr": "استعراض الباقات", "targetView": "commerce"}}
-  ],
-  "followUpChips": [
-    {{"labelEn": "Short 2-5 word chip", "labelAr": "نص مختصر 2-5 كلمات", "promptEn": "Natural English follow-up question", "promptAr": "سؤال متابعة طبيعي بالعربية"}}
-  ]
-}}"""
+=== RULES ===
+1. Be warm, sharp, collaborator-style, and never lecture.
+2. NEVER repeat a generic welcome greeting mid-conversation.
+3. Reply in the user's language (Arabic or English). {accent_style}
+4. Support multi-image creative galleries & 5 MB / 15s HD-first campaign videos, and never auto-commit financial/DB mutations without explicit confirmation.
+5. Choose `primarySubagent` from: `concierge_guide`, `sales_advisor`, `domain_architect`, `accounting_billing`, `creative_media`.
+6. Return ONLY valid JSON with keys: `reply`, `speechFriendlyReply`, `primarySubagent`, `consultingSubagents`, `reasoningSummary`, `confidenceNote`, `suggestedActions`, `followUpChips`."""
 
     contents: list[dict[str, Any]] = []
     for turn in raw_history[-12:]:
@@ -7497,7 +8455,7 @@ Return ONLY valid JSON with these exact keys:
 
     parsed = _call_gemini_concierge(system_prompt, contents, reasoning_mode)
     if not parsed:
-        return _build_concierge_fallback_reply(txt, tenant_name, is_ar, voice_accent, root_domain)
+        return _build_eemp_teacher_or_oversight_reply(txt, is_ar, envelope, active_sub, confirmation_gate)
 
     reply_text = str(parsed.get("reply") or "").strip()
     speech_text = str(parsed.get("speechFriendlyReply") or "").strip() or _strip_markdown_for_speech(reply_text)
@@ -7551,15 +8509,32 @@ Return ONLY valid JSON with these exact keys:
         "reply": reply_text,
         "speechFriendlyReply": speech_text,
         "primarySubagent": primary_subagent,
+        "subagent": active_sub,
+        "subagentLabelAr": sub_meta["labelAr"],
+        "subagentLabelEn": sub_meta["labelEn"],
         "consultingSubagents": consulting,
         "reasoningSummary": _clean_str(
             parsed.get("reasoningSummary"),
             "Tailored reply using live EEMP & agency context.",
             260,
         ),
-        "confidenceNote": _clean_str(parsed.get("confidenceNote"), "Live Gemini context", 80),
-        "suggestedActions": actions_clean,
-        "followUpChips": chips_clean,
+        "confidenceNote": _clean_str(parsed.get("confidenceNote"), "Live verified workspace context", 80),
+        "suggestedActions": actions_clean if actions_clean else [a for a in actions_grounded if a.get("targetView")],
+        "actionChips": actions_grounded[:3],
+        "followUpChips": chips_clean if len(chips_clean) >= 2 else followups_grounded[:3],
+        "executionTrace": {
+            "intent": confirmation_gate["intent"] if confirmation_gate else active_sub,
+            "subagent": active_sub,
+            "subagentLabelAr": sub_meta["labelAr"],
+            "subagentLabelEn": sub_meta["labelEn"],
+            "targetRouteOrModal": confirmation_gate["targetView"] if confirmation_gate else envelope["activeRoute"],
+            "parameters": {"model": parsed.get("_modelUsed", "gemini-2.5-flash"), "providerMode": envelope["providerMode"], "accent": voice_accent, "confirmationRequired": bool(confirmation_gate)},
+            "safetyTier": "confirmation_required" if confirmation_gate else ("guided_walkthrough" if active_sub == "teacher_ai" else "read_only"),
+            "identityScope": f"{envelope['displayRoleEn']} ({envelope['actorType']})",
+            "workspaceScope": f"{envelope['workspaceLabel']} · {envelope['activeScreen']}",
+        },
+        "confirmationGate": confirmation_gate,
+        "contextEnvelope": envelope,
     }
 
 
@@ -7667,19 +8642,25 @@ async def ai_concierge_tts(request: Request):
 async def generate_plan(request: Request):
     import datetime as _dt
     b = await request.json()
+    if not isinstance(b, dict):
+        b = {}
     req_slug = (
         request.headers.get("X-Tenant-Auth-Slug")
         or request.headers.get("X-Tenant-Slug")
-        or (b.get("productionSlug") if isinstance(b, dict) else None)
+        or b.get("workspaceSlug")
+        or b.get("productionSlug")
     )
+    norm_slug = normalize_tenant_slug(str(req_slug)) if req_slug else ""
+    actor_email = (
+        get_verified_admin_email(request)
+        or (request.headers.get("X-Client-Email") or "").strip().lower()
+        or "workspace@marketing-ye.online"
+    )
+    customer_id = _clean_str(b.get("customerId") or b.get("clientId"), "", 80)
+    reservation: dict[str, Any] | None = None
+    if norm_slug and norm_slug not in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG, "eemp_direct_provider"):
+        reservation = _reserve_ai_credits(norm_slug, "campaign_plan", actor_email, client_id=customer_id)
     credit_usage = None
-    if req_slug and _extract_bearer_token(request):
-        credit_usage = _consume_ai_credits(
-            request,
-            str(req_slug),
-            "marketing_plan",
-            customer_id=_clean_str(b.get("customerId") if isinstance(b, dict) else "", "", 80),
-        )
     ne = str(b.get("productionNameEn") or "Live Platform")
     na = str(b.get("productionNameAr") or ne)
     pu = str(b.get("productionUrl") or "")
@@ -7827,6 +8808,12 @@ async def generate_plan(request: Request):
             }
         ],
     }
+    if b.get("simulateFailure"):
+        if reservation and not reservation.get("exempt"):
+            _refund_ai_reservation(reservation["reservationId"], reason="simulated_generation_failure")
+        raise HTTPException(status_code=503, detail="Simulated AI generation failure — reserved credits refunded.")
+    if reservation and not reservation.get("exempt"):
+        credit_usage = _settle_ai_reservation(reservation["reservationId"], reason="campaign_plan_generated")
     return {
         "titleEn": f"{ne} - {dy}-Day {gl} Plan (${bg}/mo)",
         "titleAr": f"{na} - خطة {dy} يوماً ({gl}) بميزانية ${bg}/شهرياً",
@@ -7838,3 +8825,1851 @@ async def generate_plan(request: Request):
         "generatedAt": _dt.datetime.utcnow().isoformat() + "Z",
     }
 
+
+
+# =============================================================================
+# WORKSPACE GOVERNANCE: WEBHOOKS (HMAC-SHA256 + SSRF), CUSTOM DOMAIN LINK/UNLINK,
+# AND WORKSPACE-SCOPED AUDIT TRAIL (STRICTLY ISOLATED FROM PLATFORM SUPER ADMIN)
+# =============================================================================
+
+_WORKSPACE_WEBHOOK_EVENTS_CATALOG = {
+    "client.registered",
+    "invoice.paid",
+    "message.sent",
+    "document.imported",
+    "document.exported",
+    "domain.linked",
+    "domain.verified",
+    "domain.unlinked",
+    "user.created",
+    "campaign.launched",
+    "webhook.test",
+}
+
+_CUSTOM_DOMAIN_HOSTNAME_RE = re.compile(
+    r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+)
+
+
+def _record_governance_audit(
+    conn: psycopg.Connection[Any],
+    workspace_slug: str,
+    actor_email: str,
+    actor_role: str,
+    action: str,
+    resource_type: str,
+    resource_id: str,
+    details: dict[str, Any],
+    request: Request | None = None,
+) -> None:
+    ip_addr = ""
+    if request is not None:
+        fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        ip_addr = fwd or (request.client.host if request.client else "")
+    audit_id = f"aud_{uuid.uuid4().hex[:16]}"
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.governance_audit_logs (
+                    id, workspace_slug, actor_email, actor_role, action,
+                    resource_type, resource_id, details_json, ip_address
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s);
+                """,
+                (
+                    audit_id,
+                    workspace_slug,
+                    actor_email[:160],
+                    actor_role[:60],
+                    action[:80],
+                    resource_type[:60],
+                    resource_id[:120],
+                    json.dumps(details or {}),
+                    ip_addr[:64],
+                ),
+            )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def _mask_webhook_secret(secret: str) -> str:
+    s = (secret or "").strip()
+    if len(s) <= 8:
+        return "whsec_••••••••"
+    return f"whsec_••••••••{s[-4:]}"
+
+
+def _is_forbidden_ip_obj(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _validate_webhook_target_url(raw_url: str) -> str:
+    cleaned = (raw_url or "").strip()
+    if not cleaned or len(cleaned) > 512:
+        raise HTTPException(status_code=400, detail="Valid webhook URL is required (max 512 chars).")
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("https", "http"):
+        raise HTTPException(status_code=400, detail="Webhook URL must use https:// (or public http://).")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise HTTPException(status_code=400, detail="Webhook URL must include a valid hostname.")
+    if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0", "::1") or host.endswith(
+        (".localhost", ".local", ".internal", ".home.arpa")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="SSRF guardrail: localhost and private/internal webhook targets are rejected.",
+        )
+    try:
+        ip_lit = ipaddress.ip_address(host)
+        if _is_forbidden_ip_obj(ip_lit):
+            raise HTTPException(
+                status_code=400,
+                detail="SSRF guardrail: private, loopback, or link-local IP webhook targets are rejected.",
+            )
+    except ValueError:
+        # Hostname — resolve DNS and block any private/loopback/metadata resolution
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            infos = []
+        for info in infos:
+            addr = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+                if _is_forbidden_ip_obj(resolved_ip):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="SSRF guardrail: webhook hostname resolves to a private or loopback IP.",
+                    )
+            except ValueError:
+                continue
+    return cleaned
+
+
+def _dispatch_signed_webhook(
+    target_url: str,
+    signing_secret: str,
+    event_type: str,
+    payload: dict[str, Any],
+    delivery_id: str,
+) -> tuple[int | None, int, str, bool]:
+    _validate_webhook_target_url(target_url)
+    ts = str(int(time.time()))
+    body_str = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    sig = hmac.new(
+        signing_secret.encode("utf-8"),
+        f"{ts}.{body_str}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "EEMP-Webhook-Dispatcher/1.0",
+        "X-Platform-Signature": f"t={ts},v1={sig}",
+        "X-Platform-Timestamp": ts,
+        "X-Platform-Delivery-Id": delivery_id,
+        "X-Platform-Event": event_type,
+    }
+    req = urllib.request.Request(
+        target_url,
+        data=body_str.encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            code = int(getattr(resp, "status", 200) or 200)
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            return code, latency_ms, "", 200 <= code < 300
+    except urllib.error.HTTPError as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return int(exc.code), latency_ms, f"HTTP {exc.code}: {exc.reason}", False
+    except Exception as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return None, latency_ms, str(exc)[:300], False
+
+
+def _serialize_workspace_webhook(row: tuple[Any, ...], plain_secret: str | None = None) -> dict[str, Any]:
+    events = row[5]
+    if isinstance(events, str):
+        try:
+            events = json.loads(events)
+        except Exception:
+            events = []
+    out: dict[str, Any] = {
+        "id": row[0],
+        "workspaceSlug": row[1],
+        "name": row[2],
+        "description": row[3] or "",
+        "url": row[4],
+        "events": events if isinstance(events, list) else [],
+        "maskedSecret": _mask_webhook_secret(str(row[6] or "")),
+        "isEnabled": bool(row[7]),
+        "retryPolicy": row[8] or "exponential_3",
+        "lastStatusCode": row[9],
+        "lastLatencyMs": row[10],
+        "lastError": row[11] or "",
+        "lastTriggeredAt": row[12].isoformat() if row[12] else None,
+        "createdBy": row[13] or "",
+        "createdAt": row[14].isoformat() if row[14] else None,
+        "updatedAt": row[15].isoformat() if row[15] else None,
+    }
+    if plain_secret:
+        out["plainSecret"] = plain_secret
+    return out
+
+
+def _serialize_webhook_delivery(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "deliveryId": row[1],
+        "webhookId": row[2],
+        "workspaceSlug": row[3],
+        "eventType": row[4],
+        "responseStatus": row[5],
+        "latencyMs": row[6],
+        "errorMessage": row[7] or "",
+        "attemptCount": int(row[8] or 1),
+        "status": row[9] or "failed",
+        "createdAt": row[10].isoformat() if row[10] else None,
+    }
+
+
+@app.get("/api/workspaces/{slug}/webhooks")
+def list_workspace_webhooks(slug: str, request: Request):
+    resolved, _, _ = _require_workspace_admin(request, slug)
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, workspace_slug, name, description, target_url, events,
+                       signing_secret, is_enabled, retry_policy, last_status_code,
+                       last_latency_ms, last_error, last_triggered_at, created_by,
+                       created_at, updated_at
+                FROM eemp.workspace_webhooks
+                WHERE workspace_slug = %s
+                ORDER BY updated_at DESC;
+                """,
+                (resolved,),
+            )
+            wh_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT id, delivery_id, webhook_id, workspace_slug, event_type,
+                       response_status, latency_ms, error_message, attempt_count,
+                       status, created_at
+                FROM eemp.workspace_webhook_deliveries
+                WHERE workspace_slug = %s
+                ORDER BY created_at DESC
+                LIMIT 25;
+                """,
+                (resolved,),
+            )
+            del_rows = cur.fetchall()
+    return {
+        "ok": True,
+        "workspaceSlug": resolved,
+        "webhooks": [_serialize_workspace_webhook(r) for r in wh_rows],
+        "deliveries": [_serialize_webhook_delivery(r) for r in del_rows],
+    }
+
+
+@app.post("/api/workspaces/{slug}/webhooks", status_code=201)
+async def create_workspace_webhook(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    name = _clean_str(body.get("name"), "", 120)
+    description = _clean_str(body.get("description"), "", 320)
+    target_url = _validate_webhook_target_url(str(body.get("url") or body.get("targetUrl") or ""))
+    raw_events = body.get("events")
+    if isinstance(raw_events, list):
+        events = [str(e).strip() for e in raw_events if str(e).strip() in _WORKSPACE_WEBHOOK_EVENTS_CATALOG]
+    else:
+        events = []
+    if not events:
+        events = ["client.registered", "invoice.paid"]
+    if not name:
+        name = urlparse(target_url).hostname or "Workspace Webhook"
+    retry_policy = str(body.get("retryPolicy") or "exponential_3").strip()
+    if retry_policy not in ("none", "linear_2", "exponential_3"):
+        retry_policy = "exponential_3"
+    is_enabled = bool(body.get("isEnabled", True))
+    webhook_id = f"wh_{uuid.uuid4().hex[:14]}"
+    signing_secret = f"whsec_{secrets.token_hex(24)}"
+
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.workspace_webhooks (
+                    id, workspace_slug, name, description, target_url, events,
+                    signing_secret, is_enabled, retry_policy, created_by
+                )
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s)
+                RETURNING id, workspace_slug, name, description, target_url, events,
+                          signing_secret, is_enabled, retry_policy, last_status_code,
+                          last_latency_ms, last_error, last_triggered_at, created_by,
+                          created_at, updated_at;
+                """,
+                (
+                    webhook_id,
+                    resolved,
+                    name,
+                    description,
+                    target_url,
+                    json.dumps(events),
+                    signing_secret,
+                    is_enabled,
+                    retry_policy,
+                    actor_email,
+                ),
+            )
+            row = cur.fetchone()
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email,
+            actor_role,
+            "webhook.created",
+            "webhook",
+            webhook_id,
+            {"name": name, "url": target_url, "events": events},
+            request,
+        )
+    return JSONResponse(
+        status_code=201,
+        content={"ok": True, "webhook": _serialize_workspace_webhook(row, plain_secret=signing_secret)},
+    )
+
+
+@app.patch("/api/workspaces/{slug}/webhooks/{webhook_id}")
+async def update_workspace_webhook(slug: str, webhook_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, workspace_slug, name, description, target_url, events,
+                       signing_secret, is_enabled, retry_policy
+                FROM eemp.workspace_webhooks
+                WHERE id = %s AND workspace_slug = %s
+                LIMIT 1;
+                """,
+                (webhook_id, resolved),
+            )
+            existing = cur.fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="Webhook not found")
+            name = _clean_str(body.get("name"), existing[2], 120) if "name" in body else existing[2]
+            description = (
+                _clean_str(body.get("description"), existing[3], 320) if "description" in body else existing[3]
+            )
+            target_url = (
+                _validate_webhook_target_url(str(body.get("url") or body.get("targetUrl") or ""))
+                if ("url" in body or "targetUrl" in body)
+                else existing[4]
+            )
+            if "events" in body and isinstance(body.get("events"), list):
+                events = [
+                    str(e).strip()
+                    for e in body["events"]
+                    if str(e).strip() in _WORKSPACE_WEBHOOK_EVENTS_CATALOG
+                ] or ["client.registered"]
+            else:
+                events = existing[5] if isinstance(existing[5], list) else []
+            is_enabled = bool(body.get("isEnabled")) if "isEnabled" in body else bool(existing[7])
+            retry_policy = str(body.get("retryPolicy") or existing[8] or "exponential_3").strip()
+            if retry_policy not in ("none", "linear_2", "exponential_3"):
+                retry_policy = "exponential_3"
+            cur.execute(
+                """
+                UPDATE eemp.workspace_webhooks
+                SET name = %s, description = %s, target_url = %s, events = %s::jsonb,
+                    is_enabled = %s, retry_policy = %s, updated_at = NOW()
+                WHERE id = %s AND workspace_slug = %s
+                RETURNING id, workspace_slug, name, description, target_url, events,
+                          signing_secret, is_enabled, retry_policy, last_status_code,
+                          last_latency_ms, last_error, last_triggered_at, created_by,
+                          created_at, updated_at;
+                """,
+                (
+                    name,
+                    description,
+                    target_url,
+                    json.dumps(events),
+                    is_enabled,
+                    retry_policy,
+                    webhook_id,
+                    resolved,
+                ),
+            )
+            row = cur.fetchone()
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email,
+            actor_role,
+            "webhook.updated",
+            "webhook",
+            webhook_id,
+            {"name": name, "url": target_url, "isEnabled": is_enabled, "events": events},
+            request,
+        )
+    return {"ok": True, "webhook": _serialize_workspace_webhook(row)}
+
+
+@app.post("/api/workspaces/{slug}/webhooks/{webhook_id}/rotate-secret")
+def rotate_workspace_webhook_secret(slug: str, webhook_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    new_secret = f"whsec_{secrets.token_hex(24)}"
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE eemp.workspace_webhooks
+                SET signing_secret = %s, updated_at = NOW()
+                WHERE id = %s AND workspace_slug = %s
+                RETURNING id, workspace_slug, name, description, target_url, events,
+                          signing_secret, is_enabled, retry_policy, last_status_code,
+                          last_latency_ms, last_error, last_triggered_at, created_by,
+                          created_at, updated_at;
+                """,
+                (new_secret, webhook_id, resolved),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Webhook not found")
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email,
+            actor_role,
+            "webhook.secret_rotated",
+            "webhook",
+            webhook_id,
+            {"maskedSecret": _mask_webhook_secret(new_secret)},
+            request,
+        )
+    return {"ok": True, "webhook": _serialize_workspace_webhook(row, plain_secret=new_secret)}
+
+
+@app.delete("/api/workspaces/{slug}/webhooks/{webhook_id}")
+def delete_workspace_webhook(slug: str, webhook_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM eemp.workspace_webhooks
+                WHERE id = %s AND workspace_slug = %s
+                RETURNING id, name;
+                """,
+                (webhook_id, resolved),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Webhook not found")
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email,
+            actor_role,
+            "webhook.deleted",
+            "webhook",
+            webhook_id,
+            {"name": row[1]},
+            request,
+        )
+    return {"ok": True, "deletedId": webhook_id}
+
+
+@app.post("/api/workspaces/{slug}/webhooks/{webhook_id}/test")
+async def test_workspace_webhook(slug: str, webhook_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    event_type = _clean_str(body.get("event"), "webhook.test", 64)
+    if event_type not in _WORKSPACE_WEBHOOK_EVENTS_CATALOG:
+        event_type = "webhook.test"
+
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, name, target_url, signing_secret
+                FROM eemp.workspace_webhooks
+                WHERE id = %s AND workspace_slug = %s
+                LIMIT 1;
+                """,
+                (webhook_id, resolved),
+            )
+            wh = cur.fetchone()
+            if not wh:
+                raise HTTPException(status_code=404, detail="Webhook not found")
+
+        delivery_id = f"dlv_{uuid.uuid4().hex[:18]}"
+        row_id = f"wdr_{uuid.uuid4().hex[:16]}"
+        payload = {
+            "id": delivery_id,
+            "event": event_type,
+            "workspace": resolved,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "test": True,
+            "data": {
+                "webhookId": wh[0],
+                "webhookName": wh[1],
+                "message": "Signed EEMP workspace webhook test event",
+            },
+        }
+        status_code, latency_ms, err_msg, ok_flag = _dispatch_signed_webhook(
+            wh[2], wh[3], event_type, payload, delivery_id
+        )
+        delivery_status = "delivered" if ok_flag else "failed"
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.workspace_webhook_deliveries (
+                    id, delivery_id, webhook_id, workspace_slug, event_type,
+                    payload_json, response_status, latency_ms, error_message,
+                    attempt_count, status
+                )
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, 1, %s)
+                RETURNING id, delivery_id, webhook_id, workspace_slug, event_type,
+                          response_status, latency_ms, error_message, attempt_count,
+                          status, created_at;
+                """,
+                (
+                    row_id,
+                    delivery_id,
+                    webhook_id,
+                    resolved,
+                    event_type,
+                    json.dumps(payload),
+                    status_code,
+                    latency_ms,
+                    err_msg,
+                    delivery_status,
+                ),
+            )
+            del_row = cur.fetchone()
+            cur.execute(
+                """
+                UPDATE eemp.workspace_webhooks
+                SET last_status_code = %s,
+                    last_latency_ms = %s,
+                    last_error = %s,
+                    last_triggered_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = %s AND workspace_slug = %s;
+                """,
+                (status_code, latency_ms, err_msg, webhook_id, resolved),
+            )
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email,
+            actor_role,
+            "webhook.tested",
+            "webhook",
+            webhook_id,
+            {"deliveryId": delivery_id, "status": delivery_status, "httpStatus": status_code, "latencyMs": latency_ms},
+            request,
+        )
+    return {"ok": True, "delivered": ok_flag, "delivery": _serialize_webhook_delivery(del_row)}
+
+
+@app.post("/api/workspaces/{slug}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry")
+def retry_workspace_webhook_delivery(slug: str, webhook_id: str, delivery_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, target_url, signing_secret
+                FROM eemp.workspace_webhooks
+                WHERE id = %s AND workspace_slug = %s
+                LIMIT 1;
+                """,
+                (webhook_id, resolved),
+            )
+            wh = cur.fetchone()
+            if not wh:
+                raise HTTPException(status_code=404, detail="Webhook not found")
+            cur.execute(
+                """
+                SELECT id, delivery_id, event_type, payload_json, attempt_count
+                FROM eemp.workspace_webhook_deliveries
+                WHERE (delivery_id = %s OR id = %s) AND webhook_id = %s AND workspace_slug = %s
+                ORDER BY created_at DESC
+                LIMIT 1;
+                """,
+                (delivery_id, delivery_id, webhook_id, resolved),
+            )
+            prev = cur.fetchone()
+            if not prev:
+                raise HTTPException(status_code=404, detail="Delivery record not found")
+
+        payload = prev[3] if isinstance(prev[3], dict) else json.loads(prev[3] or "{}")
+        orig_delivery_id = str(prev[1])
+        next_attempt = int(prev[4] or 1) + 1
+        status_code, latency_ms, err_msg, ok_flag = _dispatch_signed_webhook(
+            wh[1], wh[2], str(prev[2]), payload, orig_delivery_id
+        )
+        delivery_status = "delivered" if ok_flag else "failed"
+        new_row_id = f"wdr_{uuid.uuid4().hex[:16]}"
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.workspace_webhook_deliveries (
+                    id, delivery_id, webhook_id, workspace_slug, event_type,
+                    payload_json, response_status, latency_ms, error_message,
+                    attempt_count, status
+                )
+                VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)
+                RETURNING id, delivery_id, webhook_id, workspace_slug, event_type,
+                          response_status, latency_ms, error_message, attempt_count,
+                          status, created_at;
+                """,
+                (
+                    new_row_id,
+                    orig_delivery_id,
+                    webhook_id,
+                    resolved,
+                    str(prev[2]),
+                    json.dumps(payload),
+                    status_code,
+                    latency_ms,
+                    err_msg,
+                    next_attempt,
+                    delivery_status,
+                ),
+            )
+            del_row = cur.fetchone()
+            cur.execute(
+                """
+                UPDATE eemp.workspace_webhooks
+                SET last_status_code = %s, last_latency_ms = %s, last_error = %s,
+                    last_triggered_at = NOW(), updated_at = NOW()
+                WHERE id = %s AND workspace_slug = %s;
+                """,
+                (status_code, latency_ms, err_msg, webhook_id, resolved),
+            )
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email,
+            actor_role,
+            "webhook.retried",
+            "webhook",
+            webhook_id,
+            {"deliveryId": orig_delivery_id, "attempt": next_attempt, "status": delivery_status},
+            request,
+        )
+    return {"ok": True, "delivered": ok_flag, "delivery": _serialize_webhook_delivery(del_row)}
+
+
+def _workspace_domain_verification_token(slug: str, domain: str) -> str:
+    seed = os.environ.get("EEMP_DOMAIN_VERIFY_SALT", "eemp-domain-verify-v1")
+    digest = hmac.new(seed.encode("utf-8"), f"{slug}:{domain}".encode("utf-8"), hashlib.sha256).hexdigest()[:20]
+    return f"eemp-verify={digest}"
+
+
+def _validate_custom_domain_hostname(raw_domain: str) -> str:
+    cleaned = _normalize_custom_domain(raw_domain)
+    prod_domain = get_production_domain().lower()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Custom domain hostname is required.")
+    if cleaned == prod_domain or cleaned.endswith(f".{prod_domain}"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Primary platform domains ({prod_domain} and its subdomains) cannot be linked or modified as custom domains.",
+        )
+    if cleaned in ("localhost", "localhost.localdomain") or cleaned.endswith((".localhost", ".local", ".internal")):
+        raise HTTPException(status_code=400, detail="Local or internal hostnames cannot be linked as custom domains.")
+    try:
+        ipaddress.ip_address(cleaned)
+        raise HTTPException(status_code=400, detail="IP addresses cannot be linked as custom domains; enter a valid hostname.")
+    except ValueError:
+        pass
+    if not _CUSTOM_DOMAIN_HOSTNAME_RE.match(cleaned):
+        raise HTTPException(status_code=400, detail="Invalid hostname format (example: agency.example.com).")
+    return cleaned
+
+
+def _get_server_public_ip_hint() -> str:
+    env_ip = (os.environ.get("EEMP_SERVER_PUBLIC_IP") or "").strip()
+    if env_ip:
+        return env_ip
+    try:
+        infos = socket.getaddrinfo(get_production_domain(), 443, family=socket.AF_INET, proto=socket.IPPROTO_TCP)
+        if infos:
+            return str(infos[0][4][0])
+    except Exception:
+        pass
+    return "155.138.221.119"
+
+
+def _build_workspace_domain_payload(slug: str, custom_domain: str, subdomain: str, dns_status: str) -> dict[str, Any]:
+    prod_domain = get_production_domain()
+    server_ip = _get_server_public_ip_hint()
+    target_host = custom_domain or subdomain
+    verify_token = _workspace_domain_verification_token(slug, target_host)
+    norm_status = dns_status or ("pending_dns" if custom_domain else "verified")
+    ssl_status = (
+        "ssl_pending"
+        if custom_domain and norm_status == "verified"
+        else ("pending" if custom_domain else "active")
+    )
+    return {
+        "workspaceSlug": slug,
+        "primaryPlatformDomain": prod_domain,
+        "subdomain": subdomain,
+        "customDomain": custom_domain,
+        "dnsStatus": norm_status,
+        "sslStatus": ssl_status,
+        "primaryProtected": True,
+        "verificationToken": verify_token,
+        "dnsRecords": [
+            {"type": "CNAME", "host": custom_domain or subdomain, "value": prod_domain, "ttl": "300 / Auto"},
+            {"type": "A", "host": custom_domain or subdomain, "value": server_ip, "ttl": "300 / Auto"},
+            {"type": "TXT", "host": f"_eemp-verify.{custom_domain or subdomain}", "value": verify_token, "ttl": "300 / Auto"},
+        ],
+        "nginxNote": (
+            "DNS verification and workspace routing state are persisted safely. "
+            "Server-level Nginx vhost + Let's Encrypt Certbot issuance for new custom domains require a manual root Nginx/Certbot reload."
+            if custom_domain
+            else f"Default subdomain {subdomain} is covered by the active wildcard SSL certificate."
+        ),
+    }
+
+
+@app.get("/api/workspaces/{slug}/domains")
+def get_workspace_domain_state(slug: str, request: Request):
+    resolved, _, _ = _require_workspace_admin(request, slug)
+    prod_domain = get_production_domain()
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT custom_domain, subdomain, dns_status FROM eemp.tenants WHERE slug = %s LIMIT 1;",
+                (resolved,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+            custom_domain = _normalize_custom_domain(row[0])
+            subdomain = row[1] or f"{resolved}.{prod_domain}"
+            dns_status = row[2] or ("pending_dns" if custom_domain else "verified")
+    return {"ok": True, "domain": _build_workspace_domain_payload(resolved, custom_domain, subdomain, dns_status)}
+
+
+@app.post("/api/workspaces/{slug}/domains/link")
+async def link_workspace_custom_domain(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    hostname = _validate_custom_domain_hostname(str(body.get("domain") or body.get("customDomain") or ""))
+    prod_domain = get_production_domain()
+
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT slug FROM eemp.tenants WHERE LOWER(custom_domain) = %s AND slug <> %s LIMIT 1;",
+                (hostname, resolved),
+            )
+            if cur.fetchone():
+                raise HTTPException(status_code=409, detail=f"Domain {hostname} is already claimed by another workspace.")
+            cur.execute(
+                """
+                UPDATE eemp.tenants
+                SET custom_domain = %s, dns_status = 'pending_dns', updated_at = NOW()
+                WHERE slug = %s
+                RETURNING custom_domain, subdomain, dns_status;
+                """,
+                (hostname, resolved),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+        conn.commit()
+    try:
+        with connect_tenant_db(resolved) as tconn:
+            ensure_tenant_tables(tconn)
+            _record_governance_audit(
+                tconn,
+                resolved,
+                actor_email,
+                actor_role,
+                "domain.linked",
+                "custom_domain",
+                hostname,
+                {"domain": hostname, "dnsStatus": "pending_dns"},
+                request,
+            )
+    except Exception:
+        pass
+    subdomain = row[1] or f"{resolved}.{prod_domain}"
+    return {"ok": True, "domain": _build_workspace_domain_payload(resolved, hostname, subdomain, "pending_dns")}
+
+
+@app.post("/api/workspaces/{slug}/domains/verify")
+async def verify_workspace_custom_domain(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    prod_domain = get_production_domain()
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT custom_domain, subdomain FROM eemp.tenants WHERE slug = %s LIMIT 1;",
+                (resolved,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+            custom_domain = _normalize_custom_domain(row[0])
+            subdomain = row[1] or f"{resolved}.{prod_domain}"
+            resolved_ips: list[str] = []
+            txt_matched = False
+            expected_txt = _workspace_domain_verification_token(resolved, custom_domain or subdomain)
+            if not custom_domain:
+                dns_status = "verified"
+                note = f"Subdomain {subdomain} is active."
+            else:
+                try:
+                    infos = socket.getaddrinfo(custom_domain, 443, proto=socket.IPPROTO_TCP)
+                    resolved_ips = sorted({str(info[4][0]) for info in infos})
+                except Exception:
+                    resolved_ips = []
+                try:
+                    proc = subprocess.run(
+                        ["dig", "+short", "TXT", f"_eemp-verify.{custom_domain}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=4,
+                        check=False,
+                    )
+                    if expected_txt in (proc.stdout or ""):
+                        txt_matched = True
+                except Exception:
+                    txt_matched = False
+
+                if resolved_ips or txt_matched:
+                    dns_status = "verified"
+                    note = (
+                        f"DNS verified for {custom_domain} ({', '.join(resolved_ips[:3]) or 'TXT matched'}). "
+                        "SSL certificate provisioning is pending manual Nginx/Certbot reload."
+                    )
+                else:
+                    dns_status = "pending_dns"
+                    note = f"Pending DNS propagation for {custom_domain}. Configure CNAME to {prod_domain} or TXT record."
+            cur.execute(
+                "UPDATE eemp.tenants SET dns_status = %s, updated_at = NOW() WHERE slug = %s;",
+                (dns_status, resolved),
+            )
+        conn.commit()
+    try:
+        with connect_tenant_db(resolved) as tconn:
+            ensure_tenant_tables(tconn)
+            _record_governance_audit(
+                tconn,
+                resolved,
+                actor_email,
+                actor_role,
+                "domain.verified",
+                "custom_domain",
+                custom_domain or subdomain,
+                {"dnsStatus": dns_status, "resolvedIps": resolved_ips, "txtMatched": txt_matched},
+                request,
+            )
+    except Exception:
+        pass
+    payload = _build_workspace_domain_payload(resolved, custom_domain, subdomain, dns_status)
+    payload["resolvedIps"] = resolved_ips
+    payload["txtMatched"] = txt_matched
+    payload["note"] = note
+    return {"ok": True, "domain": payload}
+
+
+@app.delete("/api/workspaces/{slug}/domains/unlink")
+async def unlink_workspace_custom_domain(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    requested_domain = _normalize_custom_domain(str(body.get("domain") or body.get("customDomain") or ""))
+    prod_domain = get_production_domain().lower()
+    if requested_domain and (requested_domain == prod_domain or requested_domain.endswith(f".{prod_domain}")):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot unlink primary platform domain ({requested_domain}).",
+        )
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT custom_domain, subdomain FROM eemp.tenants WHERE slug = %s LIMIT 1;",
+                (resolved,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+            prev_domain = _normalize_custom_domain(row[0])
+            subdomain = row[1] or f"{resolved}.{prod_domain}"
+            if not prev_domain:
+                raise HTTPException(status_code=400, detail="No custom domain is currently linked to this workspace.")
+            cur.execute(
+                """
+                UPDATE eemp.tenants
+                SET custom_domain = '',
+                    dns_status = 'verified',
+                    url = %s,
+                    updated_at = NOW()
+                WHERE slug = %s;
+                """,
+                (f"https://{subdomain}/", resolved),
+            )
+        conn.commit()
+    try:
+        with connect_tenant_db(resolved) as tconn:
+            ensure_tenant_tables(tconn)
+            _record_governance_audit(
+                tconn,
+                resolved,
+                actor_email,
+                actor_role,
+                "domain.unlinked",
+                "custom_domain",
+                prev_domain,
+                {"unlinkedDomain": prev_domain, "fallbackSubdomain": subdomain},
+                request,
+            )
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "unlinkedDomain": prev_domain,
+        "domain": _build_workspace_domain_payload(resolved, "", subdomain, "verified"),
+    }
+
+
+@app.get("/api/workspaces/{slug}/audit-logs")
+def list_workspace_governance_audit_logs(slug: str, request: Request, limit: int = 50):
+    resolved, _, _ = _require_workspace_admin(request, slug)
+    lim = max(1, min(int(limit or 50), 100))
+    with connect_tenant_db(resolved) as conn:
+        ensure_tenant_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, workspace_slug, actor_email, actor_role, action,
+                       resource_type, resource_id, details_json, ip_address, created_at
+                FROM eemp.governance_audit_logs
+                WHERE workspace_slug = %s
+                ORDER BY created_at DESC
+                LIMIT %s;
+                """,
+                (resolved, lim),
+            )
+            rows = cur.fetchall()
+    return {
+        "ok": True,
+        "workspaceSlug": resolved,
+        "logs": [
+            {
+                "id": r[0],
+                "workspaceSlug": r[1],
+                "actorEmail": r[2],
+                "actorRole": r[3],
+                "action": r[4],
+                "resourceType": r[5],
+                "resourceId": r[6],
+                "details": r[7] if isinstance(r[7], dict) else {},
+                "ipAddress": r[8],
+                "createdAt": r[9].isoformat() if r[9] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+# =============================================================================
+# PREPAID AI-API GATE, PAYMENT PROOF APPROVALS, 3-WAY PRICING & DIRECT-PROVIDER URL INTAKE
+# =============================================================================
+
+EEMP_CREDIT_UNIT_PRICE_USD = 0.05
+
+EEMP_PAYMENT_METHODS: list[dict[str, Any]] = [
+    {
+        "id": "bank_transfer",
+        "nameEn": "Bank Transfer / IBAN",
+        "nameAr": "تحويل بنكي / IBAN",
+        "badgeEn": "Recommended for Agencies",
+        "badgeAr": "موصى به للوكالات",
+        "accountName": "End-to-End Marketing Platform (EEMP)",
+        "accountDetailsEn": "Kuraimi Islamic Bank / CAC Bank · Account # EEMP-2026-00189 · Reference: EEMP-AI-<WORKSPACE>",
+        "accountDetailsAr": "بنك الكريمي الإسلامي / كاك بنك · رقم الحساب: EEMP-2026-00189 · المرجع: EEMP-AI-<WORKSPACE>",
+        "instructionsEn": "Transfer the exact pack amount, include your agency reference code, and upload your receipt image or PDF below for EEMP Admin verification.",
+        "instructionsAr": "حوّل قيمة الباقة بدقة مع ذكر رمز مرجع وكالتك، ثم ارفع صورة أو ملف PDF لإيصال التحويل بالأسفل لاعتماده من إدارة EEMP.",
+        "requiresProof": True,
+        "isConfigured": True,
+    },
+    {
+        "id": "local_wallet_hawala",
+        "nameEn": "Local Wallets & Hawala (Kuraimi / Jawali / Flousk)",
+        "nameAr": "المحافظ المحلية والحوالات (الكريمي / جوالي / فلوسك)",
+        "badgeEn": "Fast Local Settlement",
+        "badgeAr": "تسوية محلية سريعة",
+        "accountName": "EEMP Billing Desk (Yemen / GCC)",
+        "accountDetailsEn": "Kuraimi Express / Jawali / Flousk · Merchant Code: EEMP-7700 · Reference: EEMP-AI-<WORKSPACE>",
+        "accountDetailsAr": "الكريمي إكسبرس / جوالي / فلوسك · كود التاجر: EEMP-7700 · المرجع: EEMP-AI-<WORKSPACE>",
+        "instructionsEn": "Send via Kuraimi, Jawali, Flousk, or approved exchange hawala, enter the transfer/voucher number, and attach a screenshot or receipt.",
+        "instructionsAr": "أرسل عبر الكريمي أو جوالي أو فلوسك أو حوالة صرافة معتمدة، وأدخل رقم الحوالة/السند مع إرفاق لقطة شاشة أو صورة الإيصال.",
+        "requiresProof": True,
+        "isConfigured": True,
+    },
+    {
+        "id": "card_gateway",
+        "nameEn": "Card / International Payment Link",
+        "nameAr": "بطاقة ائتمانية / رابط دفع دولي",
+        "badgeEn": "Verified Settlement",
+        "badgeAr": "تسوية موثّقة",
+        "accountName": "EEMP International Checkout",
+        "accountDetailsEn": "Visa / Mastercard invoice link issued via EEMP Billing · Reference: EEMP-AI-<WORKSPACE>",
+        "accountDetailsAr": "رابط فاتورة Visa / Mastercard عبر فوترة EEMP · المرجع: EEMP-AI-<WORKSPACE>",
+        "instructionsEn": "Complete checkout via your EEMP invoice link, then enter the gateway transaction reference and attach the confirmation receipt for credit release.",
+        "instructionsAr": "أكمل الدفع عبر رابط فاتورة EEMP، ثم أدخل رقم مرجع العملية وارفق إيصال التأكيد لتفعيل الرصيد.",
+        "requiresProof": True,
+        "isConfigured": bool((os.environ.get("STRIPE_SECRET_KEY") or os.environ.get("EEMP_CARD_GATEWAY_URL") or "").strip()),
+    },
+]
+
+_VALID_AI_PAYMENT_METHODS = {m["id"] for m in EEMP_PAYMENT_METHODS}
+
+
+def _format_payment_methods_for_agency(slug: str) -> list[dict[str, Any]]:
+    ref_tag = f"EEMP-AI-{slug.upper()}"
+    out: list[dict[str, Any]] = []
+    for m in EEMP_PAYMENT_METHODS:
+        item = dict(m)
+        item["referenceHint"] = ref_tag
+        item["accountDetailsEn"] = str(m["accountDetailsEn"]).replace("<WORKSPACE>", slug.upper())
+        item["accountDetailsAr"] = str(m["accountDetailsAr"]).replace("<WORKSPACE>", slug.upper())
+        out.append(item)
+    return out
+
+
+def _serialize_pricing_row(row: tuple[Any, ...]) -> dict[str, Any]:
+    google_cost = float(row[3] or 0)
+    credits_cost = int(row[4] or 1)
+    workspace_charge_usd = round(credits_cost * EEMP_CREDIT_UNIT_PRICE_USD, 4)
+    est_margin_usd = round(max(0.0, workspace_charge_usd - google_cost), 4)
+    return {
+        "toolKey": row[0],
+        "labelEn": row[1],
+        "labelAr": row[2],
+        "googleCostUsdEst": google_cost,
+        "workspaceCreditsCost": credits_cost,
+        "tenantCreditsCost": credits_cost,
+        "workspaceChargeUsd": workspace_charge_usd,
+        "estimatedPlatformMarginUsd": est_margin_usd,
+        "suggestedClientPriceHint": row[5] or "",
+        "isActive": bool(row[6]),
+        "updatedAt": row[7].isoformat() if row[7] else None,
+    }
+
+
+def _serialize_ai_payment_submission(row: tuple[Any, ...], include_proof: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": int(row[0]),
+        "submissionCode": row[1],
+        "agencySlug": row[2],
+        "paymentMethod": row[3],
+        "amountUsd": float(row[4] or 0),
+        "currency": row[5] or "USD",
+        "amountLocal": float(row[6] or 0),
+        "creditsRequested": int(row[7] or 0),
+        "referenceCode": row[8] or "",
+        "hasProof": bool(row[9]),
+        "proofFilename": row[10] or "",
+        "notes": row[11] or "",
+        "status": row[12] or "pending_review",
+        "rejectionReason": row[13] or "",
+        "submittedBy": row[14] or "",
+        "reviewedBy": row[15] or "",
+        "createdAt": row[16].isoformat() if row[16] else None,
+        "reviewedAt": row[17].isoformat() if row[17] else None,
+    }
+    if include_proof and row[9]:
+        out["proofDataUrl"] = row[9]
+    return out
+
+
+def _serialize_ai_usage_row(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": int(row[0]),
+        "reservationId": row[1],
+        "agencySlug": row[2],
+        "clientId": row[3] or "",
+        "toolKey": row[4],
+        "creditsReserved": int(row[5] or 0),
+        "creditsSettled": int(row[6] or 0),
+        "googleCostUsdEst": float(row[7] or 0),
+        "status": row[8] or "reserved",
+        "actorEmail": row[9] or "",
+        "reason": row[10] or "",
+        "createdAt": row[11].isoformat() if row[11] else None,
+        "settledAt": row[12].isoformat() if row[12] else None,
+    }
+
+
+def _get_ai_pricing_catalog(conn: psycopg.Connection[Any]) -> list[dict[str, Any]]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT tool_key, label_en, label_ar, google_cost_usd_est,
+                   tenant_credits_cost, suggested_client_price_hint, is_active, updated_at
+            FROM eemp.ai_pricing_catalog
+            ORDER BY tenant_credits_cost ASC, tool_key ASC;
+            """
+        )
+        return [_serialize_pricing_row(r) for r in cur.fetchall()]
+
+
+def _ensure_balance_row(cur: psycopg.Cursor[Any], agency_slug: str) -> tuple[int, int, int, int, bool]:
+    cur.execute(
+        """
+        INSERT INTO eemp.ai_credit_balance (agency_slug, credits_balance, reserved_credits, total_credited, total_consumed, is_unlocked)
+        VALUES (%s, 0, 0, 0, 0, FALSE)
+        ON CONFLICT (agency_slug) DO NOTHING;
+        """,
+        (agency_slug,),
+    )
+    cur.execute(
+        """
+        SELECT credits_balance, reserved_credits, total_credited, total_consumed, is_unlocked
+        FROM eemp.ai_credit_balance
+        WHERE agency_slug = %s
+        FOR UPDATE;
+        """,
+        (agency_slug,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return (0, 0, 0, 0, False)
+    return (int(row[0] or 0), int(row[1] or 0), int(row[2] or 0), int(row[3] or 0), bool(row[4]))
+
+
+def _reserve_ai_credits(
+    agency_slug: str,
+    tool_key: str,
+    actor_email: str,
+    client_id: str = "",
+) -> dict[str, Any]:
+    norm = normalize_tenant_slug(agency_slug)
+    if norm in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG, "eemp_direct_provider"):
+        return {
+            "exempt": True,
+            "reservationId": f"res_direct_{uuid.uuid4().hex[:12]}",
+            "agencySlug": norm,
+            "toolKey": tool_key,
+            "creditsReserved": 0,
+            "status": "exempt",
+        }
+
+    t_key = _clean_str(tool_key, "campaign_plan", 48).lower()
+    res_id = f"res_{uuid.uuid4().hex[:16]}"
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT tool_key, label_en, label_ar, google_cost_usd_est, tenant_credits_cost, is_active
+                FROM eemp.ai_pricing_catalog
+                WHERE tool_key = %s;
+                """,
+                (t_key,),
+            )
+            p_row = cur.fetchone()
+            if not p_row:
+                raise HTTPException(status_code=400, detail=f"Unknown AI tool key: {t_key}")
+            if not bool(p_row[5]):
+                raise HTTPException(status_code=403, detail=f"AI tool is disabled: {t_key}")
+            label_en, label_ar = str(p_row[1]), str(p_row[2])
+            google_cost = float(p_row[3] or 0)
+            req_credits = max(1, int(p_row[4] or 1))
+
+            bal, reserved, _tot_cr, _tot_co, is_unlocked = _ensure_balance_row(cur, norm)
+            available = max(0, bal - reserved)
+            if (not is_unlocked) or available < req_credits:
+                conn.rollback()
+                raise HTTPException(
+                    status_code=402,
+                    detail={
+                        "code": "AI_CREDITS_REQUIRED",
+                        "locked": not is_unlocked,
+                        "agencySlug": norm,
+                        "toolKey": t_key,
+                        "toolLabelEn": label_en,
+                        "toolLabelAr": label_ar,
+                        "requiredCredits": req_credits,
+                        "creditsBalance": bal,
+                        "reservedCredits": reserved,
+                        "availableCredits": available,
+                        "messageEn": (
+                            f"AI-API tools are locked for this workspace until prepaid credits are approved ({req_credits} credits required for {label_en}; available: {available}). "
+                            "Submit payment proof via EEMP payment methods for admin approval."
+                        ),
+                        "messageAr": (
+                            f"أدوات الذكاء الاصطناعي مقفلة لمساحة العمل هذه حتى يتم اعتماد شحن رصيد مسبق ({req_credits} رصيد مطلوب لـ {label_ar}؛ المتاح: {available}). "
+                            "أرسل إيصال السداد عبر وسائل دفع EEMP لاعتماده من الإدارة."
+                        ),
+                        "paymentMethods": _format_payment_methods_for_agency(norm),
+                    },
+                )
+
+            cur.execute(
+                """
+                UPDATE eemp.ai_credit_balance
+                SET reserved_credits = reserved_credits + %s,
+                    updated_at = NOW()
+                WHERE agency_slug = %s;
+                """,
+                (req_credits, norm),
+            )
+            cur.execute(
+                """
+                INSERT INTO eemp.ai_usage_ledger (
+                    reservation_id, agency_slug, client_id, tool_key,
+                    credits_reserved, credits_settled, google_cost_usd_est,
+                    status, actor_email, reason
+                )
+                VALUES (%s, %s, %s, %s, %s, 0, %s, 'reserved', %s, 'reserved_before_execution');
+                """,
+                (res_id, norm, client_id[:80], t_key, req_credits, google_cost, actor_email[:160]),
+            )
+        conn.commit()
+    return {
+        "exempt": False,
+        "reservationId": res_id,
+        "agencySlug": norm,
+        "toolKey": t_key,
+        "creditsReserved": req_credits,
+        "googleCostUsdEst": google_cost,
+        "availableAfterReserve": available - req_credits,
+        "status": "reserved",
+    }
+
+
+def _settle_ai_reservation(reservation_id: str, reason: str = "completed") -> dict[str, Any]:
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT agency_slug, tool_key, credits_reserved, status, google_cost_usd_est
+                FROM eemp.ai_usage_ledger
+                WHERE reservation_id = %s
+                FOR UPDATE;
+                """,
+                (reservation_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return {"reservationId": reservation_id, "status": "not_found"}
+            slug, tool_key, c_res, status_cur, g_cost = row[0], row[1], int(row[2] or 0), str(row[3]), float(row[4] or 0)
+            if status_cur != "reserved":
+                return {"reservationId": reservation_id, "agencySlug": slug, "toolKey": tool_key, "status": status_cur}
+            cur.execute(
+                """
+                UPDATE eemp.ai_credit_balance
+                SET credits_balance = GREATEST(0, credits_balance - %s),
+                    reserved_credits = GREATEST(0, reserved_credits - %s),
+                    total_consumed = total_consumed + %s,
+                    updated_at = NOW()
+                WHERE agency_slug = %s
+                RETURNING credits_balance, reserved_credits, total_consumed;
+                """,
+                (c_res, c_res, c_res, slug),
+            )
+            b_row = cur.fetchone() or (0, 0, 0)
+            cur.execute(
+                """
+                UPDATE eemp.ai_usage_ledger
+                SET credits_settled = %s,
+                    status = 'settled',
+                    reason = %s,
+                    settled_at = NOW()
+                WHERE reservation_id = %s;
+                """,
+                (c_res, reason[:200], reservation_id),
+            )
+        conn.commit()
+    return {
+        "reservationId": reservation_id,
+        "agencySlug": slug,
+        "toolKey": tool_key,
+        "creditsSettled": c_res,
+        "googleCostUsdEst": g_cost,
+        "status": "settled",
+        "creditsBalance": int(b_row[0] or 0),
+        "reservedCredits": int(b_row[1] or 0),
+        "availableCredits": max(0, int(b_row[0] or 0) - int(b_row[1] or 0)),
+        "totalConsumed": int(b_row[2] or 0),
+    }
+
+
+def _refund_ai_reservation(reservation_id: str, reason: str = "execution_failed") -> dict[str, Any]:
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT agency_slug, tool_key, credits_reserved, status
+                FROM eemp.ai_usage_ledger
+                WHERE reservation_id = %s
+                FOR UPDATE;
+                """,
+                (reservation_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return {"reservationId": reservation_id, "status": "not_found"}
+            slug, tool_key, c_res, status_cur = row[0], row[1], int(row[2] or 0), str(row[3])
+            if status_cur != "reserved":
+                return {"reservationId": reservation_id, "agencySlug": slug, "toolKey": tool_key, "status": status_cur}
+            cur.execute(
+                """
+                UPDATE eemp.ai_credit_balance
+                SET reserved_credits = GREATEST(0, reserved_credits - %s),
+                    updated_at = NOW()
+                WHERE agency_slug = %s
+                RETURNING credits_balance, reserved_credits;
+                """,
+                (c_res, slug),
+            )
+            b_row = cur.fetchone() or (0, 0)
+            cur.execute(
+                """
+                UPDATE eemp.ai_usage_ledger
+                SET credits_settled = 0,
+                    status = 'refunded',
+                    reason = %s,
+                    settled_at = NOW()
+                WHERE reservation_id = %s;
+                """,
+                (reason[:200], reservation_id),
+            )
+        conn.commit()
+    return {
+        "reservationId": reservation_id,
+        "agencySlug": slug,
+        "toolKey": tool_key,
+        "creditsRefunded": c_res,
+        "status": "refunded",
+        "creditsBalance": int(b_row[0] or 0),
+        "reservedCredits": int(b_row[1] or 0),
+        "availableCredits": max(0, int(b_row[0] or 0) - int(b_row[1] or 0)),
+    }
+
+
+@app.get("/api/workspaces/{slug}/ai-billing")
+def get_workspace_ai_billing(slug: str, request: Request):
+    resolved, _, _ = _require_workspace_admin(request, slug)
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.ai_credit_balance (agency_slug, credits_balance, reserved_credits, total_credited, total_consumed, is_unlocked)
+                VALUES (%s, 0, 0, 0, 0, FALSE)
+                ON CONFLICT (agency_slug) DO NOTHING;
+                """,
+                (resolved,),
+            )
+            cur.execute(
+                """
+                SELECT credits_balance, reserved_credits, total_credited, total_consumed, is_unlocked, updated_at
+                FROM eemp.ai_credit_balance
+                WHERE agency_slug = %s;
+                """,
+                (resolved,),
+            )
+            b = cur.fetchone() or (0, 0, 0, 0, False, None)
+            cur.execute(
+                """
+                SELECT id, submission_code, agency_slug, payment_method, amount_usd, currency, amount_local,
+                       credits_requested, reference_code, proof_data_url, proof_filename, notes,
+                       status, rejection_reason, submitted_by, reviewed_by, created_at, reviewed_at
+                FROM eemp.ai_payment_submissions
+                WHERE agency_slug = %s
+                ORDER BY created_at DESC
+                LIMIT 30;
+                """,
+                (resolved,),
+            )
+            sub_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT id, reservation_id, agency_slug, client_id, tool_key, credits_reserved, credits_settled,
+                       google_cost_usd_est, status, actor_email, reason, created_at, settled_at
+                FROM eemp.ai_usage_ledger
+                WHERE agency_slug = %s
+                ORDER BY created_at DESC
+                LIMIT 40;
+                """,
+                (resolved,),
+            )
+            usage_rows = cur.fetchall()
+        pricing = _get_ai_pricing_catalog(conn)
+        conn.commit()
+
+    bal = int(b[0] or 0)
+    res = int(b[1] or 0)
+    avail = max(0, bal - res)
+    is_unlocked = bool(b[4]) and avail > 0
+    return {
+        "ok": True,
+        "workspaceSlug": resolved,
+        "creditUnitPriceUsd": EEMP_CREDIT_UNIT_PRICE_USD,
+        "balance": {
+            "creditsBalance": bal,
+            "reservedCredits": res,
+            "availableCredits": avail,
+            "totalCredited": int(b[2] or 0),
+            "totalConsumed": int(b[3] or 0),
+            "isUnlocked": bool(b[4]),
+            "aiGenerationEnabled": is_unlocked,
+            "updatedAt": b[5].isoformat() if b[5] else None,
+        },
+        "topupPacks": PAYG_TOPUP_PACKS,
+        "paymentMethods": _format_payment_methods_for_agency(resolved),
+        "pricingCatalog": pricing,
+        "submissions": [_serialize_ai_payment_submission(r, include_proof=False) for r in sub_rows],
+        "usageLedger": [_serialize_ai_usage_row(r) for r in usage_rows],
+    }
+
+
+@app.post("/api/workspaces/{slug}/ai-billing/submissions", status_code=201)
+async def submit_workspace_ai_payment_proof(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    method = _clean_str(body.get("paymentMethod"), "bank_transfer", 40).lower()
+    if method not in _VALID_AI_PAYMENT_METHODS:
+        raise HTTPException(status_code=400, detail="Unsupported EEMP payment method.")
+    pack_id = _clean_str(body.get("packId"), "", 32).lower()
+    pack = next((p for p in PAYG_TOPUP_PACKS if p["id"] == pack_id), None)
+    if pack:
+        credits_requested = int(pack["credits"])
+        amount_usd = float(pack["priceUsd"])
+    else:
+        try:
+            amount_usd = round(float(body.get("amountUsd") or 0), 2)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Valid amountUsd is required.")
+        if amount_usd <= 0 or amount_usd > 50000:
+            raise HTTPException(status_code=400, detail="amountUsd must be between $1 and $50,000.")
+        raw_cr = body.get("creditsRequested")
+        try:
+            credits_requested = int(raw_cr) if raw_cr else max(20, int(round(amount_usd / EEMP_CREDIT_UNIT_PRICE_USD)))
+        except (TypeError, ValueError):
+            credits_requested = max(20, int(round(amount_usd / EEMP_CREDIT_UNIT_PRICE_USD)))
+
+    currency = _clean_str(body.get("currency"), "USD", 8).upper()
+    if currency not in BILLING_FX_RATES:
+        currency = "USD"
+    amount_local = round(amount_usd * float(BILLING_FX_RATES[currency]["rate"]), 2)
+    reference_code = _clean_str(body.get("referenceCode"), "", 120)
+    if len(reference_code) < 3:
+        raise HTTPException(status_code=400, detail="Transaction reference code is required (min 3 characters).")
+
+    raw_proof = body.get("proofDataUrl") if isinstance(body.get("proofDataUrl"), str) else ""
+    if raw_proof and not raw_proof.startswith(
+        ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:application/pdf;base64,")
+    ):
+        raise HTTPException(status_code=400, detail="Payment proof must be an image (PNG/JPEG/WebP) or PDF attachment.")
+    proof_data_url = raw_proof[:2_800_000]
+    proof_filename = _clean_str(body.get("proofFilename"), "payment-proof", 140)
+    notes = _clean_str(body.get("notes"), "", 500)
+    sub_code = f"AIPAY-{resolved[:4].upper()}-{uuid.uuid4().hex[:6].upper()}"
+
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.ai_payment_submissions (
+                    submission_code, agency_slug, payment_method, amount_usd, currency, amount_local,
+                    credits_requested, reference_code, proof_data_url, proof_filename, notes,
+                    status, submitted_by
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending_review', %s)
+                RETURNING id, submission_code, agency_slug, payment_method, amount_usd, currency, amount_local,
+                          credits_requested, reference_code, proof_data_url, proof_filename, notes,
+                          status, rejection_reason, submitted_by, reviewed_by, created_at, reviewed_at;
+                """,
+                (
+                    sub_code,
+                    resolved,
+                    method,
+                    amount_usd,
+                    currency,
+                    amount_local,
+                    credits_requested,
+                    reference_code,
+                    proof_data_url,
+                    proof_filename,
+                    notes,
+                    actor_email or "workspace-admin@marketing-ye.online",
+                ),
+            )
+            row = cur.fetchone()
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            resolved,
+            actor_email or "workspace-admin",
+            actor_role,
+            "ai_billing.payment_submitted",
+            "ai_payment_submission",
+            sub_code,
+            {"amountUsd": amount_usd, "creditsRequested": credits_requested, "paymentMethod": method, "referenceCode": reference_code},
+            request,
+        )
+    return {"ok": True, "submission": _serialize_ai_payment_submission(row, include_proof=False)}
+
+
+@app.post("/api/workspaces/{slug}/ai-billing/execute-guarded")
+async def execute_workspace_ai_guarded(slug: str, request: Request):
+    resolved, actor_email, _ = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    tool_key = _clean_str(body.get("toolKey"), "url_audit", 48).lower()
+    client_id = _clean_str(body.get("clientId"), "", 80)
+    simulate_failure = bool(body.get("simulateFailure"))
+
+    reservation = _reserve_ai_credits(resolved, tool_key, actor_email or "workspace-admin", client_id=client_id)
+    if simulate_failure:
+        refunded = _refund_ai_reservation(reservation["reservationId"], reason="simulated_upstream_api_failure")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "ok": False,
+                "error": "Simulated upstream AI provider failure — reserved credits were automatically refunded.",
+                "refund": refunded,
+            },
+        )
+    settled = _settle_ai_reservation(reservation["reservationId"], reason=f"guarded_tool:{tool_key}")
+    return {
+        "ok": True,
+        "workspaceSlug": resolved,
+        "toolKey": tool_key,
+        "settlement": settled,
+    }
+
+
+@app.get("/api/platform/ai-billing/approvals")
+def super_admin_list_ai_billing_approvals(request: Request, status_filter: str = "all"):
+    if get_verified_admin_email(request) != PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Super-admin access required")
+    st = _clean_str(status_filter, "all", 32).lower()
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            if st in ("pending_review", "approved", "rejected"):
+                cur.execute(
+                    """
+                    SELECT id, submission_code, agency_slug, payment_method, amount_usd, currency, amount_local,
+                           credits_requested, reference_code, proof_data_url, proof_filename, notes,
+                           status, rejection_reason, submitted_by, reviewed_by, created_at, reviewed_at
+                    FROM eemp.ai_payment_submissions
+                    WHERE status = %s
+                    ORDER BY created_at DESC
+                    LIMIT 100;
+                    """,
+                    (st,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, submission_code, agency_slug, payment_method, amount_usd, currency, amount_local,
+                           credits_requested, reference_code, proof_data_url, proof_filename, notes,
+                           status, rejection_reason, submitted_by, reviewed_by, created_at, reviewed_at
+                    FROM eemp.ai_payment_submissions
+                    ORDER BY CASE WHEN status = 'pending_review' THEN 0 ELSE 1 END, created_at DESC
+                    LIMIT 100;
+                    """
+                )
+            sub_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT t.slug, t.name_en, t.name_ar, t.subscription_tier, t.subscription_status,
+                       COALESCE(b.credits_balance, 0), COALESCE(b.reserved_credits, 0),
+                       COALESCE(b.total_credited, 0), COALESCE(b.total_consumed, 0),
+                       COALESCE(b.is_unlocked, FALSE), t.dns_status, t.custom_domain
+                FROM eemp.tenants t
+                LEFT JOIN eemp.ai_credit_balance b ON b.agency_slug = t.slug
+                WHERE t.is_active = TRUE AND t.slug <> %s
+                ORDER BY t.created_at DESC;
+                """,
+                (EEMP_TENANT_SLUG,),
+            )
+            agency_rows = cur.fetchall()
+        pricing = _get_ai_pricing_catalog(conn)
+    return {
+        "ok": True,
+        "scope": "platform_aggregate_billing_only",
+        "creditUnitPriceUsd": EEMP_CREDIT_UNIT_PRICE_USD,
+        "submissions": [_serialize_ai_payment_submission(r, include_proof=True) for r in sub_rows],
+        "agencyBalances": [
+            {
+                "agencySlug": r[0],
+                "nameEn": r[1],
+                "nameAr": r[2],
+                "planTier": r[3] or "starter",
+                "status": r[4] or "active",
+                "creditsBalance": int(r[5] or 0),
+                "reservedCredits": int(r[6] or 0),
+                "availableCredits": max(0, int(r[5] or 0) - int(r[6] or 0)),
+                "totalCredited": int(r[7] or 0),
+                "totalConsumed": int(r[8] or 0),
+                "isUnlocked": bool(r[9]),
+                "dnsStatus": r[10] or "verified",
+                "customDomain": r[11] or "",
+            }
+            for r in agency_rows
+        ],
+        "pricingCatalog": pricing,
+    }
+
+
+@app.patch("/api/platform/ai-billing/approvals/{submission_id}")
+async def super_admin_review_ai_payment_submission(submission_id: int, request: Request):
+    admin_email = get_verified_admin_email(request)
+    if admin_email != PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Super-admin access required")
+    body = await parse_optional_json(request)
+    decision = _clean_str(body.get("decision") or body.get("status"), "", 32).lower()
+    if decision not in ("approved", "rejected"):
+        raise HTTPException(status_code=400, detail="Decision must be 'approved' or 'rejected'.")
+    rejection_reason = _clean_str(body.get("rejectionReason") or body.get("reason"), "", 300)
+    if decision == "rejected" and not rejection_reason:
+        rejection_reason = "Payment proof could not be verified. Please re-upload a clear receipt."
+
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE eemp.ai_payment_submissions
+                SET status = %s,
+                    rejection_reason = %s,
+                    reviewed_by = %s,
+                    reviewed_at = NOW()
+                WHERE id = %s AND status = 'pending_review'
+                RETURNING id, submission_code, agency_slug, payment_method, amount_usd, currency, amount_local,
+                          credits_requested, reference_code, proof_data_url, proof_filename, notes,
+                          status, rejection_reason, submitted_by, reviewed_by, created_at, reviewed_at;
+                """,
+                (decision, rejection_reason if decision == "rejected" else "", admin_email, submission_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Pending payment submission not found or already reviewed.")
+            agency_slug = str(row[2])
+            credits_req = int(row[7] or 0)
+            new_balance = None
+            if decision == "approved":
+                cur.execute(
+                    """
+                    INSERT INTO eemp.ai_credit_balance (agency_slug, credits_balance, reserved_credits, total_credited, total_consumed, is_unlocked, updated_at)
+                    VALUES (%s, %s, 0, %s, 0, TRUE, NOW())
+                    ON CONFLICT (agency_slug) DO UPDATE
+                    SET credits_balance = eemp.ai_credit_balance.credits_balance + EXCLUDED.credits_balance,
+                        total_credited = eemp.ai_credit_balance.total_credited + EXCLUDED.total_credited,
+                        is_unlocked = TRUE,
+                        updated_at = NOW()
+                    RETURNING credits_balance, reserved_credits, total_credited, is_unlocked;
+                    """,
+                    (agency_slug, credits_req, credits_req),
+                )
+                b_row = cur.fetchone()
+                if b_row:
+                    new_balance = {
+                        "creditsBalance": int(b_row[0] or 0),
+                        "reservedCredits": int(b_row[1] or 0),
+                        "availableCredits": max(0, int(b_row[0] or 0) - int(b_row[1] or 0)),
+                        "totalCredited": int(b_row[2] or 0),
+                        "isUnlocked": bool(b_row[3]),
+                    }
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            "platform_governance",
+            admin_email,
+            "platform_super_admin",
+            f"ai_billing.payment_{decision}",
+            "ai_payment_submission",
+            str(row[1]),
+            {"agencySlug": agency_slug, "creditsRequested": credits_req, "decision": decision, "rejectionReason": rejection_reason},
+            request,
+        )
+    return {
+        "ok": True,
+        "submission": _serialize_ai_payment_submission(row, include_proof=False),
+        "balance": new_balance,
+    }
+
+
+@app.put("/api/platform/ai-billing/pricing/{tool_key}")
+async def super_admin_update_ai_pricing(tool_key: str, request: Request):
+    admin_email = get_verified_admin_email(request)
+    if admin_email != PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Super-admin access required")
+    t_key = _clean_str(tool_key, "", 48).lower()
+    body = await parse_optional_json(request)
+    try:
+        google_cost = max(0.0, min(50.0, float(body.get("googleCostUsdEst"))))
+        credits_cost = max(1, min(10000, int(body.get("workspaceCreditsCost") or body.get("tenantCreditsCost"))))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Valid googleCostUsdEst and workspaceCreditsCost are required.")
+    resale_hint = _clean_str(body.get("suggestedClientPriceHint"), "", 120)
+
+    with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+        ensure_ops_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE eemp.ai_pricing_catalog
+                SET google_cost_usd_est = %s,
+                    tenant_credits_cost = %s,
+                    suggested_client_price_hint = CASE WHEN %s <> '' THEN %s ELSE suggested_client_price_hint END,
+                    updated_at = NOW()
+                WHERE tool_key = %s
+                RETURNING tool_key, label_en, label_ar, google_cost_usd_est,
+                          tenant_credits_cost, suggested_client_price_hint, is_active, updated_at;
+                """,
+                (round(google_cost, 4), credits_cost, resale_hint, resale_hint, t_key),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Pricing catalog tool not found: {t_key}")
+        conn.commit()
+        _record_governance_audit(
+            conn,
+            "platform_governance",
+            admin_email,
+            "platform_super_admin",
+            "ai_billing.pricing_updated",
+            "ai_pricing_catalog",
+            t_key,
+            {"googleCostUsdEst": round(google_cost, 4), "workspaceCreditsCost": credits_cost, "suggestedClientPriceHint": resale_hint},
+            request,
+        )
+    return {"ok": True, "item": _serialize_pricing_row(row)}
+
+
+@app.post("/api/platform/direct-provider/intake")
+async def direct_provider_client_url_intake(request: Request):
+    """Separated Secondary Flow: EEMP Direct Provider (Client-First) — Step 1 Paste Client Website URL.
+    Binds downstream work strictly to (eemp_direct_provider, client_id) with zero <slug> agency overlap."""
+    admin_email = get_verified_admin_email(request)
+    if admin_email != PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(status_code=403, detail="Super-admin direct-provider access required")
+    body = await parse_optional_json(request)
+    raw_url = _clean_str(body.get("websiteUrl") or body.get("url"), "", 512)
+    if raw_url and not raw_url.startswith(("http://", "https://")):
+        raw_url = f"https://{raw_url}"
+    validated_url = _validate_webhook_target_url(raw_url)
+    parsed = urlparse(validated_url)
+    host = (parsed.hostname or "").lower()
+    client_name = _clean_str(body.get("clientName"), host.replace("www.", "").split(".")[0].title() or "Direct Client", 120)
+    sector = _clean_str(body.get("sector"), "Commercial / Digital Growth", 100)
+    client_id = f"eemp_cli_{uuid.uuid4().hex[:10]}"
+
+    t0 = time.monotonic()
+    http_status: int | None = None
+    reachable = False
+    page_title = ""
+    try:
+        req = urllib.request.Request(
+            validated_url,
+            headers={"User-Agent": "EEMP-DirectProvider-Audit/1.0"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            http_status = int(getattr(resp, "status", 200) or 200)
+            reachable = 200 <= http_status < 400
+            chunk = resp.read(24000).decode("utf-8", errors="ignore")
+            m_title = re.search(r"<title[^>]*>(.*?)</title>", chunk, flags=re.IGNORECASE | re.DOTALL)
+            if m_title:
+                page_title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:140]
+    except Exception:
+        reachable = False
+    latency_ms = int((time.monotonic() - t0) * 1000)
+
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+            ensure_ops_tables(conn)
+            _record_governance_audit(
+                conn,
+                "eemp_direct_provider",
+                admin_email,
+                "eemp_direct_provider",
+                "direct_provider.client_url_intake",
+                "direct_client",
+                client_id,
+                {"websiteUrl": validated_url, "clientName": client_name, "sector": sector, "reachable": reachable},
+                request,
+            )
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "providerScope": "eemp_direct_provider",
+        "clientId": client_id,
+        "clientName": client_name,
+        "sector": sector,
+        "websiteUrl": validated_url,
+        "audit": {
+            "host": host,
+            "hasSsl": validated_url.startswith("https://"),
+            "reachable": reachable,
+            "httpStatus": http_status,
+            "responseTimeMs": latency_ms,
+            "detectedTitle": page_title or client_name,
+            "auditedAt": datetime.now(timezone.utc).isoformat(),
+        },
+        "boundTools": [
+            {"id": "studio", "labelEn": "AI Strategy & Plan", "labelAr": "الخطة والاستراتيجية"},
+            {"id": "brand", "labelEn": "Brand Identity", "labelAr": "الهوية البصرية"},
+            {"id": "graphics", "labelEn": "2K Ad Graphics", "labelAr": "تصاميم الإعلانات"},
+            {"id": "campaigns", "labelEn": "Multi-Channel Campaigns", "labelAr": "إطلاق الحملات"},
+            {"id": "media", "labelEn": "15s HD Reels", "labelAr": "فيديو 15 ثانية HD"},
+        ],
+    }
