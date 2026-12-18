@@ -1527,7 +1527,13 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
 
             <div className="space-y-2">
               <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                {isAr ? 'بوابة عملاء منصة التسويق المتكاملة' : 'Client Portal Access & Self-Service'}
+                {isTenantScopedContext && activeTenant?.slug && activeTenant.slug !== 'eemp'
+                  ? isAr
+                    ? `بوابة عملاء ${brandSettings.brandNameAr}`
+                    : `${brandSettings.brandNameEn} Client Portal`
+                  : isAr
+                  ? 'بوابة عملاء منصة التسويق المتكاملة'
+                  : 'Client Portal Access & Self-Service'}
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                 {isAr ? brandSettings.portalWelcomeAr : brandSettings.portalWelcomeEn}
@@ -1558,10 +1564,14 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               ))}
             </div>
 
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
-              <span>{brandSettings.supportEmail}</span>
-              <span className="font-mono-tabular">{brandSettings.salesWhatsapp}</span>
-            </div>
+            {(brandSettings.supportEmail || brandSettings.salesWhatsapp) && (
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                {brandSettings.supportEmail && <span>{brandSettings.supportEmail}</span>}
+                {brandSettings.salesWhatsapp && (
+                  <span className="font-mono-tabular">{brandSettings.salesWhatsapp}</span>
+                )}
+              </div>
+            )}
           </div>
         </section>
 

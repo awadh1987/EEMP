@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
@@ -48,6 +48,7 @@ import {
 interface SalesClientPortalProps {
   productions: ProductionProfile[];
   selectedProduction: ProductionProfile;
+  scopedWorkspaceSlug?: string;
   portalState: SalesClientPortalState;
   brandsBySlug: Record<string, TenantBrandIdentity>;
   savedPlans: SavedMarketingPlan[];
@@ -74,6 +75,7 @@ function genAccessCode(slug: string): string {
 export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
   productions,
   selectedProduction,
+  scopedWorkspaceSlug,
   portalState,
   brandsBySlug,
   savedPlans,
@@ -85,11 +87,16 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
   onOpenLocationsMap,
 }) => {
   const isAr = uiLang === 'ar';
-  const [tenantFilter, setTenantFilter] = useState<string>('all');
+  const lockedSlug = (
+    scopedWorkspaceSlug ||
+    (productions.length <= 1 ? selectedProduction.slug : '')
+  )
+    .trim()
+    .toLowerCase();
+  const isSingleWorkspaceScoped = Boolean(lockedSlug);
+  const [tenantFilter, setTenantFilter] = useState<string>(lockedSlug || 'all');
   const [activeTab, setActiveTab] = useState<PortalTab>('clients');
-  const [selectedClientId, setSelectedClientId] = useState<string>(
-    portalState.clients[0]?.id || ''
-  );
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isGeneratingProposal, setIsGeneratingProposal] = useState(false);
 
@@ -100,9 +107,16 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
   const [newEmail, setNewEmail] = useState('');
   const [newWhatsapp, setNewWhatsapp] = useState('');
   const [newCity, setNewCity] = useState("Sana'a");
-  const [newTenantSlug, setNewTenantSlug] = useState(selectedProduction.slug);
+  const [newTenantSlug, setNewTenantSlug] = useState(lockedSlug || selectedProduction.slug);
   const [newTier, setNewTier] = useState<ClientAccountTier>('growth');
   const [newRetainer, setNewRetainer] = useState(1800);
+
+  useEffect(() => {
+    if (lockedSlug) {
+      setTenantFilter(lockedSlug);
+      setNewTenantSlug(lockedSlug);
+    }
+  }, [lockedSlug]);
 
   // Add Deliverable Form
   const [delivTitleEn, setDelivTitleEn] = useState('');
@@ -125,20 +139,24 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
   const [ticketMessage, setTicketMessage] = useState('');
   const [replyDraftByTicket, setReplyDraftByTicket] = useState<Record<string, string>>({});
 
-  // Filtered clients by tenant
+  // Strictly filtered clients by active workspace scope (NEVER leak other workspaces' clients)
+  const effectiveFilter = lockedSlug || tenantFilter;
   const visibleClients = useMemo(() => {
-    if (tenantFilter === 'all') return portalState.clients;
-    return portalState.clients.filter((c) => c.tenantSlug === tenantFilter);
-  }, [portalState.clients, tenantFilter]);
+    if (!isSingleWorkspaceScoped && effectiveFilter === 'all') {
+      return portalState.clients;
+    }
+    return portalState.clients.filter(
+      (c) => (c.tenantSlug || '').trim().toLowerCase() === effectiveFilter
+    );
+  }, [portalState.clients, effectiveFilter, isSingleWorkspaceScoped]);
 
   const activeClient = useMemo(() => {
     return (
       visibleClients.find((c) => c.id === selectedClientId) ||
       visibleClients[0] ||
-      portalState.clients[0] ||
       null
     );
-  }, [visibleClients, selectedClientId, portalState.clients]);
+  }, [visibleClients, selectedClientId]);
 
   const activeClientTenant = useMemo(() => {
     if (!activeClient) return selectedProduction;
@@ -204,9 +222,10 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
       );
       return;
     }
+    const targetSlug = lockedSlug || newTenantSlug;
     const created: PortalClientAccount = {
       id: genId('client'),
-      tenantSlug: newTenantSlug,
+      tenantSlug: targetSlug,
       companyName: newCompany.trim(),
       contactName: newContact.trim(),
       email: newEmail.trim(),
@@ -215,8 +234,12 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
       tier: newTier,
       status: 'active',
       monthlyRetainerUsd: Math.max(0, Number(newRetainer) || 0),
-      portalAccessCode: genAccessCode(newTenantSlug),
-      accountManager: 'EEMP Growth Desk',
+      portalAccessCode: genAccessCode(targetSlug),
+      accountManager: isSingleWorkspaceScoped
+        ? isAr
+          ? selectedProduction.nameAr
+          : selectedProduction.nameEn
+        : 'Agency Growth Desk',
       allowedModules: {
         marketingPlans: true,
         brandKit: true,
@@ -634,38 +657,40 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
           </div>
         </div>
 
-        {/* Tenant Filter Bar */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => setTenantFilter('all')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-              tenantFilter === 'all'
-                ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            {isAr ? 'كل المنشآت' : 'All Tenants'} ({portalState.clients.length})
-          </button>
-          {productions.map((prod) => {
-            const count = portalState.clients.filter((c) => c.tenantSlug === prod.slug).length;
-            const active = tenantFilter === prod.slug;
-            return (
-              <button
-                key={prod.slug}
-                type="button"
-                onClick={() => setTenantFilter(prod.slug)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                {isAr ? prod.nameAr : prod.nameEn} ({count})
-              </button>
-            );
-          })}
-        </div>
+        {/* Workspace Filter Bar (hidden/locked when scoped to a single isolated agency workspace) */}
+        {!isSingleWorkspaceScoped && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setTenantFilter('all')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                tenantFilter === 'all'
+                  ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              {isAr ? 'كل مساحات العمل' : 'All Workspaces'} ({portalState.clients.length})
+            </button>
+            {productions.map((prod) => {
+              const count = portalState.clients.filter((c) => c.tenantSlug === prod.slug).length;
+              const active = tenantFilter === prod.slug;
+              return (
+                <button
+                  key={prod.slug}
+                  type="button"
+                  onClick={() => setTenantFilter(prod.slug)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {isAr ? prod.nameAr : prod.nameEn} ({count})
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Add Client Inline Form */}
         {showAddClient && (
@@ -707,17 +732,19 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
                 placeholder={isAr ? 'رقم واتساب' : 'WhatsApp (+967 / +966)'}
                 className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
               />
-              <select
-                value={newTenantSlug}
-                onChange={(e) => setNewTenantSlug(e.target.value)}
-                className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                {productions.map((p) => (
-                  <option key={p.slug} value={p.slug}>
-                    {isAr ? p.nameAr : p.nameEn}
-                  </option>
-                ))}
-              </select>
+              {!isSingleWorkspaceScoped && (
+                <select
+                  value={newTenantSlug}
+                  onChange={(e) => setNewTenantSlug(e.target.value)}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  {productions.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {isAr ? p.nameAr : p.nameEn}
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 value={newTier}
                 onChange={(e) => setNewTier(e.target.value as ClientAccountTier)}
@@ -777,7 +804,7 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
           <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[600px] overflow-y-auto">
             {visibleClients.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                {isAr ? 'لا يوجد عملاء لهذه المنشأة بعد.' : 'No clients for this tenant yet.'}
+                {isAr ? 'لا يوجد عملاء مسجّلون لهذه الوكالة بعد.' : 'No clients registered for this workspace yet.'}
               </div>
             ) : (
               visibleClients.map((client) => {

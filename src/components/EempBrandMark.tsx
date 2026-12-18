@@ -35,6 +35,17 @@ export const EempBrandMark: React.FC<EempBrandMarkProps> = ({
   const titleSize =
     size === 'sm' ? 'text-sm' : size === 'lg' ? 'text-lg' : 'text-[15px]';
 
+  const isEempDefaultMark =
+    !brand.shortCode || brand.shortCode.trim().toUpperCase() === 'EEMP';
+  const agencyMonogram = (
+    brand.shortCode ||
+    brand.brandNameEn.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) ||
+    'AG'
+  )
+    .trim()
+    .slice(0, 3)
+    .toUpperCase();
+
   return (
     <div className="group inline-flex items-center gap-2.5 min-w-0">
       <div
@@ -42,7 +53,9 @@ export const EempBrandMark: React.FC<EempBrandMarkProps> = ({
         style={{
           backgroundColor: isSafeImageDataUrl(brand.customLogoDataUrl)
             ? undefined
-            : secondaryHex,
+            : isEempDefaultMark
+            ? secondaryHex
+            : primaryHex,
         }}
       >
         {isSafeImageDataUrl(brand.customLogoDataUrl) ? (
@@ -52,7 +65,7 @@ export const EempBrandMark: React.FC<EempBrandMarkProps> = ({
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
-        ) : (
+        ) : isEempDefaultMark ? (
           <svg
             viewBox="0 0 64 64"
             className="w-7 h-7 transition-transform duration-200 group-hover:scale-105"
@@ -76,6 +89,10 @@ export const EempBrandMark: React.FC<EempBrandMarkProps> = ({
             />
             <circle cx="49" cy="44" r="3.2" fill={primaryHex} />
           </svg>
+        ) : (
+          <span className="font-mono-tabular text-xs font-extrabold tracking-wide text-white">
+            {agencyMonogram}
+          </span>
         )}
       </div>
 

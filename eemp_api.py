@@ -767,6 +767,48 @@ def _lookup_verified_firebase_workspace_user(slug: str, email: str) -> tuple[str
         return None
 
 
+def _extract_host_workspace_slug(request: Request) -> str | None:
+    """Resolve active workspace slug from Host / X-Forwarded-Host (subdomain or custom domain)."""
+    raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip().lower()
+    if "," in raw_host:
+        raw_host = raw_host.split(",", 1)[0].strip()
+    host = raw_host.split(":", 1)[0].strip().strip(".")
+    if not host:
+        return None
+    prod_domain = get_production_domain().lower()
+    if host in (prod_domain, f"www.{prod_domain}", "localhost", "127.0.0.1"):
+        return None
+    if host.endswith(f".{prod_domain}"):
+        sub = host[: -(len(prod_domain) + 1)].strip(".")
+        if sub and sub not in ("www", "app", "api", "portal", "webhooks", "cdn", "docs"):
+            return normalize_tenant_slug(sub)
+        return None
+    stripped_www = host[4:] if host.startswith("www.") else host
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT slug
+                    FROM eemp.tenants
+                    WHERE is_active = TRUE
+                      AND (
+                          LOWER(custom_domain) = %s
+                          OR LOWER(custom_domain) = %s
+                          OR LOWER(subdomain) = %s
+                      )
+                    LIMIT 1;
+                    """,
+                    (host, stripped_www, host),
+                )
+                row = cur.fetchone()
+                if row and row[0]:
+                    return normalize_tenant_slug(str(row[0]))
+    except Exception:
+        pass
+    return None
+
+
 def require_authenticated_scope(
     request: Request,
     tenant_slug: str | None = None,
@@ -777,6 +819,8 @@ def require_authenticated_scope(
     token = _extract_bearer_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required")
+
+    host_slug = _extract_host_workspace_slug(request)
 
     # 1. Verified EEMP Portal / Agency DB Session Token path (never trust forged X-Tenant-Auth-Slug headers)
     if token.startswith("eemp_t_"):
@@ -795,6 +839,9 @@ def require_authenticated_scope(
         if user_status in ("suspended", "pending_approval", "disabled"):
             raise HTTPException(status_code=403, detail="Account is not active")
         auth_tenant_slug = normalize_tenant_slug(user_row[1] or token_slug)
+
+        if host_slug and host_slug != auth_tenant_slug:
+            raise HTTPException(status_code=403, detail="Cross-workspace host mismatch denied")
 
         hdr_auth_slug = (request.headers.get("X-Tenant-Auth-Slug") or "").strip().lower()
         if hdr_auth_slug and normalize_tenant_slug(hdr_auth_slug) != auth_tenant_slug:
@@ -854,6 +901,8 @@ def require_authenticated_scope(
         raise HTTPException(status_code=403, detail="Token email does not match user identity")
 
     auth_tenant_slug = normalize_tenant_slug(raw_auth_slug)
+    if host_slug and host_slug != auth_tenant_slug:
+        raise HTTPException(status_code=403, detail="Cross-workspace host mismatch denied")
     membership = _lookup_verified_firebase_workspace_user(auth_tenant_slug, jwt_email)
     if not membership:
         raise HTTPException(status_code=403, detail="User is not an active member of this workspace")
@@ -897,7 +946,25 @@ def resolve_write_tenant_scope(
     request: Request,
     body_slug: str | None = None,
 ) -> str:
-    raw = body_slug if (body_slug is not None and body_slug.strip()) else request.headers.get("X-Tenant-Slug")
+    # If caller supplies a Bearer token, strictly enforce authenticated workspace scope (403 on cross-workspace)
+    if _extract_bearer_token(request):
+        return require_authenticated_scope(request, body_slug, allow_all=False)
+
+    host_slug = _extract_host_workspace_slug(request)
+    raw = (
+        body_slug
+        if (body_slug is not None and body_slug.strip())
+        else (request.headers.get("X-Workspace-Slug") or request.headers.get("X-Tenant-Slug"))
+    )
+
+    # Strict host-bound scoping for public agency storefront requests (<slug>.marketing-ye.online or custom domain)
+    if host_slug:
+        if raw is not None and raw.strip():
+            cleaned_raw = raw.strip().lower()
+            if cleaned_raw in ("all", PLATFORM_SLUG) or normalize_tenant_slug(cleaned_raw) != host_slug:
+                raise HTTPException(status_code=403, detail="Cross-workspace access denied")
+        return host_slug
+
     if raw is None or not raw.strip():
         return EEMP_TENANT_SLUG
     cleaned = raw.strip().lower()
@@ -2536,7 +2603,7 @@ def commerce_snapshot(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
     return {
         "tenantSlug": resolved_tenant,
         "rootDomain": get_production_domain(),
@@ -2832,31 +2899,47 @@ def _fetch_tenants_for_platform_snapshot() -> list[dict[str, Any]]:
 
 
 @app.get("/api/tenants")
-def list_public_tenants():
+def list_public_tenants(request: Request):
+    host_slug = _extract_host_workspace_slug(request)
     try:
         with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
             ensure_ops_tables(conn)
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT slug, name_en, name_ar, url, custom_domain, subdomain,
-                           sector_en, sector_ar, summary_en, summary_ar,
-                           default_budget_usd, target_markets, db_name, db_status,
-                           owner_email, is_platform_tenant, is_active, brand_settings,
-                           created_at, updated_at
-                    FROM eemp.tenants
-                    WHERE is_active = TRUE
-                    ORDER BY is_platform_tenant DESC, created_at ASC;
-                    """
-                )
+                if host_slug and host_slug != EEMP_TENANT_SLUG:
+                    cur.execute(
+                        """
+                        SELECT slug, name_en, name_ar, url, custom_domain, subdomain,
+                               sector_en, sector_ar, summary_en, summary_ar,
+                               default_budget_usd, target_markets, db_name, db_status,
+                               owner_email, is_platform_tenant, is_active, brand_settings,
+                               created_at, updated_at
+                        FROM eemp.tenants
+                        WHERE is_active = TRUE AND slug = %s
+                        LIMIT 1;
+                        """,
+                        (host_slug,),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT slug, name_en, name_ar, url, custom_domain, subdomain,
+                               sector_en, sector_ar, summary_en, summary_ar,
+                               default_budget_usd, target_markets, db_name, db_status,
+                               owner_email, is_platform_tenant, is_active, brand_settings,
+                               created_at, updated_at
+                        FROM eemp.tenants
+                        WHERE is_active = TRUE
+                        ORDER BY is_platform_tenant DESC, created_at ASC;
+                        """
+                    )
                 rows = cur.fetchall()
         return {
             "productionDomain": get_production_domain(),
-            "eempTenantSlug": EEMP_TENANT_SLUG,
+            "eempTenantSlug": host_slug if (host_slug and host_slug != EEMP_TENANT_SLUG) else EEMP_TENANT_SLUG,
             "tenants": [_serialize_tenant_row(r, include_admin_fields=False) for r in rows],
         }
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to list tenants: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"Failed to list workspaces: {exc}") from exc
 
 
 @app.get("/api/tenants/resolve")
@@ -3462,18 +3545,21 @@ async def platform_update_tenant_status(slug: str, request: Request):
 
 def _serialize_tenant_brand(row: tuple[Any, ...] | None, slug: str) -> dict[str, Any]:
     if not row:
+        ident = _resolve_eemp_agency_identity(slug)
+        name_en = ident["nameEn"] if ident else slug.upper()
+        name_ar = ident["nameAr"] if ident else name_en
         return {
             "tenantSlug": slug,
-            "nameEn": slug.upper(),
-            "nameAr": slug.upper(),
+            "nameEn": name_en,
+            "nameAr": name_ar,
             "taglineEn": "",
             "taglineAr": "",
             "logoDataUrl": "",
             "primaryColor": "#0f766e",
             "accentColor": "#f59e0b",
             "defaultTheme": "dark",
-            "footerCopyrightEn": f"© 2026 {slug} · Powered by EEMP",
-            "footerCopyrightAr": f"© 2026 {slug} · مدعوم بواسطة EEMP",
+            "footerCopyrightEn": f"© 2026 {name_en}",
+            "footerCopyrightAr": f"© 2026 {name_ar}",
             "whatsapp": "",
             "email": "",
             "socialLinks": {},
@@ -3484,18 +3570,34 @@ def _serialize_tenant_brand(row: tuple[Any, ...] | None, slug: str) -> dict[str,
             socials = json.loads(socials)
         except Exception:
             socials = {}
+    t_slug = str(row[0] or slug).strip().lower()
+    name_en = row[1] or ""
+    name_ar = row[2] or name_en
+    tagline_en = row[3] or ""
+    tagline_ar = row[4] or ""
+    footer_en = row[9] or ""
+    footer_ar = row[10] or ""
+    if t_slug != EEMP_TENANT_SLUG:
+        if "powered by eemp" in tagline_en.lower() or "postgresql database" in tagline_en.lower():
+            tagline_en = f"{name_en} — full-service marketing agency with dedicated client portal."
+        if "منصة eemp" in tagline_ar.lower() or "قاعدة بيانات معزولة" in tagline_ar:
+            tagline_ar = f"{name_ar} — وكالة تسويق وإعلان متكاملة مع بوابة عملاء مخصصة."
+        if "eemp" in footer_en.lower():
+            footer_en = f"© 2026 {name_en}"
+        if "eemp" in footer_ar.lower():
+            footer_ar = f"© 2026 {name_ar}"
     return {
-        "tenantSlug": row[0],
-        "nameEn": row[1] or "",
-        "nameAr": row[2] or "",
-        "taglineEn": row[3] or "",
-        "taglineAr": row[4] or "",
+        "tenantSlug": t_slug,
+        "nameEn": name_en,
+        "nameAr": name_ar,
+        "taglineEn": tagline_en,
+        "taglineAr": tagline_ar,
         "logoDataUrl": row[5] or "",
         "primaryColor": row[6] or "#0f766e",
         "accentColor": row[7] or "#f59e0b",
         "defaultTheme": row[8] or "dark",
-        "footerCopyrightEn": row[9] or "",
-        "footerCopyrightAr": row[10] or "",
+        "footerCopyrightEn": footer_en,
+        "footerCopyrightAr": footer_ar,
         "whatsapp": row[11] or "",
         "email": row[12] or "",
         "socialLinks": socials if isinstance(socials, dict) else {},
@@ -5565,7 +5667,7 @@ def deals_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
     return {
         "tenantSlug": resolved_tenant,
         "proposals": [],
@@ -5583,7 +5685,7 @@ def e2e_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
     return {
         "tenantSlug": resolved_tenant,
         "calendar": [],
@@ -5942,7 +6044,7 @@ def direct_customer_lookup(
 async def update_direct_request(req_id: str, request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
-    tenant_slug = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    tenant_slug = require_authenticated_scope(request, raw_slug if isinstance(raw_slug, str) else None, allow_all=False)
     status_val = _clean_str(body.get("status"), "", 40)
     proposal = body.get("proposal") if isinstance(body.get("proposal"), dict) else None
     try:
@@ -6095,7 +6197,7 @@ def id_engine_registry(
     status: str = "all",
     search: str = "",
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
     return {
         "tenantSlug": resolved_tenant,
         "sequences": [],
@@ -7620,8 +7722,54 @@ _CONCIERGE_ACCENT_STYLES: dict[str, dict[str, str]] = {
 }
 
 
-def _load_concierge_tenant_context(tenant_slug: str, tenant_name: str) -> str:
-    """Read-only lookup of live tenant/agency context from eemp.tenants."""
+def _resolve_eemp_agency_identity(ws_slug: str, hint_name: str = "") -> dict[str, str]:
+    """Read-only lookup of public agency brand metadata (name_en, name_ar, sector) — zero end-client PII."""
+    cleaned_slug = (ws_slug or "").strip().lower()
+    if not cleaned_slug or cleaned_slug in ("eemp", "platform", "_platform", "default"):
+        return {
+            "nameEn": "EEMP",
+            "nameAr": "EEMP",
+            "sectorEn": "End-to-End Marketing Platform",
+            "sectorAr": "منصة التسويق المتكاملة",
+        }
+    fallback_en = (hint_name or "").strip() or ("Asulob Media" if cleaned_slug == "auslob" else cleaned_slug.replace("-", " ").title())
+    fallback_ar = (hint_name or "").strip() or ("أسلوب ميديا" if cleaned_slug == "auslob" else fallback_en)
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT name_en, name_ar, sector_en, sector_ar
+                    FROM eemp.tenants
+                    WHERE is_active = TRUE AND LOWER(slug) = %s
+                    LIMIT 1;
+                    """,
+                    (cleaned_slug,),
+                )
+                row = cur.fetchone()
+        if row:
+            ne = str(row[0] or "").strip() or fallback_en
+            na = str(row[1] or "").strip() or ne or fallback_ar
+            se = str(row[2] or "").strip() or "Marketing & Creative Agency"
+            sa = str(row[3] or "").strip() or "وكالة تسويق وإنتاج إبداعي"
+            return {"nameEn": ne, "nameAr": na, "sectorEn": se, "sectorAr": sa}
+    except Exception:
+        pass
+    return {
+        "nameEn": fallback_en,
+        "nameAr": fallback_ar,
+        "sectorEn": "Marketing & Creative Agency",
+        "sectorAr": "وكالة تسويق وإنتاج إبداعي",
+    }
+
+
+def _load_concierge_tenant_context(
+    tenant_slug: str,
+    tenant_name: str,
+    *,
+    provider_mode: bool = False,
+) -> str:
+    """Read-only lookup of live agency context from eemp.tenants."""
     lines: list[str] = []
     try:
         with psycopg.connect(get_db_url(), connect_timeout=3) as conn:
@@ -7656,27 +7804,29 @@ def _load_concierge_tenant_context(tenant_slug: str, tenant_name: str) -> str:
                         (f"%{cleaned_name}%", f"%{cleaned_name}%"),
                     )
                     rows = cur.fetchall()
-                cur.execute(
-                    """
-                    SELECT slug, name_en, name_ar, custom_domain, subdomain, sector_en, summary_en
-                    FROM eemp.tenants
-                    WHERE is_active = TRUE
-                    ORDER BY is_platform_tenant DESC, created_at ASC
-                    LIMIT 5;
-                    """
-                )
-                dir_rows = cur.fetchall()
+                dir_rows: list[tuple[Any, ...]] = []
+                if not provider_mode:
+                    cur.execute(
+                        """
+                        SELECT slug, name_en, name_ar, custom_domain, subdomain, sector_en, summary_en
+                        FROM eemp.tenants
+                        WHERE is_active = TRUE
+                        ORDER BY is_platform_tenant DESC, created_at ASC
+                        LIMIT 5;
+                        """
+                    )
+                    dir_rows = cur.fetchall()
 
         if rows:
             for r in rows:
                 slug, ne, na, url, cdom, sub, sec_en, sec_ar, sum_en, sum_ar, bud, mkts, tier = r
                 domain_str = cdom or sub or url or f"{slug}.{get_production_domain()}"
                 lines.append(
-                    f"Active Agency/Tenant: {ne} ({na}) | slug={slug} | domain={domain_str} | "
+                    f"Active Agency Workspace: {ne} ({na}) | slug={slug} | domain={domain_str} | "
                     f"sector={sec_en} ({sec_ar}) | tier={tier} | default_budget_usd={bud} | "
                     f"markets={mkts} | summary_en={sum_en} | summary_ar={sum_ar}"
                 )
-        if dir_rows:
+        if dir_rows and not provider_mode:
             summary_list = [
                 f"{r[1]} ({r[2]}, slug={r[0]}, domain={r[3] or r[4] or r[0]}, sector={r[5]}): {str(r[6] or '')[:160]}"
                 for r in dir_rows
@@ -7762,35 +7912,53 @@ def _build_concierge_fallback_reply(
     is_ar: bool,
     accent: str,
     root_domain: str,
+    *,
+    provider_mode: bool = False,
+    agency_name_ar: str | None = None,
+    agency_name_en: str | None = None,
 ) -> dict[str, Any]:
     lower = (user_text or "").lower()
+    brand_ar = (agency_name_ar or tenant_name or "EEMP").strip()
+    brand_en = (agency_name_en or tenant_name or "EEMP").strip()
     if any(k in lower for k in ("asulob", "auslob", "aslub", "أسلوب", "اسلوب", "about", "who are you", "من أنتم", "عنكم")):
         if is_ar:
             reply = (
-                f"**{tenant_name} (أسلوب ميديا)** هي وكالة تسويق رقمي وإنتاج إبداعي متكاملة تعمل على منصة **EEMP ({root_domain})** لمساعدة الشركات والأنشطة التجارية في اليمن والخليج والمنطقة على النمو.\n\n"
+                f"**{brand_ar}** هي وكالة تسويق رقمي وهوية بصرية وإنتاج إبداعي متكاملة تخدم الشركات والأنشطة التجارية في اليمن والخليج والمنطقة.\n\n"
                 "- **الحملات الإعلانية والنمو:** تخطيط وإدارة حملات Meta وGoogle وTikTok وWhatsApp بخطط مبنية على العائد.\n"
                 "- **الهوية البصرية والإنتاج الإبداعي:** تصميم الجرافيك، الشعارات، الباقات الإعلامية، والمحتوى المرئي.\n"
-                "- **بنية SaaS والنطاقات والفوترة:** بوابات عملاء مستقلة بنطاقات فرعية أو مخصصة مع SSL، ونظام محاسبي وفواتير ضريبية متكامل.\n\n"
+                "- **بوابة العملاء والمتابعة:** استعراض العروض، اعتماد التصاميم، ومتابعة الفواتير والمشاريع بسهولة.\n\n"
+                "هل تبحث عن إدارة تسويقية شهرية أم مشروع إبداعي/حملة لمرة واحدة؟"
+                if provider_mode
+                else f"**{brand_ar}** — عبر منصة **EEMP ({root_domain})** — توفر حلول التسويق الرقمي، الهوية البصرية، وإدارة الحملات للوكالات والشركات.\n\n"
+                "- **الحملات الإعلانية والنمو:** تخطيط وإدارة حملات Meta وGoogle وTikTok وWhatsApp.\n"
+                "- **الهوية البصرية والإنتاج الإبداعي:** تصميم الجرافيك، الشعارات، الباقات الإعلامية، وفيديوهات 15 ثانية HD.\n"
+                "- **بنية الوكالات والنطاقات والفوترة:** مساحات وكالات مستقلة وبوابات عملاء معزولة ونظام محاسبي متكامل.\n\n"
                 "هل تبحث عن باقة اشتراك شهرية أم مشروع تسويقي لمرة واحدة؟"
             )
         else:
             reply = (
-                f"**Asulob Media (Auslob Media)** — operating through **{tenant_name}** on the **End-to-End Marketing Platform (EEMP, {root_domain})** — is a full-service digital marketing, brand identity, and creative media agency serving businesses across Yemen, the GCC, and MENA.\n\n"
+                f"**{brand_en}** is a full-service digital marketing, brand identity, and creative media agency serving businesses across Yemen, the GCC, and MENA.\n\n"
                 "- **Performance & Multi-Channel Campaigns:** Strategy, media buying, and ROI funnels across Meta, Google, TikTok, and WhatsApp.\n"
-                "- **Brand & Creative Studio:** Brand identity systems, AI-assisted graphics, video concepts, and full media production packages.\n"
-                "- **SaaS & Client Infrastructure:** Branded client portals, custom/subdomain SSL trees, flexible **SaaS monthly** or **One-Time fixed-price** packages (with trial options), and automated VAT invoicing.\n\n"
-                "Would you like to explore our packages, or tell me about your business so I can suggest the best campaign setup?"
+                "- **Brand & Creative Studio:** Brand identity systems, graphics, video reels, and full media production packages.\n"
+                "- **Dedicated Client Portal:** Review proposals, approve creatives, and track invoices in one place.\n\n"
+                "Tell me about your business or campaign goal so I can recommend the best service package!"
+                if provider_mode
+                else f"**{brand_en}** on **End-to-End Marketing Platform (EEMP, {root_domain})** powers multi-channel digital marketing, brand identity, and agency workspaces.\n\n"
+                "- **Performance & Multi-Channel Campaigns:** Meta, Google, TikTok, and WhatsApp strategy and execution.\n"
+                "- **Brand & Creative Studio:** Identity systems, graphics, and 5 MB / 15s HD media production.\n"
+                "- **Agency Infrastructure:** Isolated client portals, custom domains with SSL, and automated invoicing.\n\n"
+                "Would you like to explore our packages, or tell me about your business?"
             )
         return {
             "reply": reply,
             "speechFriendlyReply": _strip_markdown_for_speech(reply),
             "primarySubagent": "sales_advisor",
             "consultingSubagents": ["concierge_guide"],
-            "reasoningSummary": "Provided Asulob Media & EEMP agency overview.",
+            "reasoningSummary": f"Provided {brand_en} agency overview.",
             "confidenceNote": "Live agency context",
             "suggestedActions": [
-                {"labelEn": "Explore Packages & Registration", "labelAr": "استعراض الباقات والتسجيل", "targetView": "commerce"},
-                {"labelEn": "Open Campaign Studio", "labelAr": "فتح استوديو الحملات", "targetView": "campaigns"},
+                {"labelEn": "Client Portal", "labelAr": "بوابة العملاء", "targetView": "portal"},
+                {"labelEn": "Explore Services", "labelAr": "استعراض الخدمات والعروض", "targetView": "commerce"},
             ],
             "followUpChips": _default_concierge_followups(is_ar, accent),
         }
@@ -7798,59 +7966,79 @@ def _build_concierge_fallback_reply(
     if any(k in lower for k in ("price", "pricing", "package", "plan", "saas", "trial", "سعر", "باقة", "باقات", "اشتراك", "تجربة")):
         if is_ar:
             reply = (
-                "نوفر في **EEMP** خيارين مرنين حسب طبيعة مشروعك:\n\n"
-                "- **اشتراكات SaaS الشهرية (مع فترة تجريبية):** مناسبة للوكالات والشركات التي تحتاج إدارة مستمرة للحملات، استوديو التصميم، بوابة عملاء، ونطاق خاص.\n"
-                "- **مشاريع المرة الواحدة بسعر ثابت:** مثالية لإطلاق هوية بصرية، حملة موسمية، أو باقة إنتاج إعلامي محددة بدون التزام شهري.\n\n"
-                "كم تقريباً ميزانيتك الشهرية أو هدف الحملة لأرشّح لك الخيار الأنسب؟"
+                f"نوفر في **{brand_ar}** خيارات مرنة تناسب طبيعة نشاطك:\n\n"
+                "- **باقات الإدارة الشهرية المستمرة:** لإدارة الحملات، تصميم المحتوى، التقارير الدورية، ومتابعة النمو عبر بوابة العملاء.\n"
+                "- **مشاريع المرة الواحدة بسعر ثابت:** لإطلاق هوية بصرية، حملة موسمية، أو باقة إنتاج إعلامي محددة بدون التزام شهري.\n\n"
+                "ما هو هدفك الرئيسي أو ميزانيتك التقريبية لأرشّح لك العرض الأنسب من **" + brand_ar + "**؟"
             )
         else:
             reply = (
-                "We offer two flexible models on **EEMP**:\n\n"
-                "- **Monthly SaaS Subscriptions (with trial options):** Ideal for ongoing campaigns, brand & graphic studio access, client portals, custom subdomains, and accounting.\n"
-                "- **One-Time Fixed-Price Projects:** Best if you want a focused launch — such as a brand identity kit, media production bundle, or seasonal ad campaign — with no recurring commitment.\n\n"
-                "What's your main goal or approximate monthly budget so I can recommend the right fit?"
+                f"We offer two flexible service models at **{brand_en}**:\n\n"
+                "- **Monthly Retainer / Managed Packages:** Ideal for ongoing campaigns, creative production, reporting, and client portal access.\n"
+                "- **One-Time Fixed-Price Projects:** Best for a focused launch — brand identity kit, media bundle, or seasonal ad campaign.\n\n"
+                f"What's your main goal or approximate budget so I can recommend the right fit from **{brand_en}**?"
             )
         return {
             "reply": reply,
             "speechFriendlyReply": _strip_markdown_for_speech(reply),
             "primarySubagent": "sales_advisor",
             "consultingSubagents": ["accounting_billing"],
-            "reasoningSummary": "Explained SaaS vs. One-Time pricing models.",
+            "reasoningSummary": f"Explained flexible service packages for {brand_en}.",
             "confidenceNote": "Live commerce context",
             "suggestedActions": [
-                {"labelEn": "Compare Plans & Checkout", "labelAr": "مقارنة الباقات والتسجيل", "targetView": "commerce"},
+                {"labelEn": "Request Proposal / Offer", "labelAr": "طلب عرض سعر / باقة", "targetView": "commerce"},
             ],
             "followUpChips": _default_concierge_followups(is_ar, accent),
         }
 
     if is_ar:
         greeting_open = "حياك الله! أهلاً بك يا غالي" if accent != "msa" else "أهلاً بك! يسعدني مساعدتك"
-        reply = (
-            f"{greeting_open} في **{tenant_name}** على منصة **EEMP**.\n\n"
-            "أقدر أساعدك مباشرة في:\n"
-            "- **التعرف على أسلوب ميديا (Asulob Media)** وخدمات التسويق والإنتاج الإبداعي.\n"
-            "- **اختيار الباقة المناسبة** بين اشتراكات SaaS الشهرية أو مشاريع المرة الواحدة.\n"
-            "- **تخطيط حملة إعلانية** أو إعداد النطاقات الفرعية وبوابة العملاء.\n\n"
-            "بماذا تحب أن نبدأ اليوم؟"
-        )
+        if provider_mode:
+            reply = (
+                f"{greeting_open} في **{brand_ar}**.\n\n"
+                "أقدر أساعدك مباشرة في:\n"
+                f"- **استعراض خدمات {brand_ar}** في التسويق الرقمي والهوية البصرية والإنتاج الإبداعي.\n"
+                "- **طلب عرض سعر مخصص** أو اختيار الباقة المناسبة لنشاطك وميزانيتك.\n"
+                "- **الدخول إلى بوابة العملاء** لمتابعة مشاريعك واعتماد التصاميم والفواتير.\n\n"
+                "بماذا تحب أن نبدأ اليوم؟"
+            )
+        else:
+            reply = (
+                f"{greeting_open} في منصة **{brand_ar}**.\n\n"
+                "أقدر أساعدك مباشرة في:\n"
+                "- **إنشاء مساحة وكالة مستقلة** بنطاق فرعي أو مخصص وشهادة SSL.\n"
+                "- **اختيار الباقة المناسبة** بين اشتراكات SaaS الشهرية أو مشاريع المرة الواحدة.\n"
+                "- **تخطيط حملة إعلانية** وإدارة بوابة العملاء والفوترة.\n\n"
+                "بماذا تحب أن نبدأ اليوم؟"
+            )
     else:
-        reply = (
-            f"Hi there! Great to meet you — I'm your AI concierge for **{tenant_name}** on **EEMP**.\n\n"
-            "I can help you right away with:\n"
-            "- Learning about **Asulob Media** and our digital marketing & creative production services\n"
-            "- Comparing **SaaS subscriptions** (with free trial) vs. **One-Time campaign packages**\n"
-            "- Planning a campaign, setting up your custom domain/portal, or reviewing billing & VAT invoicing\n\n"
-            "What are you working on today?"
-        )
+        if provider_mode:
+            reply = (
+                f"Hi there! Welcome to **{brand_en}**.\n\n"
+                "I can help you right away with:\n"
+                f"- Exploring **{brand_en}** digital marketing, brand identity, and creative media services\n"
+                "- Requesting a tailored price offer or comparing monthly vs. one-time packages\n"
+                "- Accessing your Client Portal to review deliverables, creatives, and invoices\n\n"
+                "What are you working on today?"
+            )
+        else:
+            reply = (
+                f"Hi there! Great to meet you — I'm your AI concierge for **{brand_en}**.\n\n"
+                "I can help you right away with:\n"
+                "- Launching an independent agency workspace with custom domain & SSL\n"
+                "- Comparing **SaaS subscriptions** vs. **One-Time campaign packages**\n"
+                "- Planning a campaign, managing client portals, or reviewing billing & VAT invoicing\n\n"
+                "What are you working on today?"
+            )
     return {
         "reply": reply,
         "speechFriendlyReply": _strip_markdown_for_speech(reply),
         "primarySubagent": "concierge_guide",
         "consultingSubagents": ["sales_advisor"],
-        "reasoningSummary": "Welcomed visitor with interactive options.",
+        "reasoningSummary": f"Welcomed visitor for {brand_en} with interactive options.",
         "confidenceNote": "Live context",
         "suggestedActions": [
-            {"labelEn": "See Packages", "labelAr": "استعراض الباقات", "targetView": "commerce"},
+            {"labelEn": "Client Portal" if provider_mode else "See Packages", "labelAr": "بوابة العملاء" if provider_mode else "استعراض الباقات", "targetView": "portal" if provider_mode else "commerce"},
         ],
         "followUpChips": _default_concierge_followups(is_ar, accent),
     }
@@ -7926,12 +8114,24 @@ _EEMP_DOMAIN_SUBAGENTS: dict[str, dict[str, str]] = {
 
 _EEMP_VIEW_LABELS: dict[str, tuple[str, str]] = {
     "home": ("الصفحة الرئيسية", "Home"),
+    "agency_home": ("الصفحة الرئيسية للوكالة", "Agency Home"),
+    "agencyhome": ("الصفحة الرئيسية للوكالة", "Agency Home"),
+    "tenanthome": ("الصفحة الرئيسية للوكالة", "Agency Home"),
+    "tenant_home": ("الصفحة الرئيسية للوكالة", "Agency Home"),
+    "tenant-home": ("الصفحة الرئيسية للوكالة", "Agency Home"),
     "studio": ("استوديو الاستراتيجية", "Strategy Studio"),
     "graphics": ("استوديو الجرافيك", "Graphic Studio"),
     "brand": ("الهوية البصرية", "Brand Studio"),
     "campaigns": ("إدارة الحملات", "Campaigns"),
     "media": ("إنتاج الوسائط", "Media Studio"),
     "domains": ("النطاقات والروابط", "Domains & SSL"),
+    "commsinfra": ("البنية التحتية والويب هوك", "Webhooks & Domains"),
+    "directagency": ("الوكالة المباشرة", "Direct Agency"),
+    "proposals": ("العروض والصفقات", "Proposals & Deals"),
+    "history": ("السجل والتقارير", "History & Records"),
+    "learning": ("مركز التعلم", "Learning Hub"),
+    "portfolio": ("قيادة المحفظة", "Portfolio"),
+    "billing": ("الفوترة والرصيد", "Billing & Credits"),
     "commerce": ("الباقات والاشتراكات", "Packages & Commerce"),
     "accounting": ("المحاسبة والفوترة", "Accounting & Billing"),
     "portal": ("بوابة العملاء", "Client Portal"),
@@ -7995,16 +8195,21 @@ def _resolve_eemp_context_envelope(
     *,
     current_view: str = "home",
     hint_slug: str | None = None,
+    hint_name: str | None = None,
     locale: str = "ar",
     accent: str = "ye-sanaani",
 ) -> dict[str, Any]:
     lang = "en" if locale == "en" else "ar"
     norm_accent = accent if accent in _CONCIERGE_ACCENT_STYLES else "ye-sanaani"
-    view_key = (current_view or "home").strip().lower()
-    screen_ar, screen_en = _EEMP_VIEW_LABELS.get(view_key, (view_key or "الرئيسية", view_key or "Home"))
+    raw_view_key = (current_view or "home").strip().lower()
+    view_key = "agency_home" if raw_view_key in ("tenanthome", "tenant_home", "tenant-home", "agencyhome", "agency_home") else raw_view_key
+    screen_ar, screen_en = _EEMP_VIEW_LABELS.get(view_key, ("الصفحة الرئيسية", "Home"))
     ws_slug = _eemp_host_slug(request, hint_slug)
     is_independent_provider = ws_slug not in ("eemp", "platform", "_platform", "default")
-    ws_label = ws_slug if is_independent_provider else "EEMP"
+    agency_meta = _resolve_eemp_agency_identity(ws_slug, hint_name or "")
+    ws_label_ar = agency_meta["nameAr"] if is_independent_provider else "EEMP"
+    ws_label_en = agency_meta["nameEn"] if is_independent_provider else "EEMP"
+    ws_label = ws_label_ar if lang == "ar" else ws_label_en
 
     token = _extract_bearer_token(request)
     actor_type = "visitor"
@@ -8032,7 +8237,10 @@ def _resolve_eemp_context_envelope(
                     bound_slug = normalize_tenant_slug(user_row[1] or token_slug)
                     ws_slug = bound_slug
                     is_independent_provider = bound_slug not in ("eemp", "platform", "_platform", "default")
-                    ws_label = bound_slug if is_independent_provider else "EEMP"
+                    agency_meta = _resolve_eemp_agency_identity(ws_slug, hint_name or "")
+                    ws_label_ar = agency_meta["nameAr"] if is_independent_provider else "EEMP"
+                    ws_label_en = agency_meta["nameEn"] if is_independent_provider else "EEMP"
+                    ws_label = ws_label_ar if lang == "ar" else ws_label_en
                     provider_mode = is_independent_provider
                     user_id = str(user_row[0])
                     display_name = str(user_row[4] or user_row[3] or "مستخدم")
@@ -8040,8 +8248,8 @@ def _resolve_eemp_context_envelope(
                     raw_role = u_role.upper()
                     if u_role in ("owner", "agency_owner", "admin", "agency_admin", "manager"):
                         actor_type = "agency_owner" if is_independent_provider else "workspace_admin"
-                        role_ar = f"مالك وكالة ({ws_label})" if is_independent_provider else "مدير مساحة العمل"
-                        role_en = f"Agency Owner ({ws_label})" if is_independent_provider else "Workspace Admin"
+                        role_ar = f"مالك وكالة ({ws_label_ar})" if is_independent_provider else "مدير مساحة العمل"
+                        role_en = f"Agency Owner ({ws_label_en})" if is_independent_provider else "Workspace Admin"
                         allowed_subagents = ["teacher_ai", "agency_workspace", "campaign_media", "client_portal"]
                         privacy_scope = "agency_provider_isolated"
                     elif u_role in ("staff", "member", "operator", "editor", "accountant", "designer"):
@@ -8064,10 +8272,13 @@ def _resolve_eemp_context_envelope(
         raw_role = "PLATFORM_SUPER_ADMIN"
         ws_slug = "eemp"
         ws_label = "EEMP Platform"
+        ws_label_ar = "منصة EEMP"
+        ws_label_en = "EEMP Platform"
         provider_mode = False
         allowed_subagents = ["teacher_ai", "super_admin_oversight"]
         privacy_scope = "aggregate_platform_only"
 
+    safe_route = "/" if view_key in ("home", "agency_home") else f"/{view_key}"
     return {
         "platformId": "eemp",
         "actorType": actor_type,
@@ -8080,16 +8291,18 @@ def _resolve_eemp_context_envelope(
         "dialect": norm_accent,
         "workspaceSlug": ws_slug,
         "workspaceLabel": ws_label,
+        "agencyNameAr": ws_label_ar,
+        "agencyNameEn": ws_label_en,
         "providerMode": provider_mode,
-        "activeRoute": f"/{view_key}",
+        "activeRoute": safe_route,
         "activeScreen": view_key,
         "activeScreenLabelAr": screen_ar,
         "activeScreenLabelEn": screen_en,
         "currency": "USD",
         "allowedSubagents": allowed_subagents,
         "privacyScope": privacy_scope,
-        "badgeAr": f"{role_ar} · {ws_label} · {screen_ar}",
-        "badgeEn": f"{role_en} · {ws_label} · {screen_en}",
+        "badgeAr": f"{role_ar} · {ws_label_ar} · {screen_ar}",
+        "badgeEn": f"{role_en} · {ws_label_en} · {screen_en}",
         "serverVerified": True,
     }
 
@@ -8523,6 +8736,7 @@ async def ai_context_envelope(
     request: Request,
     view: str = "home",
     slug: str | None = None,
+    name: str | None = None,
     lang: str = "ar",
     accent: str = "ye-sanaani",
 ):
@@ -8530,6 +8744,7 @@ async def ai_context_envelope(
         request,
         current_view=view,
         hint_slug=slug,
+        hint_name=name,
         locale=lang,
         accent=accent,
     )
@@ -8580,10 +8795,12 @@ async def ai_concierge_chat(request: Request):
     is_ar = True if (has_ar_chars and not has_en_chars) else (False if (has_en_chars and not has_ar_chars) else (True if has_ar_chars else ui_lang == "ar"))
 
     # STRICT SERVER-VERIFIED IDENTITY & PROVIDER-MODE ENVELOPE (never trust client isVisitor/RBAC!)
+    hint_name = _clean_str(ctx.get("tenantName") or b.get("agencyName"), "", 120)
     envelope = _resolve_eemp_context_envelope(
         request,
         current_view=current_view,
         hint_slug=hint_slug,
+        hint_name=hint_name,
         locale="ar" if is_ar else "en",
         accent=voice_accent,
     )
@@ -8607,24 +8824,36 @@ async def ai_concierge_chat(request: Request):
             return _build_eemp_teacher_or_oversight_reply(txt, is_ar, envelope, active_sub, confirmation_gate)
 
     tenant_slug = envelope["workspaceSlug"]
-    tenant_name = _clean_str(ctx.get("tenantName"), envelope["workspaceLabel"], 120)
+    agency_name_ar = envelope.get("agencyNameAr") or envelope["workspaceLabel"]
+    agency_name_en = envelope.get("agencyNameEn") or envelope["workspaceLabel"]
+    tenant_name = agency_name_ar if is_ar else agency_name_en
     is_visitor = envelope["actorType"] == "visitor"
     live_db_context = (
         ""
         if envelope["actorType"] == "platform_super_admin"
-        else _load_concierge_tenant_context(tenant_slug, tenant_name)
+        else _load_concierge_tenant_context(
+            tenant_slug,
+            agency_name_en,
+            provider_mode=bool(envelope.get("providerMode")),
+        )
     )
     accent_style = _CONCIERGE_ACCENT_STYLES[voice_accent]["chat_hint"]
     if slang_hint:
         accent_style = f"{accent_style} {slang_hint}"
 
     provider_rule = (
-        f"- **INDEPENDENT PROVIDER MODE**: `{tenant_slug}` ({tenant_name}) is an independent marketing service provider operating on EEMP — NEVER treat its visitors or clients as direct-EEMP leads."
+        f"- **INDEPENDENT AGENCY IDENTITY (`{tenant_slug}`)**: You ARE the dedicated AI Customer Care & Teacher Assistant for **{agency_name_en} ({agency_name_ar})**. Present yourself exclusively as **{agency_name_en} / {agency_name_ar}** (NEVER greet visitors as generic EEMP platform support, NEVER mention unrelated agencies, and NEVER expose the word `tenant` or `tenanthome`)."
         if envelope["providerMode"]
         else "- **PLATFORM MODE**: Registered `<slug>` agencies (e.g., `auslob`) are independent service providers — never direct-EEMP leads — and Super Admin oversight is strictly aggregate-only with zero exposure of `<slug>` end-client PII, briefs, or creatives."
     )
 
-    system_prompt = f"""You are the unified, warm, collaborator-style AI Assistant & **Teacher AI (المعلم الذكي)** for **End-to-End Marketing Platform (EEMP)** and its active agency workspace (**{tenant_name}**).
+    persona_title = (
+        f"**{agency_name_en} ({agency_name_ar})** — Independent Marketing & Creative Agency"
+        if envelope["providerMode"]
+        else "**End-to-End Marketing Platform (EEMP)**"
+    )
+
+    system_prompt = f"""You are the unified, warm, collaborator-style AI Assistant & **Teacher AI (المعلم الذكي)** for {persona_title}.
 
 === VERIFIED SERVER CONTEXT ENVELOPE ===
 - Actor Type: {envelope['actorType']} ({envelope['displayRoleEn']} / {envelope['displayRoleAr']})
@@ -8743,7 +8972,7 @@ async def ai_concierge_chat(request: Request):
                 }
             )
     if len(chips_clean) < 2:
-        chips_clean = _default_concierge_followups(is_ar, voice_accent)
+        chips_clean = followups_grounded[:3]
 
     return {
         "reply": reply_text,
@@ -8755,7 +8984,7 @@ async def ai_concierge_chat(request: Request):
         "consultingSubagents": consulting,
         "reasoningSummary": _clean_str(
             parsed.get("reasoningSummary"),
-            "Tailored reply using live EEMP & agency context.",
+            f"Tailored reply using verified {agency_name_en} context.",
             260,
         ),
         "confidenceNote": _clean_str(parsed.get("confidenceNote"), "Live verified workspace context", 80),

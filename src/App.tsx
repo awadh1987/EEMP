@@ -135,6 +135,7 @@ import type {
 } from './types/campaignsAndLearning';
 import type {
   ClientAccountTier,
+  EempBrandSettings,
   PortalClientAccount,
   PortalRegisteredUser,
   SalesClientPortalState,
@@ -655,13 +656,55 @@ function scrubLegacyBrandDeep<T>(value: T): T {
   }
 })();
 
+const EMPTY_PORTAL_STATE: SalesClientPortalState = {
+  clients: [],
+  deliverables: [],
+  invoices: [],
+  tickets: [],
+};
+
+function detectHostWorkspaceSlug(): string | null {
+  if (typeof window === 'undefined') return null;
+  const host = (window.location.hostname || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!host || host === 'marketing-ye.online' || host === 'www.marketing-ye.online' || host === 'localhost' || host === '127.0.0.1') {
+    return null;
+  }
+  if (host.endsWith('.marketing-ye.online')) {
+    const sub = host.slice(0, -'.marketing-ye.online'.length).replace(/^\.+|\.+$/g, '');
+    if (sub && !['www', 'app', 'api', 'portal', 'webhooks', 'cdn', 'docs'].includes(sub)) {
+      return sub;
+    }
+    return null;
+  }
+  return null;
+}
+
 function loadStoredPortalState(): SalesClientPortalState {
+  const hostSlug = detectHostWorkspaceSlug();
+  const isDedicatedAgencyHost = Boolean(hostSlug && hostSlug !== 'eemp');
   try {
     const raw = localStorage.getItem(PORTAL_STORAGE_KEY);
-    if (!raw) return DEFAULT_PORTAL_STATE;
+    if (!raw) {
+      return isDedicatedAgencyHost ? EMPTY_PORTAL_STATE : DEFAULT_PORTAL_STATE;
+    }
     const parsed = scrubLegacyBrandDeep(JSON.parse(raw)) as SalesClientPortalState;
     if (parsed && Array.isArray(parsed.clients)) {
-      // Non-destructively migrate legacy portfolio slugs under EEMP's customer directory
+      if (isDedicatedAgencyHost && hostSlug) {
+        // Strict isolation: NEVER seed or retain EEMP-owned clients on an independent <slug> agency host
+        return {
+          clients: parsed.clients.filter((c) => (c.tenantSlug || '').trim().toLowerCase() === hostSlug),
+          deliverables: Array.isArray(parsed.deliverables)
+            ? parsed.deliverables.filter((d) => (d.tenantSlug || '').trim().toLowerCase() === hostSlug)
+            : [],
+          invoices: Array.isArray(parsed.invoices)
+            ? parsed.invoices.filter((inv) => (inv.tenantSlug || '').trim().toLowerCase() === hostSlug)
+            : [],
+          tickets: Array.isArray(parsed.tickets)
+            ? parsed.tickets.filter((tk) => (tk.tenantSlug || '').trim().toLowerCase() === hostSlug)
+            : [],
+        };
+      }
+      // Non-destructively migrate legacy portfolio slugs under EEMP's customer directory (root/EEMP host only)
       const normalizeSlug = (s: string) =>
         LEGACY_PORTFOLIO_SLUGS.has((s || '').toLowerCase()) ? 'eemp' : s || 'eemp';
       const normalizedClients = parsed.clients.map((c) => ({
@@ -696,9 +739,9 @@ function loadStoredPortalState(): SalesClientPortalState {
       }
       return nextState;
     }
-    return DEFAULT_PORTAL_STATE;
+    return isDedicatedAgencyHost ? EMPTY_PORTAL_STATE : DEFAULT_PORTAL_STATE;
   } catch {
-    return DEFAULT_PORTAL_STATE;
+    return isDedicatedAgencyHost ? EMPTY_PORTAL_STATE : DEFAULT_PORTAL_STATE;
   }
 }
 
@@ -1142,6 +1185,23 @@ export default function App() {
       : activeBrandSettings.brandNameEn || adminSettings.studioNameEn || t.appName;
   const [addModalOpen, setAddModalOpen] = useState(false);
 
+  const hostWorkspaceSlug = useMemo(() => detectHostWorkspaceSlug(), []);
+  const [liveAgencyBrand, setLiveAgencyBrand] = useState<{
+    tenantSlug?: string;
+    nameEn?: string;
+    nameAr?: string;
+    taglineEn?: string;
+    taglineAr?: string;
+    logoDataUrl?: string;
+    primaryColor?: string;
+    accentColor?: string;
+    footerCopyrightEn?: string;
+    footerCopyrightAr?: string;
+    whatsapp?: string;
+    email?: string;
+  } | null>(null);
+  const [backendWorkspaceCustomers, setBackendWorkspaceCustomers] = useState<PortalClientAccount[]>([]);
+
   const [registeredTenants, setRegisteredTenants] = useState<ProductionProfile[]>([]);
   const [customProductions, setCustomProductions] = useState<ProductionProfile[]>([]);
   const [savedPlans, setSavedPlans] = useState<SavedMarketingPlan[]>([]);
@@ -1194,18 +1254,43 @@ export default function App() {
   }, [refreshRegisteredTenants]);
 
   const allProductions = useMemo(() => {
+    const isDedicatedNonEempHost = Boolean(
+      !isSuperAdmin && hostWorkspaceSlug && hostWorkspaceSlug !== 'eemp'
+    );
     const bySlug = new Map<string, ProductionProfile>();
-    for (const p of DEFAULT_PRODUCTIONS) {
-      bySlug.set(p.slug, p);
+    if (!isDedicatedNonEempHost) {
+      for (const p of DEFAULT_PRODUCTIONS) {
+        bySlug.set(p.slug, p);
+      }
     }
     for (const p of registeredTenants) {
+      if (isDedicatedNonEempHost && p.slug !== hostWorkspaceSlug) continue;
       const existing = bySlug.get(p.slug);
       bySlug.set(p.slug, existing ? { ...existing, ...p } : p);
     }
     for (const p of customProductions) {
+      if (isDedicatedNonEempHost && p.slug !== hostWorkspaceSlug) continue;
       if (!bySlug.has(p.slug)) {
         bySlug.set(p.slug, p);
       }
+    }
+    if (isDedicatedNonEempHost && hostWorkspaceSlug && !bySlug.has(hostWorkspaceSlug)) {
+      bySlug.set(hostWorkspaceSlug, {
+        slug: hostWorkspaceSlug,
+        nameEn: liveAgencyBrand?.nameEn || hostWorkspaceSlug,
+        nameAr: liveAgencyBrand?.nameAr || hostWorkspaceSlug,
+        url: `https://${hostWorkspaceSlug}.marketing-ye.online/`,
+        customDomain: '',
+        subdomain: `${hostWorkspaceSlug}.marketing-ye.online`,
+        dbStatus: 'isolated_db',
+        isPlatformTenant: false,
+        sectorEn: 'Marketing Agency',
+        sectorAr: 'وكالة تسويق',
+        summaryEn: '',
+        summaryAr: '',
+        defaultBudgetUsd: 1500,
+        targetMarkets: ['MENA'],
+      });
     }
     const list = Array.from(bySlug.values());
     list.sort((a, b) => {
@@ -1214,7 +1299,7 @@ export default function App() {
       return 0;
     });
     return list;
-  }, [registeredTenants, customProductions]);
+  }, [registeredTenants, customProductions, isSuperAdmin, hostWorkspaceSlug, liveAgencyBrand?.nameEn, liveAgencyBrand?.nameAr]);
 
   // Strict authentication & tenant-to-account binding
   const isFirebaseVerifiedUser = Boolean(user && !user.isAnonymous && user.email);
@@ -1265,7 +1350,7 @@ export default function App() {
   }, [isSuperAdmin, allProductions, lockedTenantSlug]);
 
   const [selectedSlug, setSelectedSlug] = useState<string>(
-    () => initialUrlTarget?.tenantSlug || DEFAULT_PRODUCTIONS[0].slug
+    () => initialUrlTarget?.tenantSlug || hostWorkspaceSlug || DEFAULT_PRODUCTIONS[0].slug
   );
 
   const selectedProduction = useMemo(() => {
@@ -1275,6 +1360,126 @@ export default function App() {
     }
     return allProductions.find((p) => p.slug === selectedSlug) || allProductions[0];
   }, [allProductions, selectedSlug, isWorkspaceAuthenticated, isSuperAdmin, lockedTenantSlug]);
+
+  // White-label agency branding override for every non-EEMP <slug> workspace (e.g. auslob.marketing-ye.online)
+  const isolatedAgencySlug = useMemo<string | null>(() => {
+    if (isSuperAdmin) return null;
+    const candidate = (
+      lockedTenantSlug ||
+      hostWorkspaceSlug ||
+      (selectedProduction?.slug && selectedProduction.slug !== 'eemp' ? selectedProduction.slug : null)
+    );
+    return candidate && candidate !== 'eemp' ? candidate.trim().toLowerCase() : null;
+  }, [isSuperAdmin, lockedTenantSlug, hostWorkspaceSlug, selectedProduction?.slug]);
+
+  const isIsolatedAgencyContext = Boolean(isolatedAgencySlug);
+
+  useEffect(() => {
+    if (!isolatedAgencySlug) {
+      setLiveAgencyBrand(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/tenants/${encodeURIComponent(isolatedAgencySlug)}/brand`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.brand) {
+          setLiveAgencyBrand(data.brand);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isolatedAgencySlug]);
+
+  const effectiveBrandSettings = useMemo<EempBrandSettings>(() => {
+    if (!isIsolatedAgencyContext || !isolatedAgencySlug) {
+      return activeBrandSettings;
+    }
+    const matchingBrand = liveAgencyBrand?.tenantSlug === isolatedAgencySlug ? liveAgencyBrand : null;
+    const localBrand = brandsBySlug[isolatedAgencySlug];
+    const agencyNameEn =
+      matchingBrand?.nameEn ||
+      (selectedProduction?.slug === isolatedAgencySlug ? selectedProduction.nameEn : '') ||
+      isolatedAgencySlug;
+    const agencyNameAr =
+      matchingBrand?.nameAr ||
+      (selectedProduction?.slug === isolatedAgencySlug ? selectedProduction.nameAr : '') ||
+      agencyNameEn;
+    const monogram = (
+      localBrand?.monogram ||
+      agencyNameEn.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) ||
+      isolatedAgencySlug.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) ||
+      'AG'
+    )
+      .trim()
+      .slice(0, 3)
+      .toUpperCase();
+    return {
+      ...activeBrandSettings,
+      brandNameEn: agencyNameEn,
+      brandNameAr: agencyNameAr,
+      shortCode: monogram === 'EE' || monogram === 'EEMP' ? 'AG' : monogram,
+      taglineEn:
+        matchingBrand?.taglineEn ||
+        selectedProduction?.sectorEn ||
+        `${agencyNameEn} Marketing Workspace`,
+      taglineAr:
+        matchingBrand?.taglineAr ||
+        selectedProduction?.sectorAr ||
+        `مساحة عمل ${agencyNameAr}`,
+      customLogoDataUrl: matchingBrand?.logoDataUrl || '',
+      primaryColorHex: matchingBrand?.primaryColor || '#0f766e',
+      secondaryColorHex: matchingBrand?.accentColor || '#0f172a',
+      supportEmail: matchingBrand?.email || '',
+      salesWhatsapp: matchingBrand?.whatsapp || '',
+      portalWelcomeEn: `Welcome to the ${agencyNameEn} Client Portal. Review deliverables, approve campaigns, and track invoices.`,
+      portalWelcomeAr: `مرحباً بك في بوابة عملاء ${agencyNameAr}. تابع خططك، واعتمد المخرجات، وأدر فواتيرك وطلباتك المباشرة.`,
+      footerCopyrightEn: matchingBrand?.footerCopyrightEn || `© 2026 ${agencyNameEn}`,
+      footerCopyrightAr: matchingBrand?.footerCopyrightAr || `© 2026 ${agencyNameAr}`,
+    };
+  }, [
+    isIsolatedAgencyContext,
+    isolatedAgencySlug,
+    activeBrandSettings,
+    liveAgencyBrand,
+    brandsBySlug,
+    selectedProduction,
+  ]);
+
+  // Strictly scoped client-portal state for isolated workspaces (ZERO EEMP clients on <slug> workspaces)
+  const scopedPortalState = useMemo<SalesClientPortalState>(() => {
+    if (isSuperAdmin) return portalState;
+    const targetSlug = (lockedTenantSlug || selectedProduction?.slug || '').trim().toLowerCase();
+    if (!targetSlug) return EMPTY_PORTAL_STATE;
+    const localClients = portalState.clients.filter(
+      (c) => (c.tenantSlug || '').trim().toLowerCase() === targetSlug
+    );
+    const seenEmails = new Set(localClients.map((c) => (c.email || '').trim().toLowerCase()).filter(Boolean));
+    const seenIds = new Set(localClients.map((c) => c.id));
+    const mergedClients = [...localClients];
+    for (const bc of backendWorkspaceCustomers) {
+      if ((bc.tenantSlug || '').trim().toLowerCase() !== targetSlug) continue;
+      const emailKey = (bc.email || '').trim().toLowerCase();
+      if (seenIds.has(bc.id) || (emailKey && seenEmails.has(emailKey))) continue;
+      mergedClients.push(bc);
+      seenIds.add(bc.id);
+      if (emailKey) seenEmails.add(emailKey);
+    }
+    return {
+      clients: mergedClients,
+      deliverables: portalState.deliverables.filter(
+        (d) => (d.tenantSlug || '').trim().toLowerCase() === targetSlug
+      ),
+      invoices: portalState.invoices.filter(
+        (i) => (i.tenantSlug || '').trim().toLowerCase() === targetSlug
+      ),
+      tickets: portalState.tickets.filter(
+        (tk) => (tk.tenantSlug || '').trim().toLowerCase() === targetSlug
+      ),
+    };
+  }, [isSuperAdmin, lockedTenantSlug, selectedProduction?.slug, portalState, backendWorkspaceCustomers]);
 
   // Brief state for active production
   const [campaignGoal, setCampaignGoal] = useState<CampaignGoal>('lead_gen');
@@ -1328,21 +1533,21 @@ export default function App() {
     setSurfaceTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  // Sync dynamic End-to-End Marketing Platform (EEMP) tab title, favicon, font preset & radius scale
+  // Sync dynamic browser tab title, favicon, font preset & radius scale (white-labeled on agency hosts)
   useEffect(() => {
-    syncEempBrowserBrand(activeBrandSettings, uiLang);
+    syncEempBrowserBrand(effectiveBrandSettings, uiLang);
     const root = document.documentElement;
-    if (activeBrandSettings.fontPreset) {
-      root.dataset.font = activeBrandSettings.fontPreset;
+    if (effectiveBrandSettings.fontPreset) {
+      root.dataset.font = effectiveBrandSettings.fontPreset;
     } else {
       delete root.dataset.font;
     }
-    if (activeBrandSettings.radiusScale && activeBrandSettings.radiusScale !== 'balanced') {
-      root.dataset.radius = activeBrandSettings.radiusScale;
+    if (effectiveBrandSettings.radiusScale && effectiveBrandSettings.radiusScale !== 'balanced') {
+      root.dataset.radius = effectiveBrandSettings.radiusScale;
     } else {
       delete root.dataset.radius;
     }
-  }, [activeBrandSettings, uiLang]);
+  }, [effectiveBrandSettings, uiLang]);
 
   // Global Cmd/Ctrl + K shortcut for Multi-Tenant SaaS Command Palette (authenticated only)
   useEffect(() => {
@@ -2872,6 +3077,50 @@ export default function App() {
       .catch(() => {
         // Keep fallback ops snapshot while PostgreSQL warms up
       });
+
+    if (!isSuperAdmin && effectiveSlug && effectiveSlug !== 'all' && effectiveSlug !== '_platform') {
+      fetch(`/api/tenants/${tenantParam}/customers`, { headers: tenantHeaders })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data || !Array.isArray(data.customers)) return;
+          const mapped: PortalClientAccount[] = data.customers
+            .filter(
+              (row: Record<string, unknown>) =>
+                String(row.tenantSlug || '').trim().toLowerCase() === effectiveSlug
+            )
+            .map((row: Record<string, unknown>) => ({
+              id: String(row.customerId || `cust_${row.id}`),
+              tenantSlug: effectiveSlug,
+              companyName: String(row.companyName || ''),
+              contactName: String(row.contactName || row.companyName || ''),
+              email: String(row.email || ''),
+              whatsapp: String(row.whatsapp || row.phone || ''),
+              city: String(row.countryCity || ''),
+              tier: 'growth',
+              status: 'active',
+              monthlyRetainerUsd: 0,
+              portalAccessCode: String(row.customerId || '').slice(0, 12),
+              accountManager: effectiveSlug,
+              allowedModules: {
+                marketingPlans: true,
+                brandKit: true,
+                mediaAssets: true,
+                paidAds: true,
+                invoices: true,
+                learningAcademy: true,
+              },
+              notes: String(row.websiteUrl || row.industry || ''),
+              createdAtMs: row.createdAt ? Date.parse(String(row.createdAt)) || Date.now() : Date.now(),
+              updatedAtMs: row.createdAt ? Date.parse(String(row.createdAt)) || Date.now() : Date.now(),
+            }));
+          setBackendWorkspaceCustomers(mapped);
+        })
+        .catch(() => {
+          if (!cancelled) setBackendWorkspaceCustomers([]);
+        });
+    } else {
+      setBackendWorkspaceCustomers([]);
+    }
     return () => {
       cancelled = true;
     };
@@ -3242,7 +3491,13 @@ export default function App() {
                 currentView={workspaceView}
                 authHeaders={workspaceAuthHeaders}
                 tenantName={
-                  uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn
+                  isIsolatedAgencyContext
+                    ? uiLang === 'ar'
+                      ? effectiveBrandSettings.brandNameAr
+                      : effectiveBrandSettings.brandNameEn
+                    : uiLang === 'ar'
+                    ? selectedProduction.nameAr
+                    : selectedProduction.nameEn
                 }
                 tenantSlug={selectedProduction.slug}
                 rootDomain={commerceSnapshot.rootDomain}
@@ -3404,7 +3659,7 @@ export default function App() {
           tenant={selectedProduction}
           allTenants={allProductions}
           tenantBrand={brandsBySlug[selectedProduction.slug]}
-          brandSettings={activeBrandSettings}
+          brandSettings={effectiveBrandSettings}
           savedGraphics={
             isWorkspaceAuthenticated
               ? savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)
@@ -3500,16 +3755,11 @@ export default function App() {
         />
         {renderGmpQuotaBanner()}
         <ClientPortalAccess
-          brandSettings={activeBrandSettings}
+          brandSettings={effectiveBrandSettings}
           productions={allProductions}
           portalState={
-            isTenantPortalScoped
-              ? {
-                  ...portalState,
-                  clients: portalState.clients.filter((c) => c.tenantSlug === selectedProduction.slug),
-                  deliverables: portalState.deliverables.filter((d) => d.tenantSlug === selectedProduction.slug),
-                  invoices: portalState.invoices.filter((i) => i.tenantSlug === selectedProduction.slug),
-                }
+            isTenantPortalScoped || isIsolatedAgencyContext
+              ? scopedPortalState
               : portalState
           }
           locations={dealsSnapshot.locations.filter((l) =>
@@ -3566,7 +3816,7 @@ export default function App() {
         workspaceView={workspaceView}
         uiLang={uiLang}
         t={t}
-        brandSettings={activeBrandSettings}
+        brandSettings={effectiveBrandSettings}
         productions={accessibleProductions}
         selectedProduction={selectedProduction}
         brandsBySlug={brandsBySlug}
@@ -3798,7 +4048,7 @@ export default function App() {
               production={selectedProduction}
               allProductions={accessibleProductions}
               brandIdentity={brandsBySlug[selectedProduction.slug] || null}
-              eempBrand={activeBrandSettings}
+              eempBrand={effectiveBrandSettings}
               savedGraphics={savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)}
               initialSeed={pendingGraphicSeed}
               uiLang={uiLang}
@@ -3827,7 +4077,8 @@ export default function App() {
             <SalesClientPortal
               productions={accessibleProductions}
               selectedProduction={selectedProduction}
-              portalState={portalState}
+              scopedWorkspaceSlug={!isSuperAdmin ? selectedProduction.slug : undefined}
+              portalState={scopedPortalState}
               brandsBySlug={brandsBySlug}
               savedPlans={savedPlans}
               uiLang={uiLang}
@@ -3839,10 +4090,12 @@ export default function App() {
             />
           ) : workspaceView === 'clientAuth' ? (
             <ClientPortalAccess
-              brandSettings={activeBrandSettings}
+              brandSettings={effectiveBrandSettings}
               productions={accessibleProductions}
-              portalState={portalState}
+              portalState={scopedPortalState}
               locations={dealsSnapshot.locations}
+              activeTenant={selectedProduction}
+              isTenantScopedContext={isIsolatedAgencyContext}
               clientUser={clientUser}
               clientToken={clientToken}
               uiLang={uiLang}
@@ -3854,7 +4107,11 @@ export default function App() {
               }}
               onLogout={handleClientLogout}
               onGoogleSignIn={handleSignIn}
-              onOpenHome={() => requestWorkspaceNavigation('home')}
+              onOpenHome={() =>
+                requestWorkspaceNavigation(isIsolatedAgencyContext ? 'tenantHome' : 'home', {
+                  tenantSlug: selectedProduction.slug,
+                })
+              }
               onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
               onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
               onNotify={showBanner}
@@ -3863,7 +4120,7 @@ export default function App() {
             <ProposalsDealsHub
               snapshot={dealsSnapshot}
               productions={accessibleProductions}
-              brandSettings={activeBrandSettings}
+              brandSettings={effectiveBrandSettings}
               activeTenantSlug={selectedProduction.slug}
               uiLang={uiLang}
               onRefresh={refreshDealsSnapshot}
@@ -4130,8 +4387,8 @@ export default function App() {
             <AccountingSystemHub
               uiLang={uiLang}
               snapshot={commerceSnapshot}
-              studioNameEn={activeBrandSettings.brandNameEn || 'End-to-End Marketing Platform (EEMP)'}
-              studioNameAr={activeBrandSettings.brandNameAr || 'منصة التسويق المتكاملة (EEMP)'}
+              studioNameEn={effectiveBrandSettings.brandNameEn || selectedProduction.nameEn}
+              studioNameAr={effectiveBrandSettings.brandNameAr || selectedProduction.nameAr}
               onSnapshotUpdated={setCommerceSnapshot}
             />
           ) : workspaceView === 'commsInfra' ? (
@@ -4306,11 +4563,17 @@ export default function App() {
         productions={accessibleProductions}
         selectedSlug={selectedProduction.slug}
         navTargets={[
-          { id: 'home', label: t.nav.home, section: t.sections.studioCore, keywords: 'landing pricing showcase' },
+          ...(!isIsolatedAgencyContext
+            ? [
+                { id: 'home', label: t.nav.home, section: t.sections.studioCore, keywords: 'landing pricing showcase' },
+                { id: 'overview', label: t.nav.overview, section: t.sections.studioCore, keywords: 'portfolio dashboard' },
+              ]
+            : [
+                { id: 'tenantHome', label: uiLang === 'ar' ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page', section: t.sections.studioCore, keywords: 'agency home landing storefront' },
+              ]),
           { id: 'e2ePlatform', label: t.nav.e2ePlatform, section: t.sections.studioCore, keywords: 'end to end marketing lifecycle calendar automation workflows competitor seo geo attribution roas ab test orchestrator' },
           { id: 'directAgency', label: t.nav.directAgency, section: t.sections.growthDelivery, keywords: 'direct customer price offer quote rfq non saas agency proposal per request chat customer id' },
           { id: 'idControlHub', label: t.nav.idControlHub, section: t.sections.operations, keywords: 'id engine registry control panel edit delete archive cancel restore tenant client request process operation creation generation' },
-          { id: 'overview', label: t.nav.overview, section: t.sections.studioCore, keywords: 'portfolio dashboard' },
           { id: 'templatesHub', label: t.nav.templatesHub, section: t.sections.studioCore, keywords: 'ready ai templates presets brand marketing plan media graphic ads proposal' },
           { id: 'graphics', label: t.nav.graphics, section: t.sections.studioCore, keywords: 'poster design banner image png' },
           { id: 'studio', label: t.nav.studio, section: t.sections.studioCore, keywords: 'strategy marketing plan' },

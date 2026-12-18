@@ -765,6 +765,29 @@ const renderFormattedMessage = (text: string): React.ReactNode => {
   return <div className="space-y-2">{blocks}</div>;
 };
 
+const CONCIERGE_VIEW_LABELS: Record<string, { ar: string; en: string }> = {
+  home: { ar: 'الصفحة الرئيسية', en: 'Home' },
+  tenanthome: { ar: 'الصفحة الرئيسية للوكالة', en: 'Agency Home' },
+  agency_home: { ar: 'الصفحة الرئيسية للوكالة', en: 'Agency Home' },
+  studio: { ar: 'استوديو الاستراتيجية', en: 'Strategy Studio' },
+  graphics: { ar: 'استوديو الجرافيك', en: 'Graphic Studio' },
+  brand: { ar: 'الهوية البصرية', en: 'Brand Studio' },
+  campaigns: { ar: 'إدارة الحملات', en: 'Campaigns' },
+  media: { ar: 'إنتاج الوسائط', en: 'Media Studio' },
+  domains: { ar: 'النطاقات والروابط', en: 'Domains & SSL' },
+  commsinfra: { ar: 'البنية التحتية والويب هوك', en: 'Webhooks & Domains' },
+  commerce: { ar: 'الباقات والاشتراكات', en: 'Packages & Commerce' },
+  accounting: { ar: 'المحاسبة والفوترة', en: 'Accounting & Billing' },
+  portal: { ar: 'بوابة العملاء', en: 'Client Portal' },
+  concierge: { ar: 'المساعد الذكي', en: 'Unified AI Assistant' },
+  admin: { ar: 'إشراف المنصة التجميعي', en: 'Platform Oversight' },
+};
+
+const resolveConciergeViewLabel = (view: string): { ar: string; en: string } => {
+  const key = (view || 'home').trim().toLowerCase();
+  return CONCIERGE_VIEW_LABELS[key] || { ar: 'الصفحة الرئيسية', en: 'Home' };
+};
+
 export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
   mode,
   uiLang,
@@ -784,38 +807,76 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
   const [teacherMode, setTeacherMode] = useState(false);
   const [contextBadge, setContextBadge] = useState<{ ar: string; en: string } | null>(null);
 
-  const [messages, setMessages] = useState<ConciergeUiMessage[]>([
-    {
-      id: 'welcome_msg',
-      role: 'assistant',
-      timestampMs: Date.now(),
-      primarySubagent: 'concierge_guide',
-      consultingSubagents: ['sales_advisor', 'domain_architect'],
-      text: isAr
+  const normalizedSlug = (tenantSlug || '').trim().toLowerCase();
+  const isAgencyProvider = Boolean(
+    normalizedSlug && !['eemp', 'platform', '_platform', 'default'].includes(normalizedSlug)
+  );
+  const fallbackAgencyAr = isAgencyProvider
+    ? (tenantName || (normalizedSlug === 'auslob' ? 'أسلوب ميديا' : tenantSlug || 'الوكالة'))
+    : 'EEMP';
+  const fallbackAgencyEn = isAgencyProvider
+    ? (tenantName || (normalizedSlug === 'auslob' ? 'Asulob Media' : tenantSlug || 'Agency'))
+    : 'EEMP';
+  const [agencyIdentity, setAgencyIdentity] = useState<{ ar: string; en: string }>({
+    ar: fallbackAgencyAr,
+    en: fallbackAgencyEn,
+  });
+
+  const buildWelcomeMessage = (langIsAr: boolean, brand: { ar: string; en: string }): ConciergeUiMessage => ({
+    id: 'welcome_msg',
+    role: 'assistant',
+    timestampMs: Date.now(),
+    primarySubagent: 'concierge_guide',
+    consultingSubagents: isAgencyProvider ? ['sales_advisor', 'creative_media'] : ['sales_advisor', 'domain_architect'],
+    text: isAgencyProvider
+      ? langIsAr
+        ? `مرحباً بك في المساعد الذكي لـ **${brand.ar}**. يسعدني مساعدتك صوتياً أو كتابياً في استعراض خدماتنا التسويقية والإبداعية، طلب عرض سعر مخصص لنشاطك، تحليل ملفات أو صور مشروعك، والدخول إلى بوابة العملاء لمتابعة التصاميم والحملات والفواتير. كيف يمكنني خدمتك اليوم؟`
+        : `Welcome to **${brand.en}** AI Customer Care. I can guide you by text or voice through our marketing, branding, and creative production services, inspect uploaded PDFs or images, prepare a tailored price offer, and help you access your Client Portal. How can I help you today?`
+      : langIsAr
         ? `مرحباً بك في خدمة العملاء الذكية لـ **End-to-End Marketing Platform (EEMP)**. أنا هنا مع فريق من 5 وكلاء متخصصين لإرشادك صوتياً أو كتابياً، وتحليل ملفات PDF والصور ولقطات الكاميرا المباشرة، ومساعدتك في اختيار باقات SaaS أو مشاريع المرة الواحدة، وبناء شجرة النطاقات، وإدارة المحاسبة. كيف يمكنني خدمتك الآن؟`
         : `Welcome to **End-to-End Marketing Platform (EEMP)** AI Customer Care. Together with 5 specialist subagents, I can guide you by text or voice, inspect uploaded PDFs, images, or live camera captures, compare SaaS vs. One-Time client packages, architect your subdomains, and walk you through billing and double-entry accounting. How can I help you today?`,
-      reasoningSummary: isAr
-        ? 'تم تفعيل المعلم الذكي والمرشد الترحيبي مع ربط سياق مساحة الوكالة الحالية والنطاق الجذري لتقديم مساعدة فورية.'
-        : 'Initialized Teacher AI & Visitor Guider with live agency workspace, domain root, and dual-model commerce context.',
-      suggestedActions: [
-        {
-          labelEn: 'Self-Register (SaaS / One-Time)',
-          labelAr: 'التسجيل الذاتي (SaaS / مرة واحدة)',
-          targetView: 'commerce',
-        },
-        {
-          labelEn: 'Explore Domain Tree',
-          labelAr: 'استعراض شجرة النطاقات',
-          targetView: 'domains',
-        },
-        {
-          labelEn: 'Open Accounting Ledger',
-          labelAr: 'فتح النظام المحاسبي',
-          targetView: 'accounting',
-        },
-      ],
-      followUpChips: DEFAULT_FOLLOWUP_CHIPS,
-    },
+    reasoningSummary: isAgencyProvider
+      ? langIsAr
+        ? `تم تفعيل المساعد الذكي والمعلم التفاعلي المرتبط بهوية وكالة ${brand.ar} لتقديم إرشاد فوري مخصص.`
+        : `Initialized ${brand.en} agency AI concierge bound strictly to this agency workspace.`
+      : langIsAr
+        ? 'تم تفعيل المعلم الذكي والمرشد الترحيبي مع ربط سياق المنصة والنطاق الجذري لتقديم مساعدة فورية.'
+        : 'Initialized Teacher AI & Visitor Guider with live platform and dual-model commerce context.',
+    suggestedActions: isAgencyProvider
+      ? [
+          {
+            labelEn: `Explore ${brand.en} Services & Offers`,
+            labelAr: `استعراض خدمات وعروض ${brand.ar}`,
+            targetView: 'commerce',
+          },
+          {
+            labelEn: 'Open Client Portal',
+            labelAr: 'فتح بوابة العملاء',
+            targetView: 'portal',
+          },
+        ]
+      : [
+          {
+            labelEn: 'Self-Register (SaaS / One-Time)',
+            labelAr: 'التسجيل الذاتي (SaaS / مرة واحدة)',
+            targetView: 'commerce',
+          },
+          {
+            labelEn: 'Explore Domain Tree',
+            labelAr: 'استعراض شجرة النطاقات',
+            targetView: 'domains',
+          },
+          {
+            labelEn: 'Open Accounting Ledger',
+            labelAr: 'فتح النظام المحاسبي',
+            targetView: 'accounting',
+          },
+        ],
+    followUpChips: DEFAULT_FOLLOWUP_CHIPS,
+  });
+
+  const [messages, setMessages] = useState<ConciergeUiMessage[]>(() => [
+    buildWelcomeMessage(isAr, { ar: fallbackAgencyAr, en: fallbackAgencyEn }),
   ]);
 
   const [inputText, setInputText] = useState('');
@@ -1569,6 +1630,7 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
     const params = new URLSearchParams({
       view: currentView || 'home',
       slug: tenantSlug || '',
+      name: tenantName || '',
       lang: uiLang,
       accent: selectedAccent,
     });
@@ -1579,30 +1641,50 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data?.contextEnvelope) return;
-        setContextBadge({ ar: data.contextEnvelope.badgeAr, en: data.contextEnvelope.badgeEn });
-        if (Array.isArray(data.followUpChips) && data.followUpChips.length > 0) {
-          setMessages((prev) => {
-            if (!prev.length) return prev;
+        const env = data.contextEnvelope;
+        setContextBadge({ ar: env.badgeAr, en: env.badgeEn });
+        const resolvedBrand = {
+          ar: env.agencyNameAr || env.workspaceLabel || fallbackAgencyAr,
+          en: env.agencyNameEn || env.workspaceLabel || fallbackAgencyEn,
+        };
+        setAgencyIdentity(resolvedBrand);
+        setMessages((prev) => {
+          if (!prev.length) return prev;
+          if (prev.length === 1 && prev[0].id === 'welcome_msg') {
+            const refreshed = buildWelcomeMessage(uiLang === 'ar', resolvedBrand);
+            return [
+              {
+                ...refreshed,
+                followUpChips:
+                  Array.isArray(data.followUpChips) && data.followUpChips.length > 0
+                    ? data.followUpChips.slice(0, 3)
+                    : refreshed.followUpChips,
+              },
+            ];
+          }
+          if (Array.isArray(data.followUpChips) && data.followUpChips.length > 0) {
             const last = prev[prev.length - 1];
             if (last.role !== 'assistant') return prev;
             return [
               ...prev.slice(0, -1),
               { ...last, followUpChips: data.followUpChips.slice(0, 3) },
             ];
-          });
-        }
+          }
+          return prev;
+        });
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [currentView, tenantSlug, uiLang, selectedAccent, authHeaders]);
+  }, [currentView, tenantSlug, tenantName, uiLang, selectedAccent, authHeaders]);
 
+  const fallbackViewLabel = resolveConciergeViewLabel(currentView);
   const liveBadgeText = contextBadge
     ? isAr
       ? contextBadge.ar
       : contextBadge.en
     : isAr
-    ? `${isVisitor ? 'زائر' : 'عضو وكالة'} · ${tenantSlug || 'EEMP'} · ${currentView}`
-    : `${isVisitor ? 'Visitor' : 'Agency Member'} · ${tenantSlug || 'EEMP'} · ${currentView}`;
+    ? `${isVisitor ? 'زائر' : 'عضو وكالة'} · ${agencyIdentity.ar} · ${fallbackViewLabel.ar}`
+    : `${isVisitor ? 'Visitor' : 'Agency Member'} · ${agencyIdentity.en} · ${fallbackViewLabel.en}`;
 
   return (
     <div
@@ -1617,7 +1699,13 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0 bg-slate-50/70 dark:bg-slate-900/70">
           <div className="min-w-0">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-              {isAr ? 'المساعد الذكي والمعلم · EEMP' : 'EEMP Unified AI & Teacher'}
+              {isAgencyProvider
+                ? isAr
+                  ? `المساعد الذكي · ${agencyIdentity.ar}`
+                  : `${agencyIdentity.en} AI Assistant`
+                : isAr
+                  ? 'المساعد الذكي والمعلم · EEMP'
+                  : 'EEMP Unified AI & Teacher'}
             </h2>
             <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
               <span

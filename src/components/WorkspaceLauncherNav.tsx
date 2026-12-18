@@ -208,6 +208,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   void authLoading;
   void isGenerating;
   const isAr = uiLang === 'ar';
+  const isIsolatedAgency = !isSuperAdmin && Boolean(selectedProduction?.slug && selectedProduction.slug !== 'eemp');
   const [launcherOpen, setLauncherOpen] = useState(false);
   const navRef = useRef<HTMLDivElement | null>(null);
 
@@ -240,7 +241,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
     titleAr: string;
     items: Array<{ id: WorkspaceViewId; label: string; icon: typeof Sparkles }>;
   }> = isSuperAdmin
-    ? [
+      ? [
         {
           titleEn: 'Platform Governance (Aggregate-Only)',
           titleAr: 'حوكمة المنصة (إشراف تجميعي فقط)',
@@ -253,7 +254,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
           ],
         },
       ]
-    : [
+      : [
         {
           titleEn: 'End-to-End & AI Studios',
           titleAr: 'التسويق المتكامل والاستوديوهات الذكية',
@@ -288,9 +289,13 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
             { id: 'analyticsHub', label: t.nav.analyticsHub, icon: Activity },
             { id: 'historyHub', label: t.nav.historyHub, icon: History },
             { id: 'backupsHub', label: t.nav.backupsHub, icon: DatabaseBackup },
-            { id: 'overview', label: t.nav.overview, icon: LayoutDashboard },
+            ...(!isIsolatedAgency
+              ? [
+                { id: 'overview' as WorkspaceViewId, label: t.nav.overview, icon: LayoutDashboard },
+                { id: 'home' as WorkspaceViewId, label: t.nav.home, icon: Home },
+              ]
+              : []),
             { id: 'library', label: t.nav.library, icon: BookMarked },
-            { id: 'home', label: t.nav.home, icon: Home },
             {
               id: 'tenantHome',
               label: isAr ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page',
@@ -317,18 +322,18 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   // Clean single-row core nav links inspired by trucker-ye / trading-ye (zero wrapping pills)
   const topLinks: Array<{ id: WorkspaceViewId; en: string; ar: string }> = isSuperAdmin
     ? [
-        { id: 'admin', en: 'Governance', ar: 'حوكمة المنصة' },
-        { id: 'domains', en: 'Domains Health', ar: 'صحة النطاقات' },
-        { id: 'commerce', en: 'Plans & Billing', ar: 'الباقات والاشتراكات' },
-        { id: 'home', en: 'Showcase', ar: 'الرئيسية' },
-      ]
+      { id: 'admin', en: 'Governance', ar: 'حوكمة المنصة' },
+      { id: 'domains', en: 'Domains Health', ar: 'صحة النطاقات' },
+      { id: 'commerce', en: 'Plans & Billing', ar: 'الباقات والاشتراكات' },
+      { id: 'home', en: 'Showcase', ar: 'الرئيسية' },
+    ]
     : [
-        { id: 'e2ePlatform', en: 'Workspace', ar: 'مساحة العمل' },
-        { id: 'campaigns', en: 'Campaigns', ar: 'الحملات' },
-        { id: 'portal', en: 'Client Portal', ar: 'بوابة العملاء' },
-        { id: 'commsInfra', en: 'Webhooks & Domains', ar: 'الويب هوك والنطاقات' },
-        { id: 'analyticsHub', en: 'Analytics', ar: 'التحليلات' },
-      ];
+      { id: 'e2ePlatform', en: 'Workspace', ar: 'مساحة العمل' },
+      { id: 'campaigns', en: 'Campaigns', ar: 'الحملات' },
+      { id: 'portal', en: 'Client Portal', ar: 'بوابة العملاء' },
+      { id: 'commsInfra', en: 'Webhooks & Domains', ar: 'الويب هوك والنطاقات' },
+      { id: 'analyticsHub', en: 'Analytics', ar: 'التحليلات' },
+    ];
 
   const profileTriggerName = isSuperAdmin
     ? firebaseUserLabel || (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)
@@ -343,7 +348,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
             <button
               type="button"
-              onClick={() => jumpTo(isSuperAdmin ? 'admin' : 'home')}
+              onClick={() => jumpTo(isSuperAdmin ? 'admin' : isIsolatedAgency ? 'tenantHome' : 'home')}
               className="shrink-0 text-start"
               title={isAr ? 'العودة للصفحة الرئيسية' : 'Back to Home'}
             >
@@ -362,28 +367,29 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                     ? 'حوكمة المنصة التجميعية فقط — بدون دخول لمساحات الوكالات'
                     : 'Aggregate Platform Governance — zero workspace entry'
                   : isAr
-                  ? `مساحة عمل معزولة: ${selectedProduction.slug}`
-                  : `Isolated workspace scope: ${selectedProduction.slug}`
+                    ? `مساحة عمل معزولة: ${selectedProduction.slug}`
+                    : `Isolated workspace scope: ${selectedProduction.slug}`
               }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-full border max-w-[130px] xl:max-w-[165px] shrink-0 ${
-                isSuperAdmin
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-full border max-w-[140px] xl:max-w-[175px] shrink-0 ${isSuperAdmin
                   ? 'bg-slate-900 text-white border-slate-800 dark:bg-teal-950/80 dark:text-teal-200 dark:border-teal-800'
                   : 'bg-teal-50/90 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/80'
-              }`}
+                }`}
             >
               {isSuperAdmin ? (
                 <Shield className="w-3 h-3 shrink-0" />
               ) : (
                 <Lock className="w-3 h-3 shrink-0 opacity-80" />
               )}
-              <span className="truncate">
+              <span dir={isIsolatedAgency ? 'ltr' : undefined} className="truncate">
                 {isSuperAdmin
                   ? isAr
                     ? 'حوكمة المنصة'
                     : 'Platform Governance'
-                  : isAr
-                  ? selectedProduction.nameAr
-                  : selectedProduction.nameEn}
+                  : isIsolatedAgency
+                    ? selectedProduction.customDomain || selectedProduction.subdomain || selectedProduction.slug
+                    : isAr
+                      ? selectedProduction.nameAr
+                      : selectedProduction.nameEn}
               </span>
             </div>
 
@@ -392,11 +398,10 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
               type="button"
               onClick={() => setLauncherOpen((v) => !v)}
               aria-expanded={launcherOpen}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                launcherOpen
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${launcherOpen
                   ? 'bg-slate-900 dark:bg-teal-700 text-white'
                   : 'text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
+                }`}
             >
               <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">{isAr ? 'الوحدات' : 'Apps'}</span>
@@ -416,11 +421,10 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                   key={link.id}
                   type="button"
                   onClick={() => jumpTo(link.id)}
-                  className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors ${
-                    active
+                  className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors ${active
                       ? 'border-teal-600 text-slate-950 dark:text-white font-semibold'
                       : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
+                    }`}
                 >
                   {isAr ? link.ar : link.en}
                 </button>
@@ -460,8 +464,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                     ? 'التبديل إلى المظهر الداكن'
                     : 'Switch to Dark Theme'
                   : isAr
-                  ? 'التبديل إلى المظهر الفاتح'
-                  : 'Switch to Light Theme'
+                    ? 'التبديل إلى المظهر الفاتح'
+                    : 'Switch to Light Theme'
               }
               aria-label={isAr ? 'تبديل المظهر الداكن والفاتح' : 'Toggle Dark and Light Theme'}
               className="inline-flex items-center justify-center p-2 text-slate-700 dark:text-slate-100 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors shrink-0"
@@ -535,11 +539,10 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                           key={item.id}
                           type="button"
                           onClick={() => jumpTo(item.id)}
-                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors text-start ${
-                            active
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors text-start ${active
                               ? 'bg-teal-700 text-white'
                               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
-                          }`}
+                            }`}
                         >
                           <Icon className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{item.label}</span>

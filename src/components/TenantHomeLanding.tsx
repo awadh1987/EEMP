@@ -177,6 +177,12 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
     !normalizeHost(window.location.hostname).endsWith('.marketing-ye.online');
 
   const isEempDirectAgency = tenant.slug === 'eemp' || Boolean(tenant.isPlatformTenant);
+  const isDedicatedAgencyHost =
+    isServedOnCustomDomain ||
+    (typeof window !== 'undefined' &&
+      !isEempDirectAgency &&
+      Boolean(normalizeHost(window.location.hostname)) &&
+      !ROOT_PLATFORM_HOSTS.has(normalizeHost(window.location.hostname)));
   const safeGraphics = Array.isArray(savedGraphics) ? savedGraphics : [];
   const agencyGraphics = safeGraphics
     .filter((g) => g && g.tenantSlug === tenant.slug && Boolean(g.imageDataUrl))
@@ -667,8 +673,8 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
           tenantNameAr={safeAgencyNameAr}
           uiLang={uiLang}
           defaultCurrency={currency}
-          contactEmail={liveBrand?.email || brandSettings?.supportEmail}
-          whatsappNumber={liveBrand?.whatsapp || brandSettings?.salesWhatsapp}
+          contactEmail={isEempDirectAgency ? liveBrand?.email || brandSettings?.supportEmail : liveBrand?.email || ''}
+          whatsappNumber={isEempDirectAgency ? liveBrand?.whatsapp || brandSettings?.salesWhatsapp : liveBrand?.whatsapp || ''}
           sectionId="agency-request-offer"
           prefill={offerPrefill}
         />
@@ -725,7 +731,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
             >
               {isAr ? 'بوابة العميل' : 'Client Portal'}
             </button>
-            {!isServedOnCustomDomain && (
+            {!isDedicatedAgencyHost && (
               <button
                 type="button"
                 onClick={onBackToEempHome}
