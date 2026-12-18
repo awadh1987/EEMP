@@ -45,7 +45,6 @@ import type { GeneratedGraphicAsset, GraphicQuickSeed } from '../types/graphicSt
 import type { UiLanguage } from '../i18n/uiStrings';
 import { EempBrandMark } from './EempBrandMark';
 import { GoogleMapsContactsSection } from './GoogleMapsContactsSection';
-import { HomePriceOfferSuite, type OfferPrefillPayload } from './HomePriceOfferSuite';
 import {
   MotionModeToggle,
   SlideIn,
@@ -332,7 +331,6 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
   const [inspectedService, setInspectedService] = useState<InteractiveServiceItem | null>(null);
   const [briefGoal, setBriefGoal] = useState<BriefGoalId>('lead_gen');
   const [briefBudget, setBriefBudget] = useState<string>('$2,500 - $5,000');
-  const [offerPrefill, setOfferPrefill] = useState<OfferPrefillPayload | null>(null);
 
   const activeMarketProfile = MARKET_PROFILES[market];
 
@@ -355,16 +353,14 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
     );
   };
 
-  const scrollToOfferAndPrefill = (payload: Omit<OfferPrefillPayload, 'version'>) => {
-    setOfferPrefill({
-      ...payload,
-      currency: payload.currency || currency,
-      countryCity: payload.countryCity || (isAr ? activeMarketProfile.citiesAr : activeMarketProfile.citiesEn),
-      version: Date.now(),
-    });
-    const el = document.getElementById('request-offer');
+  const scrollToSalesTiers = () => {
+    const el = document.getElementById('sales-tiers');
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (onOpenSelfRegister) {
+      onOpenSelfRegister('saas');
+    } else {
+      onEnterWorkspace('commerce');
     }
   };
 
@@ -393,12 +389,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
       onOpenSelfRegister('saas');
       return;
     }
-    const el = document.getElementById('request-offer');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-      onEnterWorkspace('commerce');
-    }
+    onEnterWorkspace('commerce');
   };
 
   const mediaSpotlights: Record<
@@ -606,12 +597,6 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             >
               {isAr ? 'آلية العمل' : 'Process'}
             </a>
-            <a
-              href="#request-offer"
-              className="hover:text-amber-600 dark:hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
-            >
-              {isAr ? 'طلب عرض سعر' : 'Price Offer'}
-            </a>
             {config.showSalesTiers && (
               <a
                 href="#sales-tiers"
@@ -789,23 +774,25 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                 <div className="h-full p-4 rounded-2xl bg-white dark:bg-[#161411] border border-teal-500/40 shadow-xs flex flex-col justify-between gap-3">
                   <div className="space-y-1">
                     <p className="text-[11px] font-bold uppercase tracking-wide text-teal-700 dark:text-teal-400">
-                      {isAr ? 'للشركات الباحثة عن حملات مباشرة' : 'For Businesses Wanting Campaigns'}
+                      {isAr ? 'باقات شفافة لكل مرحلة نمو' : 'Transparent Plans for Every Stage'}
                     </p>
                     <h2 className="text-sm font-bold text-slate-900 dark:text-slate-50">
-                      {isAr ? 'اطلب حملة تسويقية من وكالة EEMP' : 'Hire EEMP Direct Marketing Agency'}
+                      {isAr
+                        ? 'اختر باقتك مباشرة: FREE · STARTER · GROWTH · ENTERPRISE'
+                        : 'Pick Your Tier: FREE · STARTER · GROWTH · ENTERPRISE'}
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {isAr
-                        ? 'ابنِ نطاق خدماتك واحصل على عرض سعر مخصص حسب النطاق مع بوابة عميل لمتابعة المخرجات.'
-                        : 'Build your scope and request a tailored custom quote with a dedicated client portal for approvals.'}
+                        ? 'قارن المزايا والأسعار بعملة سوقك، وابدأ فوراً بدون الحاجة لانتظار عروض أسعار يدوية.'
+                        : 'Compare features and pricing in your market currency and activate immediately—no manual quote waiting.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <a
-                      href="#request-offer"
+                      href="#sales-tiers"
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors"
                     >
-                      <span>{isAr ? 'اطلب عرض سعر مباشر' : 'Request Campaign Offer'}</span>
+                      <span>{isAr ? 'استعرض الباقات' : 'View Plans'}</span>
                       <ArrowIcon className="w-3.5 h-3.5" />
                     </a>
                     {productions.find((p) => p.slug === 'eemp') && (
@@ -974,8 +961,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
                 {isAr
-                  ? 'اختر خدماتك، استعرض المخرجات الملموسة، واطلب عرض سعر مخصصاً'
-                  : 'Inspect Concrete Deliverables, Build Your Scope & Request a Tailored Offer'}
+                  ? 'اختر خدماتك، استعرض المخرجات الملموسة، واختر باقتك المناسبة'
+                  : 'Inspect Concrete Deliverables & Choose Your Ideal SaaS Tier'}
               </h2>
             </div>
 
@@ -987,20 +974,10 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() =>
-                  scrollToOfferAndPrefill({
-                    services: selectedServiceIds.length > 0 ? selectedServiceIds : ['Full 360 Marketing Retainer'],
-                    projectTitle: isAr
-                      ? `نطاق حملة مخصص (${activeMarketProfile.nameAr})`
-                      : `Custom Campaign Scope (${activeMarketProfile.nameEn})`,
-                    notes: isAr
-                      ? `الخدمات المختارة من باني النطاق لسوق ${activeMarketProfile.nameAr}: ${selectedServiceIds.join('، ')}`
-                      : `Selected from Interactive Scope Builder for ${activeMarketProfile.nameEn}: ${selectedServiceIds.join(', ')}`,
-                  })
-                }
+                onClick={scrollToSalesTiers}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors"
               >
-                <span>{isAr ? 'تعبئة عرض السعر الآن' : 'Build Scope & Request Offer'}</span>
+                <span>{isAr ? 'استعرض الباقات' : 'View Plans'}</span>
                 <ArrowIcon className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -1239,18 +1216,11 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                   onClick={() => {
                     const preset = CAMPAIGN_BRIEF_PRESETS[briefGoal];
                     setSelectedServiceIds(preset.recommendedServiceIds);
-                    scrollToOfferAndPrefill({
-                      services: preset.recommendedServiceIds,
-                      budgetRange: briefBudget,
-                      projectTitle: isAr ? preset.labelAr : preset.labelEn,
-                      notes: isAr
-                        ? `الهدف: ${preset.labelAr} · السوق: ${activeMarketProfile.nameAr} (${activeMarketProfile.citiesAr}) · القنوات المقترحة: ${activeMarketProfile.topChannelsAr.join('، ')}`
-                        : `Goal: ${preset.labelEn} · Market: ${activeMarketProfile.nameEn} (${activeMarketProfile.citiesEn}) · Recommended Channels: ${activeMarketProfile.topChannelsEn.join(', ')}`,
-                    });
+                    scrollToSalesTiers();
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors"
                 >
-                  <span>{isAr ? 'تطبيق الموجز على عرض السعر' : 'Apply Brief to Price Offer'}</span>
+                  <span>{isAr ? 'استعرض الباقات والأسعار' : 'Explore Plans & Pricing'}</span>
                   <ArrowIcon className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -1258,22 +1228,6 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
           </div>
           </SlideIn>
         </section>
-
-        {/* ==================================================================
-            1C. ON-PAGE REQUEST FOR PRICE OFFER & DIRECT CLIENT ACCOUNT SUITE
-        ================================================================== */}
-        <HomePriceOfferSuite
-          scope="eemp"
-          tenantSlug="eemp"
-          tenantNameEn="EEMP Direct Marketing Agency"
-          tenantNameAr="وكالة EEMP للتسويق المتكامل"
-          uiLang={uiLang}
-          defaultCurrency={currency}
-          contactEmail={config.contactEmail}
-          whatsappNumber={config.whatsappNumber}
-          sectionId="request-offer"
-          prefill={offerPrefill}
-        />
 
         {/* ==================================================================
             2. AI MARKETING SHOWS & VISUAL GALLERY (Asymmetric Editorial Bento)
@@ -1855,27 +1809,27 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               ))}
             </div>
 
-            {/* Clean Customer-Facing Engagement Choice Strip (Accounting & Domains moved inside Workspace) */}
+            {/* Clean SaaS Activation Strip */}
             <SlideIn direction="perspective-rise" delayMs={70}>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 p-6 sm:p-7 rounded-2xl bg-slate-900 text-white border border-slate-800 items-center">
-              <div className="lg:col-span-7 space-y-2">
+              <div className="lg:col-span-8 space-y-2">
                 <p className="text-xs font-semibold text-teal-400">
                   {isAr
-                    ? 'خياران مرنان للشركات والوكالات'
-                    : 'Two Flexible Ways to Work with EEMP'}
+                    ? 'باقات SaaS مرنة لوكالتك وفريقك'
+                    : 'Flexible SaaS Tiers for Your Agency & Team'}
                 </p>
                 <h3 className="text-xl font-bold text-white text-balance">
                   {isAr
-                    ? 'فعّل اشتراك SaaS كامل لفريقك أو اطلب عرض سعر مباشر لمشروعك'
-                    : 'Launch a Full SaaS Workspace or Request a Direct Project Price Offer'}
+                    ? 'اختر باقتك المناسبة وفعّل مساحة عملك على EEMP خلال دقائق'
+                    : 'Choose Your Tier and Launch Your Full EEMP SaaS Workspace in Minutes'}
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
                   {isAr
-                    ? 'سجّل كوكالة لإدارة حملاتك وعملائك بنفسك، أو اطلب عرض سعر مباشر من فريق EEMP كعميل مباشر بدون الحاجة لاشتراك SaaS.'
-                    : 'Register as a marketing agency to operate your own end-to-end marketing suite, or request a direct price offer as a direct EEMP customer without a SaaS subscription.'}
+                    ? 'ابدأ مجاناً مع باقة FREE أو فعّل STARTER أو GROWTH أو ENTERPRISE مع تجربة 30 يوماً، رصيد AI شهري، ونطاق مستقل لفريقك.'
+                    : 'Start with FREE or activate STARTER, GROWTH, or ENTERPRISE with a 30-day free trial, monthly AI credits, and your own branded workspace.'}
                 </p>
               </div>
-              <div className="lg:col-span-5 flex flex-wrap gap-2.5 lg:justify-end">
+              <div className="lg:col-span-4 flex flex-wrap gap-2.5 lg:justify-end">
                 <button
                   type="button"
                   onClick={() =>
@@ -1883,18 +1837,11 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       ? onOpenSelfRegister('saas')
                       : onEnterWorkspace('commerce')
                   }
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 rounded-lg transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-slate-950 bg-teal-400 hover:bg-teal-300 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <CreditCard className="w-3.5 h-3.5" />
                   <span>{isAr ? 'تسجيل ذاتي لاشتراك SaaS' : 'Self-Register SaaS'}</span>
                 </button>
-                <a
-                  href="#request-offer"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-teal-400" />
-                  <span>{isAr ? 'طلب عرض سعر مباشر' : 'Request Direct Offer'}</span>
-                </a>
               </div>
             </div>
             </SlideIn>
@@ -1932,12 +1879,14 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-600 dark:text-slate-300">
-            <a
-              href="#request-offer"
-              className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
-            >
-              {isAr ? 'طلب عرض سعر مباشر' : 'Request Price Offer'}
-            </a>
+            {config.showSalesTiers && (
+              <a
+                href="#sales-tiers"
+                className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
+              >
+                {isAr ? 'باقات الاشتراك' : 'Pricing Plans'}
+              </a>
+            )}
             <a
               href="#portfolio"
               className="hover:text-teal-700 dark:hover:text-teal-400 transition-colors"
@@ -2059,19 +2008,12 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       ? selectedServiceIds
                       : [...selectedServiceIds, inspectedService.serviceCatalogId];
                     setSelectedServiceIds(nextServices);
-                    const chosen = inspectedService;
                     setInspectedService(null);
-                    scrollToOfferAndPrefill({
-                      services: nextServices,
-                      projectTitle: isAr ? chosen.titleAr : chosen.titleEn,
-                      notes: isAr
-                        ? `طلب عرض سعر لخدمة ${chosen.titleAr} (${activeMarketProfile.nameAr}) — ${chosen.cadenceAr}`
-                        : `Price offer request for ${chosen.titleEn} (${activeMarketProfile.nameEn}) — ${chosen.cadenceEn}`,
-                    });
+                    scrollToSalesTiers();
                   }}
                   className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950"
                 >
-                  <span>{isAr ? 'تعبئة عرض السعر بهذه الخدمة' : 'Build Scope & Request Offer'}</span>
+                  <span>{isAr ? 'اختر الباقة المناسبة' : 'Choose Your Plan'}</span>
                   <ArrowIcon className="w-3.5 h-3.5" />
                 </button>
               </div>

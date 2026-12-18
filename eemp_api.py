@@ -7002,31 +7002,665 @@ async def portfolio_synergy(request: Request):
     report = _try_gemini_synergy_report(cleaned_prods) or _build_deterministic_synergy_report(cleaned_prods)
     return {"report": report, "creditUsage": credit_usage}
 
-@app.post("/api/ai/concierge-chat")
-async def ai_concierge_chat(request: Request):
-    b = await request.json()
-    msgs = b.get("messages") or []
-    txt = (b.get("message") or "").strip()
-    if not txt and isinstance(msgs, list):
-        for m in reversed(msgs):
-            if isinstance(m, dict) and m.get("role") == "user":
-                txt = str(m.get("text") or m.get("content") or "").strip()
-                break
-    tn = str((b.get("context") or {}).get("tenantName") or "EEMP")
-    ar = any(0x0600 <= ord(c) <= 0x06FF for c in txt)
-    if ar:
-        reply = f"       {tn}.   "
+_CONCIERGE_VALID_SUBAGENTS = {
+    "concierge_guide",
+    "sales_advisor",
+    "domain_architect",
+    "accounting_billing",
+    "creative_media",
+}
+
+_CONCIERGE_VALID_TARGETS = {
+    "home",
+    "studio",
+    "graphics",
+    "brand",
+    "campaigns",
+    "media",
+    "domains",
+    "commerce",
+    "accounting",
+    "portal",
+    "clientAuth",
+    "concierge",
+}
+
+_CONCIERGE_ACCENT_STYLES: dict[str, dict[str, str]] = {
+    "msa": {
+        "chat_hint": "Use warm, clear, modern Arabic (فصحى معاصرة ودودة ومبسطة) when speaking Arabic.",
+        "tts_style": "Speak the following text in a warm, natural, clear Modern Standard Arabic concierge voice:",
+    },
+    "ye-sanaani": {
+        "chat_hint": (
+            "When replying in Arabic, naturally weave in light, warm, business-appropriate Sana'ani Yemeni phrasing "
+            "(such as: حياك الله، أبشر، تمام، مافيش مشكلة، يا غالي) while keeping all agency, pricing, and technical details crystal clear."
+        ),
+        "tts_style": "Speak the following text naturally in a warm, friendly Yemeni Sana'ani Arabic tone (اللهجة الصنعانية الودودة):",
+    },
+    "ye-adeni": {
+        "chat_hint": (
+            "When replying in Arabic, naturally weave in light, friendly, business-appropriate Adeni Yemeni phrasing "
+            "(such as: أهلاً بك، ولا يهمك، عال العال، تمام، حاضر) while keeping all agency, pricing, and technical details clear and professional."
+        ),
+        "tts_style": "Speak the following text naturally in a warm, breezy, friendly Yemeni Adeni Arabic tone (اللهجة العدنية اللطيفة):",
+    },
+    "ye-hadhrami": {
+        "chat_hint": (
+            "When replying in Arabic, naturally weave in light, warm, courteous Hadhrami Yemeni phrasing "
+            "(such as: حياك الله، على راسي، أبشر بالخير، طيب، ما يهمك) while keeping all agency, pricing, and technical details clear and professional."
+        ),
+        "tts_style": "Speak the following text naturally in a warm, respectful, calm Yemeni Hadhrami Arabic tone (اللهجة الحضرمية الهادئة):",
+    },
+    "ye-taizzi": {
+        "chat_hint": (
+            "When replying in Arabic, naturally weave in light, approachable, business-appropriate Ta'izzi Yemeni phrasing "
+            "(such as: أهلاً وسهلاً، تمام، من عيوني، ولا يهمك، خطوة بخطوة) while keeping all agency, pricing, and technical details clear and professional."
+        ),
+        "tts_style": "Speak the following text naturally in a warm, clear, approachable Yemeni Ta'izzi Arabic tone (اللهجة التعزية الواضحة):",
+    },
+}
+
+
+def _load_concierge_tenant_context(tenant_slug: str, tenant_name: str) -> str:
+    """Read-only lookup of live tenant/agency context from eemp.tenants."""
+    lines: list[str] = []
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                rows: list[tuple[Any, ...]] = []
+                cleaned_slug = (tenant_slug or "").strip().lower()
+                cleaned_name = (tenant_name or "").strip().lower()
+                if cleaned_slug:
+                    cur.execute(
+                        """
+                        SELECT slug, name_en, name_ar, url, custom_domain, subdomain,
+                               sector_en, sector_ar, summary_en, summary_ar,
+                               default_budget_usd, target_markets, subscription_tier
+                        FROM eemp.tenants
+                        WHERE is_active = TRUE AND LOWER(slug) = %s
+                        LIMIT 1;
+                        """,
+                        (cleaned_slug,),
+                    )
+                    rows = cur.fetchall()
+                if not rows and cleaned_name and cleaned_name != "eemp":
+                    cur.execute(
+                        """
+                        SELECT slug, name_en, name_ar, url, custom_domain, subdomain,
+                               sector_en, sector_ar, summary_en, summary_ar,
+                               default_budget_usd, target_markets, subscription_tier
+                        FROM eemp.tenants
+                        WHERE is_active = TRUE
+                          AND (LOWER(name_en) LIKE %s OR LOWER(name_ar) LIKE %s)
+                        LIMIT 2;
+                        """,
+                        (f"%{cleaned_name}%", f"%{cleaned_name}%"),
+                    )
+                    rows = cur.fetchall()
+                cur.execute(
+                    """
+                    SELECT slug, name_en, name_ar, custom_domain, subdomain, sector_en, summary_en
+                    FROM eemp.tenants
+                    WHERE is_active = TRUE
+                    ORDER BY is_platform_tenant DESC, created_at ASC
+                    LIMIT 5;
+                    """
+                )
+                dir_rows = cur.fetchall()
+
+        if rows:
+            for r in rows:
+                slug, ne, na, url, cdom, sub, sec_en, sec_ar, sum_en, sum_ar, bud, mkts, tier = r
+                domain_str = cdom or sub or url or f"{slug}.{get_production_domain()}"
+                lines.append(
+                    f"Active Agency/Tenant: {ne} ({na}) | slug={slug} | domain={domain_str} | "
+                    f"sector={sec_en} ({sec_ar}) | tier={tier} | default_budget_usd={bud} | "
+                    f"markets={mkts} | summary_en={sum_en} | summary_ar={sum_ar}"
+                )
+        if dir_rows:
+            summary_list = [
+                f"{r[1]} ({r[2]}, slug={r[0]}, domain={r[3] or r[4] or r[0]}, sector={r[5]}): {str(r[6] or '')[:160]}"
+                for r in dir_rows
+            ]
+            lines.append("Active Workspaces on EEMP: " + " ; ".join(summary_list))
+    except Exception:
+        return ""
+    return "\n".join(lines)
+
+
+def _pcm_to_wav_bytes(
+    pcm_bytes: bytes,
+    sample_rate: int = 24000,
+    channels: int = 1,
+    sample_width: int = 2,
+) -> bytes:
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sample_width)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _strip_markdown_for_speech(text: str) -> str:
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text or "")
+    cleaned = re.sub(r"[*_`#]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:950]
+
+
+def _default_concierge_followups(is_ar: bool, accent: str) -> list[dict[str, str]]:
+    if accent != "msa":
+        return [
+            {
+                "labelEn": "See packages & pricing",
+                "labelAr": "استعراض الباقات والأسعار",
+                "promptEn": "Compare EEMP SaaS plans and One-Time campaign packages with pricing.",
+                "promptAr": "اشرح لي باقات الاشتراك الشهري ومشاريع المرة الواحدة مع الأسعار.",
+            },
+            {
+                "labelEn": "Request a campaign",
+                "labelAr": "اطلب حملة تسويقية",
+                "promptEn": "Help me plan a new digital marketing campaign for my brand.",
+                "promptAr": "أبغى أبدأ حملة تسويقية جديدة لنشاطي، من فين نبدأ؟",
+            },
+            {
+                "labelEn": "About Asulob Media",
+                "labelAr": "عن أسلوب ميديا",
+                "promptEn": "Tell me about Asulob Media and the services you offer.",
+                "promptAr": "عرّفني أكثر على أسلوب ميديا والخدمات التي تقدمونها.",
+            },
+        ]
+    return [
+        {
+            "labelEn": "See packages",
+            "labelAr": "استعراض الباقات",
+            "promptEn": "Compare EEMP SaaS subscription plans vs. One-Time client packages.",
+            "promptAr": "قارن لي بين باقات اشتراك SaaS ومشاريع المرة الواحدة مع الأسعار.",
+        },
+        {
+            "labelEn": "Request a campaign",
+            "labelAr": "اطلب حملة تسويقية",
+            "promptEn": "How do I launch a multi-channel marketing campaign with Asulob Media on EEMP?",
+            "promptAr": "كيف أطلب وأطلق حملة تسويقية متكاملة عبر المنصة؟",
+        },
+        {
+            "labelEn": "Ask in Yemeni Arabic",
+            "labelAr": "تحدث باللهجة اليمنية",
+            "promptEn": "Reply in friendly Yemeni Arabic and tell me how EEMP can grow my business.",
+            "promptAr": "كلّمني باللهجة اليمنية واشرح لي كيف تساعدون مشروعي يكبر عبر المنصة.",
+        },
+    ]
+
+
+def _build_concierge_fallback_reply(
+    user_text: str,
+    tenant_name: str,
+    is_ar: bool,
+    accent: str,
+    root_domain: str,
+) -> dict[str, Any]:
+    lower = (user_text or "").lower()
+    if any(k in lower for k in ("asulob", "auslob", "aslub", "أسلوب", "اسلوب", "about", "who are you", "من أنتم", "عنكم")):
+        if is_ar:
+            reply = (
+                f"**{tenant_name} (أسلوب ميديا)** هي وكالة تسويق رقمي وإنتاج إبداعي متكاملة تعمل على منصة **EEMP ({root_domain})** لمساعدة الشركات والأنشطة التجارية في اليمن والخليج والمنطقة على النمو.\n\n"
+                "- **الحملات الإعلانية والنمو:** تخطيط وإدارة حملات Meta وGoogle وTikTok وWhatsApp بخطط مبنية على العائد.\n"
+                "- **الهوية البصرية والإنتاج الإبداعي:** تصميم الجرافيك، الشعارات، الباقات الإعلامية، والمحتوى المرئي.\n"
+                "- **بنية SaaS والنطاقات والفوترة:** بوابات عملاء مستقلة بنطاقات فرعية أو مخصصة مع SSL، ونظام محاسبي وفواتير ضريبية متكامل.\n\n"
+                "هل تبحث عن باقة اشتراك شهرية أم مشروع تسويقي لمرة واحدة؟"
+            )
+        else:
+            reply = (
+                f"**Asulob Media (Auslob Media)** — operating through **{tenant_name}** on the **End-to-End Marketing Platform (EEMP, {root_domain})** — is a full-service digital marketing, brand identity, and creative media agency serving businesses across Yemen, the GCC, and MENA.\n\n"
+                "- **Performance & Multi-Channel Campaigns:** Strategy, media buying, and ROI funnels across Meta, Google, TikTok, and WhatsApp.\n"
+                "- **Brand & Creative Studio:** Brand identity systems, AI-assisted graphics, video concepts, and full media production packages.\n"
+                "- **SaaS & Client Infrastructure:** Branded client portals, custom/subdomain SSL trees, flexible **SaaS monthly** or **One-Time fixed-price** packages (with trial options), and automated VAT invoicing.\n\n"
+                "Would you like to explore our packages, or tell me about your business so I can suggest the best campaign setup?"
+            )
+        return {
+            "reply": reply,
+            "speechFriendlyReply": _strip_markdown_for_speech(reply),
+            "primarySubagent": "sales_advisor",
+            "consultingSubagents": ["concierge_guide"],
+            "reasoningSummary": "Provided Asulob Media & EEMP agency overview.",
+            "confidenceNote": "Live agency context",
+            "suggestedActions": [
+                {"labelEn": "Explore Packages & Registration", "labelAr": "استعراض الباقات والتسجيل", "targetView": "commerce"},
+                {"labelEn": "Open Campaign Studio", "labelAr": "فتح استوديو الحملات", "targetView": "campaigns"},
+            ],
+            "followUpChips": _default_concierge_followups(is_ar, accent),
+        }
+
+    if any(k in lower for k in ("price", "pricing", "package", "plan", "saas", "trial", "سعر", "باقة", "باقات", "اشتراك", "تجربة")):
+        if is_ar:
+            reply = (
+                "نوفر في **EEMP** خيارين مرنين حسب طبيعة مشروعك:\n\n"
+                "- **اشتراكات SaaS الشهرية (مع فترة تجريبية):** مناسبة للوكالات والشركات التي تحتاج إدارة مستمرة للحملات، استوديو التصميم، بوابة عملاء، ونطاق خاص.\n"
+                "- **مشاريع المرة الواحدة بسعر ثابت:** مثالية لإطلاق هوية بصرية، حملة موسمية، أو باقة إنتاج إعلامي محددة بدون التزام شهري.\n\n"
+                "كم تقريباً ميزانيتك الشهرية أو هدف الحملة لأرشّح لك الخيار الأنسب؟"
+            )
+        else:
+            reply = (
+                "We offer two flexible models on **EEMP**:\n\n"
+                "- **Monthly SaaS Subscriptions (with trial options):** Ideal for ongoing campaigns, brand & graphic studio access, client portals, custom subdomains, and accounting.\n"
+                "- **One-Time Fixed-Price Projects:** Best if you want a focused launch — such as a brand identity kit, media production bundle, or seasonal ad campaign — with no recurring commitment.\n\n"
+                "What's your main goal or approximate monthly budget so I can recommend the right fit?"
+            )
+        return {
+            "reply": reply,
+            "speechFriendlyReply": _strip_markdown_for_speech(reply),
+            "primarySubagent": "sales_advisor",
+            "consultingSubagents": ["accounting_billing"],
+            "reasoningSummary": "Explained SaaS vs. One-Time pricing models.",
+            "confidenceNote": "Live commerce context",
+            "suggestedActions": [
+                {"labelEn": "Compare Plans & Checkout", "labelAr": "مقارنة الباقات والتسجيل", "targetView": "commerce"},
+            ],
+            "followUpChips": _default_concierge_followups(is_ar, accent),
+        }
+
+    if is_ar:
+        greeting_open = "حياك الله! أهلاً بك يا غالي" if accent != "msa" else "أهلاً بك! يسعدني مساعدتك"
+        reply = (
+            f"{greeting_open} في **{tenant_name}** على منصة **EEMP**.\n\n"
+            "أقدر أساعدك مباشرة في:\n"
+            "- **التعرف على أسلوب ميديا (Asulob Media)** وخدمات التسويق والإنتاج الإبداعي.\n"
+            "- **اختيار الباقة المناسبة** بين اشتراكات SaaS الشهرية أو مشاريع المرة الواحدة.\n"
+            "- **تخطيط حملة إعلانية** أو إعداد النطاقات الفرعية وبوابة العملاء.\n\n"
+            "بماذا تحب أن نبدأ اليوم؟"
+        )
     else:
-        reply = f"Welcome to {tn} AI Customer Care. How can I help you?"
+        reply = (
+            f"Hi there! Great to meet you — I'm your AI concierge for **{tenant_name}** on **EEMP**.\n\n"
+            "I can help you right away with:\n"
+            "- Learning about **Asulob Media** and our digital marketing & creative production services\n"
+            "- Comparing **SaaS subscriptions** (with free trial) vs. **One-Time campaign packages**\n"
+            "- Planning a campaign, setting up your custom domain/portal, or reviewing billing & VAT invoicing\n\n"
+            "What are you working on today?"
+        )
     return {
         "reply": reply,
-        "speechFriendlyReply": reply,
+        "speechFriendlyReply": _strip_markdown_for_speech(reply),
         "primarySubagent": "concierge_guide",
-        "consultingSubagents": [],
-        "reasoningSummary": "EEMP Concierge",
+        "consultingSubagents": ["sales_advisor"],
+        "reasoningSummary": "Welcomed visitor with interactive options.",
         "confidenceNote": "Live context",
-        "suggestedActions": [],
+        "suggestedActions": [
+            {"labelEn": "See Packages", "labelAr": "استعراض الباقات", "targetView": "commerce"},
+        ],
+        "followUpChips": _default_concierge_followups(is_ar, accent),
     }
+
+
+def _call_gemini_concierge(
+    system_prompt: str,
+    contents: list[dict[str, Any]],
+    reasoning_mode: str,
+) -> dict[str, Any] | None:
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return None
+
+    models = (
+        ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        if reasoning_mode == "deep"
+        else ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    )
+    payload_bytes = json.dumps(
+        {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.65,
+                "maxOutputTokens": 900,
+            },
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    for model in models:
+        endpoint = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={api_key}"
+        )
+        req = urllib.request.Request(
+            endpoint,
+            data=payload_bytes,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=16) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            candidates = raw.get("candidates") or []
+            if not candidates:
+                continue
+            parts = candidates[0].get("content", {}).get("parts") or []
+            text_chunks = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+            raw_text = "".join(text_chunks).strip()
+            if not raw_text:
+                continue
+            if raw_text.startswith("```"):
+                raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("reply"), str) and parsed["reply"].strip():
+                parsed["_modelUsed"] = model
+                return parsed
+        except Exception:
+            continue
+    return None
+
+
+@app.post("/api/ai/concierge-chat")
+async def ai_concierge_chat(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+
+    ctx = b.get("context") if isinstance(b.get("context"), dict) else {}
+    tenant_name = _clean_str(ctx.get("tenantName"), "Asulob Media · EEMP", 120)
+    tenant_slug = _clean_str(ctx.get("tenantSlug"), "", 80)
+    root_domain = _clean_str(ctx.get("rootDomain"), get_production_domain(), 120)
+    current_view = _clean_str(ctx.get("currentView"), "home", 60)
+    is_visitor = bool(ctx.get("isVisitor", True))
+
+    ui_lang = _clean_str(b.get("uiLang"), "en", 10).lower()
+    reasoning_mode = _clean_str(b.get("reasoningMode"), "balanced", 20).lower()
+    preferred_subagent = _clean_str(b.get("preferredSubagent"), "auto", 40)
+    voice_accent = _clean_str(b.get("voiceAccent") or ctx.get("voiceAccent"), "msa", 30)
+    if voice_accent not in _CONCIERGE_ACCENT_STYLES:
+        voice_accent = "msa"
+    slang_hint = _clean_str(b.get("slangHint"), "", 400)
+
+    raw_history = b.get("history") if isinstance(b.get("history"), list) else []
+    raw_messages = b.get("messages") if isinstance(b.get("messages"), list) else []
+    txt = _clean_str(b.get("message"), "", 3000)
+
+    # Support callers passing only `messages` (OpenAI/chat style) as well as `history` + `message`
+    if not txt and raw_messages:
+        for m in reversed(raw_messages):
+            if isinstance(m, dict) and m.get("role") == "user":
+                txt = _clean_str(m.get("text") or m.get("content"), "", 3000)
+                break
+        if not raw_history and len(raw_messages) > 1:
+            raw_history = raw_messages[:-1]
+
+    has_ar_chars = any(0x0600 <= ord(c) <= 0x06FF for c in txt)
+    has_en_chars = any(("a" <= c.lower() <= "z") for c in txt)
+    if has_ar_chars and not has_en_chars:
+        is_ar = True
+    elif has_en_chars and not has_ar_chars:
+        is_ar = False
+    elif has_ar_chars:
+        is_ar = True
+    else:
+        is_ar = ui_lang == "ar"
+
+    live_db_context = _load_concierge_tenant_context(tenant_slug, tenant_name)
+    accent_style = _CONCIERGE_ACCENT_STYLES[voice_accent]["chat_hint"]
+    if slang_hint:
+        accent_style = f"{accent_style} {slang_hint}"
+
+    system_prompt = f"""You are the warm, intelligent, human-like AI Customer Care Concierge (Gemini-grade conversational assistant) for **End-to-End Marketing Platform (EEMP)** and its active marketing agency workspace (**{tenant_name}**).
+
+=== PLATFORM & AGENCY KNOWLEDGE ===
+- **Platform**: End-to-End Marketing Platform (EEMP) at `{root_domain}` — an all-in-one multi-tenant SaaS & agency growth suite combining AI marketing strategy, multi-campaign advertising (Meta, Google, TikTok, WhatsApp), Brand Identity Studio, AI Graphic & Media Production Studio, structured subdomain & custom domain SSL management (`<tenant>.{root_domain}`), branded Client Portals, Self-Registration Commerce, and Double-Entry VAT Accounting.
+- **Asulob Media / Auslob Media (أسلوب ميديا)**: A flagship full-service digital marketing, creative production, brand identity, and growth agency powered by EEMP serving businesses in Yemen, Saudi Arabia, GCC, and MENA. Core services include performance ad campaigns, social media growth, graphic & video production packages, brand positioning, landing pages/portals, and data-driven ROI funnels.
+- **Pricing & Engagement Models**:
+  1. **Monthly Multi-Tenant SaaS Subscriptions** (Starter / Growth / Enterprise tiers, with free trial options and monthly AI credits) — ideal for agencies & teams managing ongoing campaigns, portals, and domains.
+  2. **One-Time Fixed-Price Client Projects** — ideal for standalone brand kits, seasonal ad launches, or creative media packages without recurring fees.
+  3. Supports multi-currency billing, automated VAT invoices, and balanced double-entry accounting.
+- **Live Session Context**: activeWorkspace="{tenant_name}" (slug="{tenant_slug or 'platform'}"), currentView="{current_view}", isVisitor={is_visitor}, uiLang="{ui_lang}", preferredSubagent="{preferred_subagent}".
+{live_db_context}
+
+=== CONVERSATION STYLE RULES ===
+1. Be genuinely helpful, warm, sharp, and natural — like a great human strategist/concierge (similar to Gemini).
+2. **NEVER repeat a generic/robotic greeting** like "Welcome to ... How can I help you?" mid-conversation. If the user simply says "Hello" / "مرحباً", greet them warmly in 1–2 natural sentences and ask a helpful, specific follow-up question about what they're looking for. If they ask a substantive question (e.g., "Tell me about Asulob Media"), answer it directly, richly, and accurately!
+3. Use the full conversation history so follow-up questions feel seamless and contextual.
+4. Keep replies concise and scannable: short paragraphs, **bold** key phrases, and 2–4 concise bullet points (`- ...`) when listing capabilities or steps.
+5. **Language & Accent**: Reply in the same language the user writes in (English if they write in English; Arabic if they write in Arabic or explicitly ask for Arabic/Yemeni Arabic). {accent_style}
+6. Choose the most fitting `primarySubagent` from: `concierge_guide`, `sales_advisor`, `domain_architect`, `accounting_billing`, `creative_media`.
+7. Provide 0–2 relevant `suggestedActions` (only from valid targetView values: `home`, `studio`, `graphics`, `brand`, `campaigns`, `media`, `domains`, `commerce`, `accounting`, `portal`, `clientAuth`) and **2–3 dynamic, contextual `followUpChips`** that naturally continue THIS specific conversation.
+
+=== STRICT JSON OUTPUT SCHEMA ===
+Return ONLY valid JSON with these exact keys:
+{{
+  "reply": "Markdown-formatted natural response (short paragraphs, **bold**, `- ` bullets)",
+  "speechFriendlyReply": "Natural plain-text version without markdown symbols for spoken playback",
+  "primarySubagent": "concierge_guide",
+  "consultingSubagents": ["sales_advisor"],
+  "reasoningSummary": "Brief 1-sentence note on how this reply was tailored",
+  "confidenceNote": "Live EEMP & agency context",
+  "suggestedActions": [
+    {{"labelEn": "Explore Packages", "labelAr": "استعراض الباقات", "targetView": "commerce"}}
+  ],
+  "followUpChips": [
+    {{"labelEn": "Short 2-5 word chip", "labelAr": "نص مختصر 2-5 كلمات", "promptEn": "Natural English follow-up question", "promptAr": "سؤال متابعة طبيعي بالعربية"}}
+  ]
+}}"""
+
+    contents: list[dict[str, Any]] = []
+    for turn in raw_history[-12:]:
+        if not isinstance(turn, dict):
+            continue
+        t_text = _clean_str(turn.get("text") or turn.get("content"), "", 1800)
+        if not t_text:
+            continue
+        t_role = "model" if turn.get("role") in ("assistant", "model") else "user"
+        # Gemini requires alternating or starting cleanly; skip leading welcome if redundant only when merging
+        if contents and contents[-1]["role"] == t_role:
+            contents[-1]["parts"].append({"text": t_text})
+        else:
+            contents.append({"role": t_role, "parts": [{"text": t_text}]})
+
+    # Ensure conversation history passed to Gemini does not start with a bare 'model' turn if empty user precedes
+    if contents and contents[0]["role"] == "model":
+        contents = contents[1:]
+
+    current_parts: list[dict[str, Any]] = []
+    if txt:
+        current_parts.append({"text": txt})
+    else:
+        current_parts.append(
+            {
+                "text": (
+                    "يرجى تحليل الملفات والصور المرفقة وتقديم توصيات عملية."
+                    if is_ar
+                    else "Please analyze the attached file(s) and recommend practical next steps."
+                )
+            }
+        )
+
+    # Attach optional base64 images/PDFs for multimodal analysis
+    raw_attachments = b.get("attachments") if isinstance(b.get("attachments"), list) else []
+    for att in raw_attachments[:3]:
+        if not isinstance(att, dict):
+            continue
+        data_url = str(att.get("dataUrl") or "")
+        match = re.match(r"^data:([a-zA-Z0-9/+.-]+);base64,(.+)$", data_url, flags=re.DOTALL)
+        if match:
+            mime_type = match.group(1)
+            b64_data = match.group(2).strip()
+            if mime_type in ("image/jpeg", "image/png", "image/webp", "application/pdf") and len(b64_data) < 6_000_000:
+                current_parts.append({"inlineData": {"mimeType": mime_type, "data": b64_data}})
+
+    if contents and contents[-1]["role"] == "user":
+        contents[-1]["parts"].extend(current_parts)
+    else:
+        contents.append({"role": "user", "parts": current_parts})
+
+    parsed = _call_gemini_concierge(system_prompt, contents, reasoning_mode)
+    if not parsed:
+        return _build_concierge_fallback_reply(txt, tenant_name, is_ar, voice_accent, root_domain)
+
+    reply_text = str(parsed.get("reply") or "").strip()
+    speech_text = str(parsed.get("speechFriendlyReply") or "").strip() or _strip_markdown_for_speech(reply_text)
+    primary_subagent = str(parsed.get("primarySubagent") or "concierge_guide")
+    if primary_subagent not in _CONCIERGE_VALID_SUBAGENTS:
+        primary_subagent = "concierge_guide"
+
+    consulting_raw = parsed.get("consultingSubagents")
+    consulting = [
+        str(s)
+        for s in (consulting_raw if isinstance(consulting_raw, list) else [])
+        if str(s) in _CONCIERGE_VALID_SUBAGENTS and str(s) != primary_subagent
+    ][:2]
+
+    actions_clean: list[dict[str, str]] = []
+    for act in (parsed.get("suggestedActions") if isinstance(parsed.get("suggestedActions"), list) else [])[:2]:
+        if not isinstance(act, dict):
+            continue
+        tv = str(act.get("targetView") or "").strip()
+        if tv not in _CONCIERGE_VALID_TARGETS:
+            continue
+        actions_clean.append(
+            {
+                "labelEn": _clean_str(act.get("labelEn"), tv.title(), 60),
+                "labelAr": _clean_str(act.get("labelAr"), act.get("labelEn") or tv, 60),
+                "targetView": tv,
+            }
+        )
+
+    chips_clean: list[dict[str, str]] = []
+    for ch in (parsed.get("followUpChips") if isinstance(parsed.get("followUpChips"), list) else [])[:3]:
+        if not isinstance(ch, dict):
+            continue
+        le = _clean_str(ch.get("labelEn"), "", 50)
+        la = _clean_str(ch.get("labelAr"), "", 50)
+        pe = _clean_str(ch.get("promptEn"), le, 200)
+        pa = _clean_str(ch.get("promptAr"), la, 200)
+        if le or la:
+            chips_clean.append(
+                {
+                    "labelEn": le or la,
+                    "labelAr": la or le,
+                    "promptEn": pe or pa,
+                    "promptAr": pa or pe,
+                }
+            )
+    if len(chips_clean) < 2:
+        chips_clean = _default_concierge_followups(is_ar, voice_accent)
+
+    return {
+        "reply": reply_text,
+        "speechFriendlyReply": speech_text,
+        "primarySubagent": primary_subagent,
+        "consultingSubagents": consulting,
+        "reasoningSummary": _clean_str(
+            parsed.get("reasoningSummary"),
+            "Tailored reply using live EEMP & agency context.",
+            260,
+        ),
+        "confidenceNote": _clean_str(parsed.get("confidenceNote"), "Live Gemini context", 80),
+        "suggestedActions": actions_clean,
+        "followUpChips": chips_clean,
+    }
+
+
+@app.post("/api/ai/concierge-tts")
+async def ai_concierge_tts(request: Request):
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Neural TTS is not configured on the server."},
+        )
+
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+
+    text = _strip_markdown_for_speech(_clean_str(b.get("text"), "", 950))
+    if not text:
+        return JSONResponse(status_code=400, content={"error": "Text is required for voice synthesis."})
+
+    voice = _clean_str(b.get("voice"), "Kore", 24)
+    if voice not in ("Kore", "Zephyr", "Puck", "Charon", "Fenrir"):
+        voice = "Kore"
+
+    accent = _clean_str(b.get("accent"), "msa", 30)
+    if accent not in _CONCIERGE_ACCENT_STYLES:
+        accent = "msa"
+
+    has_ar = any(0x0600 <= ord(c) <= 0x06FF for c in text)
+    locale = _clean_str(
+        b.get("locale"),
+        "ar-YE" if (has_ar and accent != "msa") else ("ar-SA" if has_ar else "en-US"),
+        20,
+    )
+
+    if has_ar:
+        style_prefix = _CONCIERGE_ACCENT_STYLES[accent]["tts_style"]
+    else:
+        style_prefix = "Speak the following text in a warm, natural, conversational English concierge voice:"
+
+    tts_endpoint = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    )
+    tts_payload = json.dumps(
+        {
+            "contents": [{"parts": [{"text": f"{style_prefix}\n\n{text}"}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice,
+                        }
+                    }
+                },
+            },
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        tts_endpoint,
+        data=tts_payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
+        if not inline or not inline.get("data"):
+            return JSONResponse(status_code=502, content={"error": "Neural TTS returned empty audio."})
+
+        mime_type = str(inline.get("mimeType") or "audio/L16;codec=pcm;rate=24000")
+        raw_b64 = str(inline.get("data") or "")
+        if "pcm" in mime_type.lower() or "l16" in mime_type.lower():
+            rate_match = re.search(r"rate=(\d+)", mime_type)
+            sample_rate = int(rate_match.group(1)) if rate_match else 24000
+            pcm_bytes = base64.b64decode(raw_b64)
+            wav_bytes = _pcm_to_wav_bytes(pcm_bytes, sample_rate=sample_rate, channels=1, sample_width=2)
+            audio_b64 = base64.b64encode(wav_bytes).decode("ascii")
+            out_mime = "audio/wav"
+        else:
+            audio_b64 = raw_b64
+            out_mime = mime_type.split(";")[0].strip() or "audio/mpeg"
+
+        return {
+            "audioDataUrl": f"data:{out_mime};base64,{audio_b64}",
+            "mimeType": out_mime,
+            "voice": voice,
+            "accent": accent,
+            "locale": locale,
+            "provider": "gemini-tts",
+        }
+    except Exception:
+        return JSONResponse(
+            status_code=502,
+            content={"error": "Neural TTS temporarily unavailable."},
+        )
 
 
 @app.post("/api/generate-plan")
