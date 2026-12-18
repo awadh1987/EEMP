@@ -1043,7 +1043,7 @@ export default function App() {
       subdomains: [
         {
           hostname: 'app.marketing-ye.online',
-          roleEn: 'Core SaaS Studio & Tenant Workspaces',
+          roleEn: 'Core SaaS Studio & Agency Workspaces',
           roleAr: 'منصة الاستوديو ومساحات المنشآت',
           ssl: 'TLS 1.3 Active',
         },
@@ -1156,7 +1156,7 @@ export default function App() {
           .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
           .map((item: Record<string, unknown>) => ({
             slug: String(item.slug || '').trim().toLowerCase(),
-            nameEn: String(item.nameEn || item.slug || 'Tenant'),
+            nameEn: String(item.nameEn || item.slug || 'Workspace'),
             nameAr: String(item.nameAr || item.nameEn || item.slug || 'منشأة'),
             url: String(
               item.url ||
@@ -1589,7 +1589,7 @@ export default function App() {
             'error',
             uiLang === 'ar'
               ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) ولا يمكنه الدخول إلى منشآت أخرى.`
-              : `Your account is locked to tenant "${lockedTenantSlug}" and cannot open other tenants.`
+              : `Your account is locked to workspace "${lockedTenantSlug}" and cannot open other organizations.`
           );
           setSelectedSlug(lockedTenantSlug);
           return;
@@ -1662,7 +1662,7 @@ export default function App() {
           'error',
           uiLang === 'ar'
             ? `تم توجيهك إلى مساحة منشأتك — لوحة الإدارة مخصصة لمدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
-            : `Redirected to your tenant workspace — Admin Panel is restricted to super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+            : `Redirected to your organization workspace — Admin Panel is restricted to super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
         );
       }
       if (pendingAuthTarget.tenantSlug) {
@@ -1675,7 +1675,7 @@ export default function App() {
             'error',
             uiLang === 'ar'
               ? `حسابك مقيّد بمنشأة (${lockedTenantSlug}) فقط.`
-              : `Your account is restricted to tenant "${lockedTenantSlug}".`
+              : `Your account is restricted to workspace "${lockedTenantSlug}".`
           );
         }
       } else if (!isSuperAdmin && lockedTenantSlug) {
@@ -1719,7 +1719,7 @@ export default function App() {
         'error',
         uiLang === 'ar'
           ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) فقط.`
-          : `Your account is locked to tenant "${lockedTenantSlug}".`
+          : `Your account is locked to workspace "${lockedTenantSlug}".`
       );
       return;
     }
@@ -2068,7 +2068,7 @@ export default function App() {
         setActivePlan({ ...draft, id: saved.id });
         showBanner(
           'success',
-          `Bilingual plan generated and saved in your tenant workspace for ${selectedProduction.nameEn}.`
+          `Bilingual plan generated and saved in your agency workspace for ${selectedProduction.nameEn}.`
         );
       } else {
         setActivePlan(draft);
@@ -2128,7 +2128,7 @@ export default function App() {
         });
         setSavedPlans((prev) => [saved, ...prev]);
         setActivePlan({ ...activePlan, id: saved.id });
-        showBanner('success', 'Marketing plan saved to your tenant workspace.');
+        showBanner('success', 'Marketing plan saved to your agency workspace.');
       }
     } catch (err) {
       showBanner('error', err instanceof Error ? err.message : 'Failed to save plan.');
@@ -3155,7 +3155,7 @@ export default function App() {
           sectorEn:
             result.engagementModel === 'one_time'
               ? 'One-Time Client Production'
-              : 'SaaS Tenant Workspace',
+              : 'SaaS Agency Workspace',
           sectorAr:
             result.engagementModel === 'one_time'
               ? 'مشروع عميل لمرة واحدة'

@@ -1440,7 +1440,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               </div>
               {tenantInvoices.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  {isAr ? 'لا توجد فواتير مسجلة لهذه المنشأة بعد.' : 'No invoices issued for this tenant yet.'}
+                  {isAr ? 'لا توجد فواتير مسجلة لهذه المنشأة بعد.' : 'No invoices issued for this workspace yet.'}
                 </p>
               ) : (
                 <div className="space-y-2.5">
@@ -1582,7 +1582,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                       <p className="mt-0.5 opacity-90">
                         {isAr
                           ? `الحساب (${authGateNotice.unauthorizedEmail}) غير مرتبط بمساحة عمل منشأة أو بصلاحية مدير النظام. سجّل الخروج ثم ادخل بحساب مصرح به.`
-                          : `The signed-in Google account (${authGateNotice.unauthorizedEmail}) is not assigned to an EEMP tenant workspace or super-admin role. Sign out and sign in with an authorized account.`}
+                          : `The signed-in Google account (${authGateNotice.unauthorizedEmail}) is not assigned to an EEMP organization workspace or super-admin role. Sign out and sign in with an authorized account.`}
                       </p>
                     </div>
                   </div>
@@ -1604,16 +1604,16 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                     <p className="font-semibold">
                       {isAr
                         ? 'يلزم تسجيل الدخول للوصول إلى لوحات التحكم ومساحات عمل المنشآت'
-                        : 'Authentication Required for Internal Control Panels & Tenant Workspaces'}
+                        : 'Authentication Required for Internal Control Panels & Organization Workspaces'}
                     </p>
                     <p className="mt-0.5 opacity-90">
                       {authGateNotice.requestedTenantName
                         ? isAr
                           ? `مساحة عمل «${authGateNotice.requestedTenantName}» محمية. يرجى تسجيل الدخول بحساب المنشأة أو حساب جوجل المصرح به للمتابعة.`
-                          : `The workspace for "${authGateNotice.requestedTenantName}" is protected. Sign in with your Tenant Portal credentials or authorized Google account to continue.`
+                          : `The workspace for "${authGateNotice.requestedTenantName}" is protected. Sign in with your Workspace Portal credentials or authorized Google account to continue.`
                         : isAr
                         ? 'يرجى تسجيل الدخول بحساب بوابة المنشأة أو حساب جوجل المصرح به لفتح لوحات التحكم.'
-                        : 'Please sign in with your Tenant Portal credentials or authorized Google account to open the control panels.'}
+                        : 'Please sign in with your Workspace Portal credentials or authorized Google account to open the control panels.'}
                     </p>
                   </div>
                 </div>
@@ -1704,7 +1704,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 {!isTenantScopedContext && (
                   <div>
                     <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      {isAr ? 'شركة التسويق / المنشأة (<slug>)' : 'Marketing Company / Tenant (<slug>)'}
+                      {isAr ? 'شركة التسويق / المنشأة (<slug>)' : 'Marketing Company / Workspace (<slug>)'}
                     </label>
                     <select
                       value={loginTenantSlug}
@@ -1990,7 +1990,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 </div>
                 <div>
                   <label className="block text-slate-600 dark:text-slate-300 mb-1">
-                    {isAr ? 'المنصة / المنشأة المرتبطة' : 'Marketing Company / Tenant (<slug>)'}
+                    {isAr ? 'المنصة / المنشأة المرتبطة' : 'Marketing Company / Workspace (<slug>)'}
                   </label>
                   <select
                     value={isTenantScopedContext ? scopedSlug : regTenantSlug}
@@ -2356,7 +2356,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                   {busy
                     ? isAr
                       ? 'جاري إنشاء المنشأة وقاعدة البيانات...'
-                      : 'Provisioning Tenant & Isolated DB...'
+                      : 'Provisioning Workspace & Isolated DB...'
                     : isAr
                     ? 'إنشاء شركة التسويق والدخول لمساحة العمل'
                     : 'Provision Marketing Company & Enter Workspace'}

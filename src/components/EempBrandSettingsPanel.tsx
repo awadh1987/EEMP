@@ -651,7 +651,7 @@ export const EempBrandSettingsPanel: React.FC<EempBrandSettingsPanelProps> = ({
                 </span>
               </div>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isAr ? 'EEMP والمنشآت' : 'EEMP & Tenants'}
+                {isAr ? 'EEMP والمنشآت' : 'EEMP & Workspaces'}
               </span>
             </div>
 
@@ -722,7 +722,7 @@ export const EempBrandSettingsPanel: React.FC<EempBrandSettingsPanelProps> = ({
               <p className="text-[11px] text-slate-600 dark:text-slate-400">
                 {isAr
                   ? 'يعكس هذا الإطار النمط الاختياري المحدد حالياً مع مراعاة ألوان هوية المنصة أو المنشأة وتقليل الحركة تلقائياً.'
-                  : 'Reflects your selected optional light-hover and cycling perimeter light-line mode using active EEMP or tenant brand colors.'}
+                  : 'Reflects your selected optional light-hover and cycling perimeter light-line mode using active EEMP or workspace brand colors.'}
               </p>
             </div>
 
@@ -731,7 +731,7 @@ export const EempBrandSettingsPanel: React.FC<EempBrandSettingsPanelProps> = ({
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {isAr
                   ? 'تخصيص اختياري لكل منشأة (مستقل عن إعداد EEMP العام)'
-                  : 'Per-Tenant Optional Overrides (Independent of EEMP Default)'}
+                  : 'Per-Workspace Optional Overrides (Independent of EEMP Default)'}
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden no-light-card">
                 {productions.map((prod) => {
@@ -757,7 +757,7 @@ export const EempBrandSettingsPanel: React.FC<EempBrandSettingsPanelProps> = ({
                           onChangeTenantLightLineMode(prod.slug, val);
                           onAuditEvent(
                             'theme.light_line_tenant',
-                            `Set tenant "${prod.slug}" Light-Hover & Cycle Light-Line theme to "${val}".`
+                            `Set workspace "${prod.slug}" Light-Hover & Cycle Light-Line theme to "${val}".`
                           );
                         }}
                         aria-label={`Light-hover theme for ${prod.nameEn}`}

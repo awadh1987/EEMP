@@ -95,7 +95,7 @@ export const TenantSwitcherMenu: React.FC<TenantSwitcherMenuProps> = ({
         <div className="absolute start-0 top-full mt-1.5 w-[264px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-1.5 space-y-1">
           <div className="px-2.5 py-1.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
             <span className="font-semibold">
-              {isAr ? 'مساحات المنشآت' : 'Tenant Workspaces'}
+              {isAr ? 'مساحات المنشآت' : 'Agency Workspaces'}
             </span>
             <span className="font-mono-tabular">{productions.length}</span>
           </div>
@@ -157,7 +157,7 @@ export const TenantSwitcherMenu: React.FC<TenantSwitcherMenuProps> = ({
               className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50 rounded-lg transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>{isAr ? 'إضافة منشأة / عميل منصة جديد' : 'Provision New Tenant'}</span>
+              <span>{isAr ? 'إضافة منشأة / عميل منصة جديد' : 'Provision New Workspace'}</span>
             </button>
           </div>
         </div>

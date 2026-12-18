@@ -129,7 +129,7 @@ export async function provisionIsolatedTenantSchema(slug: string): Promise<{
 }> {
   const safeSlug = sanitizeTenantSlug(slug);
   if (!SAFE_SLUG_RE.test(safeSlug)) {
-    throw new Error('Invalid tenant identifier.');
+    throw new Error('Invalid workspace identifier.');
   }
   const schemaName = `tenant_${safeSlug}`;
   let physicalSchemaCreated = false;
@@ -249,7 +249,7 @@ export async function ensurePlatformSeeded(): Promise<void> {
             status: 'active',
             phone: '+966551204400',
             whatsapp: '+966551204400',
-            jobTitle: 'Tenant Growth Director',
+            jobTitle: 'Agency Growth Director',
             department: 'Growth & Admissions',
             locale: 'ar',
             mfaEnabled: true,
@@ -355,7 +355,7 @@ export async function ensurePlatformSeeded(): Promise<void> {
         {
           tenantSlug: 'oxengl',
           channelType: 'email',
-          provider: 'Tenant DKIM Mail Relay',
+          provider: 'Workspace DKIM Mail Relay',
           displayName: 'OxEngl Branded Email',
           senderIdentity: 'admissions@oxengl.com',
           webhookCallbackUrl: `https://webhooks.${PRODUCTION_DOMAIN}/inbound/oxengl/email`,
@@ -598,7 +598,7 @@ export async function getPlatformSnapshot(tenantFilter?: string): Promise<Platfo
         subdomains: [
           {
             hostname: `app.${PRODUCTION_DOMAIN}`,
-            roleEn: 'Core SaaS Studio & Tenant Workspaces',
+            roleEn: 'Core SaaS Studio & Agency Workspaces',
             roleAr: 'منصة الاستوديو ومساحات المنشآت',
             ssl: 'TLS 1.3 Active',
           },
@@ -712,7 +712,7 @@ export async function upsertTenantInPostgres(input: {
     };
   } catch (error) {
     console.error('Tenant upsert failed:', error);
-    throw new Error('Failed to provision tenant database record.', { cause: error });
+    throw new Error('Failed to provision workspace database record.', { cause: error });
   }
 }
 

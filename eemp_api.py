@@ -8,11 +8,13 @@ from html.parser import HTMLParser
 import ipaddress
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import socket
 import ssl
 import subprocess
+import threading
 import time
 from typing import Any, Iterator
 import urllib.error
@@ -520,18 +522,196 @@ def _extract_tenant_slug_from_token(token: str | None) -> str | None:
     return None
 
 
-def _decode_jwt_payload_unverified(token: str) -> dict[str, Any] | None:
-    parts = token.split(".")
-    if len(parts) != 3:
+_FIREBASE_JWKS_URL = (
+    "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
+)
+_ASN1_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+_FIREBASE_JWKS_LOCK = threading.Lock()
+_FIREBASE_JWKS_CACHE: dict[str, Any] = {
+    "keys": {},
+    "expires_at": 0.0,
+    "last_fetch_at": 0.0,
+}
+_FIREBASE_VERIFIED_TOKEN_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
+_FIREBASE_PROJECT_ID_CACHE: str | None = None
+
+
+def _get_firebase_project_id() -> str:
+    global _FIREBASE_PROJECT_ID_CACHE
+    if _FIREBASE_PROJECT_ID_CACHE is not None:
+        return _FIREBASE_PROJECT_ID_CACHE
+    env_pid = (
+        os.environ.get("FIREBASE_PROJECT_ID")
+        or os.environ.get("GOOGLE_CLOUD_PROJECT")
+        or ""
+    ).strip()
+    if env_pid:
+        _FIREBASE_PROJECT_ID_CACHE = env_pid
+        return env_pid
+    cfg_path = Path(__file__).resolve().parent / "firebase-applet-config.json"
+    if cfg_path.exists():
+        try:
+            fb_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            pid = str(fb_cfg.get("projectId") or "").strip()
+            if pid:
+                _FIREBASE_PROJECT_ID_CACHE = pid
+                return pid
+        except Exception:
+            pass
+    _FIREBASE_PROJECT_ID_CACHE = ""
+    return ""
+
+
+def _b64url_decode(segment: str) -> bytes | None:
+    if not segment or not isinstance(segment, str):
         return None
     try:
-        payload_b64 = parts[1]
-        padding = "=" * (-len(payload_b64) % 4)
-        decoded = base64.urlsafe_b64decode(payload_b64 + padding)
-        parsed = json.loads(decoded.decode("utf-8"))
-        return parsed if isinstance(parsed, dict) else None
+        padding = "=" * (-len(segment) % 4)
+        return base64.urlsafe_b64decode(segment + padding)
     except Exception:
         return None
+
+
+def _fetch_firebase_jwks(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    now = time.time()
+    with _FIREBASE_JWKS_LOCK:
+        cached_keys = _FIREBASE_JWKS_CACHE.get("keys") or {}
+        if not force_refresh and cached_keys and now < float(_FIREBASE_JWKS_CACHE.get("expires_at") or 0.0):
+            return cached_keys
+        if force_refresh and (now - float(_FIREBASE_JWKS_CACHE.get("last_fetch_at") or 0.0)) < 30.0:
+            return cached_keys
+        try:
+            req = urllib.request.Request(
+                _FIREBASE_JWKS_URL,
+                headers={"Accept": "application/json", "User-Agent": "EEMP-AuthVerifier/1.0"},
+                method="GET",
+            )
+            ssl_ctx = ssl.create_default_context()
+            with urllib.request.urlopen(req, timeout=6, context=ssl_ctx) as resp:
+                raw_data = json.loads(resp.read().decode("utf-8"))
+                cc = resp.headers.get("Cache-Control") or ""
+            max_age = 3600
+            m = re.search(r"max-age=(\d+)", cc)
+            if m:
+                max_age = max(60, min(21600, int(m.group(1))))
+            key_map: dict[str, dict[str, Any]] = {}
+            for item in raw_data.get("keys", []) if isinstance(raw_data, dict) else []:
+                if (
+                    isinstance(item, dict)
+                    and item.get("kty") == "RSA"
+                    and isinstance(item.get("kid"), str)
+                    and isinstance(item.get("n"), str)
+                    and isinstance(item.get("e"), str)
+                ):
+                    key_map[item["kid"]] = item
+            if key_map:
+                _FIREBASE_JWKS_CACHE["keys"] = key_map
+                _FIREBASE_JWKS_CACHE["expires_at"] = now + float(max_age)
+                _FIREBASE_JWKS_CACHE["last_fetch_at"] = now
+                return key_map
+        except Exception:
+            _FIREBASE_JWKS_CACHE["last_fetch_at"] = now
+        return _FIREBASE_JWKS_CACHE.get("keys") or {}
+
+
+def _verify_rs256_jwk_signature(signing_input: bytes, sig_bytes: bytes, jwk: dict[str, Any]) -> bool:
+    """RFC 8017 Section 8.2.2 RSASSA-PKCS1-v1_5 SHA-256 signature verification."""
+    n_bytes = _b64url_decode(str(jwk.get("n") or ""))
+    e_bytes = _b64url_decode(str(jwk.get("e") or ""))
+    if not n_bytes or not e_bytes or not sig_bytes:
+        return False
+    k = len(n_bytes)
+    if len(sig_bytes) != k or k < 256:
+        return False
+    n = int.from_bytes(n_bytes, "big")
+    e = int.from_bytes(e_bytes, "big")
+    s = int.from_bytes(sig_bytes, "big")
+    if n.bit_length() < 2048 or e < 3 or s <= 0 or s >= n:
+        return False
+    em = pow(s, e, n).to_bytes(k, "big")
+    digest = hashlib.sha256(signing_input).digest()
+    t_bytes = _ASN1_SHA256_PREFIX + digest
+    ps_len = k - len(t_bytes) - 3
+    if ps_len < 8:
+        return False
+    expected_em = b"\x00\x01" + (b"\xff" * ps_len) + b"\x00" + t_bytes
+    return hmac.compare_digest(em, expected_em)
+
+
+def _verify_firebase_id_token(token: str) -> dict[str, Any] | None:
+    """Cryptographically verifies a Firebase RS256 ID token against Google's official JWKS,
+    enforcing RS256 signature, kid, iss, aud, exp, iat, sub, and non-anonymous claims."""
+    if not token or not isinstance(token, str):
+        return None
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts):
+        return None
+
+    now = time.time()
+    tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    cached = _FIREBASE_VERIFIED_TOKEN_CACHE.get(tok_hash)
+    if cached and cached[1] > now:
+        return cached[0]
+
+    header_raw = _b64url_decode(parts[0])
+    payload_raw = _b64url_decode(parts[1])
+    sig_bytes = _b64url_decode(parts[2])
+    if not header_raw or not payload_raw or not sig_bytes:
+        return None
+
+    try:
+        header = json.loads(header_raw.decode("utf-8"))
+        payload = json.loads(payload_raw.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        return None
+
+    if header.get("alg") != "RS256":
+        return None
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid.strip():
+        return None
+
+    project_id = _get_firebase_project_id()
+    if not project_id:
+        return None
+
+    now_int = int(now)
+    exp = payload.get("exp")
+    iat = payload.get("iat")
+    if not isinstance(exp, (int, float)) or exp <= now_int:
+        return None
+    if not isinstance(iat, (int, float)) or iat > now_int + 30:
+        return None
+    if payload.get("aud") != project_id:
+        return None
+    if payload.get("iss") != f"https://securetoken.google.com/{project_id}":
+        return None
+    sub = payload.get("sub")
+    if not isinstance(sub, str) or not sub.strip() or len(sub) > 128:
+        return None
+
+    firebase_claim = payload.get("firebase")
+    if isinstance(firebase_claim, dict) and firebase_claim.get("sign_in_provider") == "anonymous":
+        return None
+
+    jwks = _fetch_firebase_jwks(force_refresh=False)
+    jwk = jwks.get(kid)
+    if jwk is None:
+        jwks = _fetch_firebase_jwks(force_refresh=True)
+        jwk = jwks.get(kid)
+    if jwk is None:
+        return None
+
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    if not _verify_rs256_jwk_signature(signing_input, sig_bytes, jwk):
+        return None
+
+    if len(_FIREBASE_VERIFIED_TOKEN_CACHE) > 2048:
+        _FIREBASE_VERIFIED_TOKEN_CACHE.clear()
+    _FIREBASE_VERIFIED_TOKEN_CACHE[tok_hash] = (payload, min(now + 60.0, float(exp)))
+    return payload
 
 
 def get_verified_admin_email(request: Request) -> str | None:
@@ -539,34 +719,22 @@ def get_verified_admin_email(request: Request) -> str | None:
     if not token:
         return None
 
-    jwt_payload = _decode_jwt_payload_unverified(token)
-    jwt_email: str | None = None
-    if jwt_payload is not None:
-        exp = jwt_payload.get("exp")
-        if isinstance(exp, (int, float)) and exp < int(time.time()):
-            return None
-        firebase_claim = jwt_payload.get("firebase")
-        if (
-            isinstance(firebase_claim, dict)
-            and firebase_claim.get("sign_in_provider") == "anonymous"
-        ):
-            return None
-        raw_jwt_email = jwt_payload.get("email")
-        if isinstance(raw_jwt_email, str) and raw_jwt_email.strip():
-            jwt_email = raw_jwt_email.strip().lower()
+    jwt_payload = _verify_firebase_id_token(token)
+    if jwt_payload is None:
+        return None
+
+    if jwt_payload.get("email_verified") is not True:
+        return None
+    raw_jwt_email = jwt_payload.get("email")
+    jwt_email = raw_jwt_email.strip().lower() if isinstance(raw_jwt_email, str) else ""
+    if jwt_email != PLATFORM_SUPER_ADMIN_EMAIL:
+        return None
 
     header_email = (request.headers.get("X-Admin-Email") or "").strip().lower()
-    if header_email:
-        if header_email != PLATFORM_SUPER_ADMIN_EMAIL:
-            return None
-        if jwt_email is not None and jwt_email != PLATFORM_SUPER_ADMIN_EMAIL:
-            return None
-        return PLATFORM_SUPER_ADMIN_EMAIL
+    if header_email and header_email != PLATFORM_SUPER_ADMIN_EMAIL:
+        return None
 
-    if jwt_email == PLATFORM_SUPER_ADMIN_EMAIL:
-        return PLATFORM_SUPER_ADMIN_EMAIL
-
-    return None
+    return PLATFORM_SUPER_ADMIN_EMAIL
 
 
 def is_super_admin_scope(request: Request, scope: str | None = None) -> bool:
@@ -574,6 +742,29 @@ def is_super_admin_scope(request: Request, scope: str | None = None) -> bool:
     h_scope = (request.headers.get("X-Eemp-Scope") or "").strip().lower()
     requested_super_admin = q_scope == "super_admin" or h_scope == "super_admin"
     return requested_super_admin and get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+
+
+def _lookup_verified_firebase_workspace_user(slug: str, email: str) -> tuple[str, str] | None:
+    """Verifies that a cryptographically authenticated Firebase email belongs to an active
+    user in the target workspace DB and returns (role, status)."""
+    try:
+        with connect_tenant_db(slug) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COALESCE(role, 'client'), COALESCE(status, 'active')
+                    FROM eemp.portal_users
+                    WHERE tenant_slug = %s AND LOWER(email) = %s
+                    LIMIT 1;
+                    """,
+                    (slug, email.strip().lower()),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                return (str(row[0] or "client").strip().lower(), str(row[1] or "active").strip().lower())
+    except Exception:
+        return None
 
 
 def require_authenticated_scope(
@@ -623,20 +814,10 @@ def require_authenticated_scope(
                 raise HTTPException(status_code=403, detail="Cross-workspace access denied")
         return auth_tenant_slug
 
-    # 2. Firebase JWT path (strictly reject non-JWT arbitrary Bearer tokens!)
-    jwt_payload = _decode_jwt_payload_unverified(token)
+    # 2. Cryptographically verified Firebase RS256 JWT path (rejects unsigned/forged JWTs!)
+    jwt_payload = _verify_firebase_id_token(token)
     if jwt_payload is None:
-        raise HTTPException(status_code=401, detail="Invalid authentication token")
-
-    exp = jwt_payload.get("exp")
-    if isinstance(exp, (int, float)) and exp < int(time.time()):
-        raise HTTPException(status_code=401, detail="Authentication token expired")
-    firebase_claim = jwt_payload.get("firebase")
-    if (
-        isinstance(firebase_claim, dict)
-        and firebase_claim.get("sign_in_provider") == "anonymous"
-    ):
-        raise HTTPException(status_code=401, detail="Anonymous sessions are not permitted")
+        raise HTTPException(status_code=401, detail="Invalid or unverified authentication token")
 
     jwt_email_raw = jwt_payload.get("email")
     jwt_email = jwt_email_raw.strip().lower() if isinstance(jwt_email_raw, str) else ""
@@ -664,7 +845,7 @@ def require_authenticated_scope(
             )
         return resolved
 
-    # 2b. Firebase-bound workspace user path
+    # 2b. Firebase-bound workspace user path — verified against target workspace DB membership
     raw_auth_slug = (request.headers.get("X-Tenant-Auth-Slug") or "").strip().lower()
     client_email = (request.headers.get("X-Client-Email") or "").strip().lower()
     if not raw_auth_slug or raw_auth_slug in ("all", PLATFORM_SLUG):
@@ -673,6 +854,13 @@ def require_authenticated_scope(
         raise HTTPException(status_code=403, detail="Token email does not match user identity")
 
     auth_tenant_slug = normalize_tenant_slug(raw_auth_slug)
+    membership = _lookup_verified_firebase_workspace_user(auth_tenant_slug, jwt_email)
+    if not membership:
+        raise HTTPException(status_code=403, detail="User is not an active member of this workspace")
+    _, member_status = membership
+    if member_status in ("suspended", "pending_approval", "disabled"):
+        raise HTTPException(status_code=403, detail="Account is not active")
+
     raw_requested = (
         tenant_slug
         if (tenant_slug is not None and tenant_slug.strip())
@@ -1306,6 +1494,14 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
                 "$15 - $35 / voiceover",
             ),
             (
+                "portfolio_synergy",
+                "Cross-Platform Portfolio Synergy & Bundle Diagnostics",
+                "تحليل التآزر والحزم التسويقية المشتركة",
+                0.0200,
+                5,
+                "$35 - $90 / report",
+            ),
+            (
                 "ai_copilot_turn",
                 "AI Copilot Strategy / Copywriting Turn",
                 "جولة كتابة واستشارة ذكية عبر المساعد",
@@ -1780,31 +1976,11 @@ def list_offers(
     scope: str | None = None,
     limit: int = 20,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenant_slug or tenantSlug, scope)
+    resolved_tenant = require_authenticated_scope(
+        request, tenant_slug or tenantSlug, scope, allow_all=False
+    )
     safe_limit = max(1, min(limit, 100))
     try:
-        if resolved_tenant == "all":
-            all_rows: list[tuple[Any, ...]] = []
-            for slug in _list_registered_tenant_slugs() + [PLATFORM_SLUG]:
-                try:
-                    with connect_tenant_db(slug) as conn:
-                        with conn.cursor() as cur:
-                            cur.execute(
-                                """
-                                SELECT id, company_name, contact_name, email, whatsapp, tenant_slug, currency, notes, created_at
-                                FROM eemp.price_offers
-                                WHERE tenant_slug = %s
-                                ORDER BY id DESC
-                                LIMIT %s;
-                                """,
-                                (slug, safe_limit),
-                            )
-                            all_rows.extend(cur.fetchall())
-                except Exception:
-                    continue
-            all_rows.sort(key=lambda r: r[8], reverse=True)
-            return [_serialize_offer(r) for r in all_rows[:safe_limit]]
-
         with connect_tenant_db(resolved_tenant) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -1870,32 +2046,25 @@ def get_offer(
     tenantSlug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenant_slug or tenantSlug, scope)
+    resolved_tenant = require_authenticated_scope(
+        request, tenant_slug or tenantSlug, scope, allow_all=False
+    )
     try:
-        slugs_to_search = (
-            _list_registered_tenant_slugs() + [PLATFORM_SLUG]
-            if resolved_tenant == "all"
-            else [resolved_tenant]
-        )
-        for slug in slugs_to_search:
-            try:
-                with connect_tenant_db(slug) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            SELECT id, company_name, contact_name, email, whatsapp, tenant_slug, currency, notes, created_at
-                            FROM eemp.price_offers
-                            WHERE id = %s AND tenant_slug = %s
-                            LIMIT 1;
-                            """,
-                            (offer_id, slug),
-                        )
-                        row = cur.fetchone()
-                        if row:
-                            return _serialize_offer(row)
-            except Exception:
-                continue
-        raise HTTPException(status_code=404, detail="Offer not found in tenant scope")
+        with connect_tenant_db(resolved_tenant) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, company_name, contact_name, email, whatsapp, tenant_slug, currency, notes, created_at
+                    FROM eemp.price_offers
+                    WHERE id = %s AND tenant_slug = %s
+                    LIMIT 1;
+                    """,
+                    (offer_id, resolved_tenant),
+                )
+                row = cur.fetchone()
+                if row:
+                    return _serialize_offer(row)
+        raise HTTPException(status_code=404, detail="Offer not found in workspace scope")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1910,28 +2079,21 @@ def delete_offer(
     tenantSlug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenant_slug or tenantSlug, scope)
+    resolved_tenant = require_authenticated_scope(
+        request, tenant_slug or tenantSlug, scope, allow_all=False
+    )
     try:
-        slugs_to_search = (
-            _list_registered_tenant_slugs() + [PLATFORM_SLUG]
-            if resolved_tenant == "all"
-            else [resolved_tenant]
-        )
-        for slug in slugs_to_search:
-            try:
-                with connect_tenant_db(slug) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "DELETE FROM eemp.price_offers WHERE id = %s AND tenant_slug = %s RETURNING id, tenant_slug;",
-                            (offer_id, slug),
-                        )
-                        deleted = cur.fetchone()
-                    if deleted:
-                        conn.commit()
-                        return {"ok": True, "deletedId": deleted[0], "tenant_slug": deleted[1]}
-            except Exception:
-                continue
-        raise HTTPException(status_code=404, detail="Offer not found in tenant scope")
+        with connect_tenant_db(resolved_tenant) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM eemp.price_offers WHERE id = %s AND tenant_slug = %s RETURNING id, tenant_slug;",
+                    (offer_id, resolved_tenant),
+                )
+                deleted = cur.fetchone()
+            if deleted:
+                conn.commit()
+                return {"ok": True, "deletedId": deleted[0], "tenant_slug": deleted[1]}
+        raise HTTPException(status_code=404, detail="Offer not found in workspace scope")
     except HTTPException:
         raise
     except Exception as exc:
@@ -2012,14 +2174,110 @@ def ops_overview(
     scope: str | None = None,
     rangeDays: int = 30,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    is_super = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+    resolved_tenant = require_authenticated_scope(
+        request,
+        tenantSlug or tenant_slug,
+        scope,
+        allow_all=is_super,
+    )
     safe_days = max(0, min(365, rangeDays))
     try:
-        slugs_to_query = (
-            [PLATFORM_SLUG] + _list_registered_tenant_slugs()
-            if resolved_tenant == "all"
-            else [resolved_tenant]
-        )
+        # Strict PII isolation: Platform Super Admin receives strictly aggregate telemetry counts (zero individual events/history/PII)
+        if is_super:
+            total_views = 0
+            unique_visitors = 0
+            total_duration = 0
+            total_conversions = 0
+            arabic_count = 0
+            by_tenant: list[dict[str, Any]] = []
+            for slug in [PLATFORM_SLUG] + _list_registered_tenant_slugs():
+                try:
+                    with connect_tenant_db(slug) as conn:
+                        with conn.cursor() as cur:
+                            if safe_days > 0:
+                                cur.execute(
+                                    """
+                                    SELECT COUNT(*), COUNT(DISTINCT session_id),
+                                           COALESCE(SUM(duration_sec), 0),
+                                           COALESCE(SUM(CASE WHEN converted THEN 1 ELSE 0 END), 0),
+                                           COALESCE(SUM(CASE WHEN locale = 'ar' THEN 1 ELSE 0 END), 0)
+                                    FROM eemp.visitor_events
+                                    WHERE tenant_slug = %s
+                                      AND created_at >= NOW() - (%s || ' days')::interval;
+                                    """,
+                                    (slug, str(safe_days)),
+                                )
+                            else:
+                                cur.execute(
+                                    """
+                                    SELECT COUNT(*), COUNT(DISTINCT session_id),
+                                           COALESCE(SUM(duration_sec), 0),
+                                           COALESCE(SUM(CASE WHEN converted THEN 1 ELSE 0 END), 0),
+                                           COALESCE(SUM(CASE WHEN locale = 'ar' THEN 1 ELSE 0 END), 0)
+                                    FROM eemp.visitor_events
+                                    WHERE tenant_slug = %s;
+                                    """,
+                                    (slug,),
+                                )
+                            agg = cur.fetchone()
+                            if agg and int(agg[0] or 0) > 0:
+                                v_cnt, u_cnt, d_sum, c_sum, a_sum = (
+                                    int(agg[0] or 0),
+                                    int(agg[1] or 0),
+                                    int(agg[2] or 0),
+                                    int(agg[3] or 0),
+                                    int(agg[4] or 0),
+                                )
+                                total_views += v_cnt
+                                unique_visitors += u_cnt
+                                total_duration += d_sum
+                                total_conversions += c_sum
+                                arabic_count += a_sum
+                                by_tenant.append(
+                                    {
+                                        "tenantSlug": slug,
+                                        "views": v_cnt,
+                                        "uniqueVisitors": u_cnt,
+                                        "conversions": c_sum,
+                                    }
+                                )
+                except Exception:
+                    continue
+            by_tenant.sort(key=lambda item: item["views"], reverse=True)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            return {
+                "tenantSlug": PLATFORM_SLUG,
+                "aggregateOnly": True,
+                "analytics": {
+                    "totalViews": total_views,
+                    "uniqueVisitors": unique_visitors,
+                    "avgDurationSec": round(total_duration / total_views) if total_views else 0,
+                    "conversionRatePct": round((total_conversions / total_views) * 100.0, 2) if total_views else 0.0,
+                    "totalConversions": total_conversions,
+                    "arabicSharePct": round((arabic_count / total_views) * 100.0, 1) if total_views else 0.0,
+                    "dailySeries": [],
+                    "topPages": [],
+                    "byDevice": [],
+                    "byCountry": [],
+                    "byReferrer": [],
+                    "byVisitorType": [],
+                    "byTenant": by_tenant,
+                    "recentEvents": [],
+                },
+                "history": [],
+                "backups": [],
+                "backupPolicies": [],
+                "templates": [],
+                "cleanerMeta": {
+                    "retentionDays": 7,
+                    "lastSweepAt": now_iso,
+                    "totalPurgedLastSweep": 0,
+                },
+                "updatedAtMs": int(time.time() * 1000),
+            }
+
+        slugs_to_query = [resolved_tenant]
         event_rows: list[tuple[Any, ...]] = []
         history_rows: list[tuple[Any, ...]] = []
         seen_dbs: set[str] = set()
@@ -2173,14 +2431,12 @@ def list_ops_history(
     scope: str | None = None,
     limit: int = 100,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    resolved_tenant = require_authenticated_scope(
+        request, tenantSlug or tenant_slug, scope, allow_all=False
+    )
     safe_limit = max(1, min(200, limit))
     try:
-        slugs_to_query = (
-            [PLATFORM_SLUG] + _list_registered_tenant_slugs()
-            if resolved_tenant == "all"
-            else [resolved_tenant]
-        )
+        slugs_to_query = [resolved_tenant]
         rows: list[tuple[Any, ...]] = []
         for slug in slugs_to_query:
             try:
@@ -2398,8 +2654,8 @@ def _build_platform_overview_snapshot(
             "subdomains": [
                 {
                     "hostname": f"app.{domain}",
-                    "roleEn": "Core SaaS Studio & Tenant Workspaces",
-                    "roleAr": "منصة الاستوديو ومساحات المنشآت",
+                    "roleEn": "Core SaaS Studio & Agency Workspaces",
+                    "roleAr": "منصة الاستوديو ومساحات الوكالات",
                     "ssl": "TLS 1.3 Active",
                 },
                 {
@@ -3148,8 +3404,18 @@ def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Failed to verify workspace role: {exc}") from exc
     else:
-        jwt_payload = _decode_jwt_payload_unverified(token) or {}
-        actor_email = str(jwt_payload.get("email") or actor_email).strip().lower()
+        jwt_payload = _verify_firebase_id_token(token)
+        if not jwt_payload:
+            raise HTTPException(status_code=401, detail="Invalid or unverified authentication token")
+        actor_email = str(jwt_payload.get("email") or "").strip().lower()
+        membership = _lookup_verified_firebase_workspace_user(resolved, actor_email)
+        if not membership:
+            raise HTTPException(status_code=403, detail="Workspace admin membership not found")
+        actor_role, member_status = membership
+        if member_status in ("suspended", "pending_approval", "disabled"):
+            raise HTTPException(status_code=403, detail="Account is not active")
+        if actor_role not in ("tenant_admin", "workspace_admin", "owner", "sales_manager", "strategist", "designer"):
+            raise HTTPException(status_code=403, detail="Workspace admin role required for this action")
     return resolved, actor_email, actor_role
 
 
@@ -5418,12 +5684,10 @@ def direct_overview(
     tenant_slug: str | None = None,
     scope: str | None = None,
 ):
-    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
-    slugs = (
-        _list_registered_tenant_slugs()
-        if resolved_tenant == "all"
-        else [resolved_tenant]
+    resolved_tenant = require_authenticated_scope(
+        request, tenantSlug or tenant_slug, scope, allow_all=False
     )
+    slugs = [resolved_tenant]
     customers: list[dict[str, Any]] = []
     requests_list: list[dict[str, Any]] = []
     for slug in slugs:
@@ -6759,102 +7023,96 @@ def portal_auth_logout_all(request: Request):
 
 @app.get("/api/portal-auth/admin/users")
 def portal_auth_admin_list_users(request: Request, tenantSlug: str | None = None):
-    if get_verified_admin_email(request) != PLATFORM_SUPER_ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Platform super-admin access required")
-    slugs = [normalize_tenant_slug(tenantSlug)] if tenantSlug else _list_registered_tenant_slugs()
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Platform Super Admin cannot access isolated workspace portal users or end-client PII",
+        )
+    resolved_slug = require_authenticated_scope(request, tenantSlug, allow_all=False)
+    resolved_slug, _, _ = _require_workspace_admin(request, resolved_slug)
     users: list[dict[str, Any]] = []
-    for slug in slugs:
-        if slug in (PLATFORM_SLUG, "all"):
-            continue
-        try:
-            with connect_tenant_db(slug) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f"""
-                        SELECT {PORTAL_USER_SELECT_COLS}
-                        FROM eemp.portal_users
-                        WHERE tenant_slug = %s
-                        ORDER BY created_at DESC
-                        LIMIT 200;
-                        """,
-                        (slug,),
-                    )
-                    users.extend(_serialize_portal_user(r) for r in cur.fetchall())
-        except Exception:
-            continue
-    return {"users": users}
+    with connect_tenant_db(resolved_slug) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {PORTAL_USER_SELECT_COLS}
+                FROM eemp.portal_users
+                WHERE tenant_slug = %s
+                ORDER BY created_at DESC
+                LIMIT 200;
+                """,
+                (resolved_slug,),
+            )
+            users.extend(_serialize_portal_user(r) for r in cur.fetchall())
+    return {"workspaceSlug": resolved_slug, "users": users}
 
 
 @app.patch("/api/portal-auth/admin/users/{user_id}/status")
 async def portal_auth_admin_update_status(user_id: str, request: Request):
-    if get_verified_admin_email(request) != PLATFORM_SUPER_ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Platform super-admin access required")
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Platform Super Admin cannot mutate isolated workspace portal users",
+        )
     body = await parse_optional_json(request)
     next_status = "suspended" if body.get("status") == "suspended" else "active"
     target_slug = _resolve_portal_request_tenant(request, body, require_explicit=False)
-    slugs = [target_slug] if target_slug else _list_registered_tenant_slugs()
-    for slug in slugs:
-        if not slug:
-            continue
-        try:
-            with connect_tenant_db(slug) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        f"""
-                        UPDATE eemp.portal_users
-                        SET status = %s, updated_at = NOW()
-                        WHERE id = %s
-                        RETURNING {PORTAL_USER_SELECT_COLS};
-                        """,
-                        (next_status, user_id),
-                    )
-                    row = cur.fetchone()
-                if row:
-                    conn.commit()
-                    return {"ok": True, "user": _serialize_portal_user(row)}
-        except Exception:
-            continue
+    resolved_slug = require_authenticated_scope(request, target_slug, allow_all=False)
+    resolved_slug, _, _ = _require_workspace_admin(request, resolved_slug)
+    with connect_tenant_db(resolved_slug) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                UPDATE eemp.portal_users
+                SET status = %s, updated_at = NOW()
+                WHERE id = %s AND tenant_slug = %s
+                RETURNING {PORTAL_USER_SELECT_COLS};
+                """,
+                (next_status, user_id, resolved_slug),
+            )
+            row = cur.fetchone()
+        if row:
+            conn.commit()
+            return {"ok": True, "user": _serialize_portal_user(row)}
     return _portal_error(404, "Portal user not found.")
 
 
 @app.post("/api/portal-auth/admin/users/{user_id}/recovery-code")
 async def portal_auth_admin_recovery_code(user_id: str, request: Request):
-    if get_verified_admin_email(request) != PLATFORM_SUPER_ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Platform super-admin access required")
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Platform Super Admin cannot issue recovery codes for isolated workspace users",
+        )
     body = await parse_optional_json(request)
     target_slug = _resolve_portal_request_tenant(request, body, require_explicit=False)
-    slugs = [target_slug] if target_slug else _list_registered_tenant_slugs()
+    resolved_slug = require_authenticated_scope(request, target_slug, allow_all=False)
+    resolved_slug, _, _ = _require_workspace_admin(request, resolved_slug)
     raw_code = f"REC-{secrets.token_hex(3).upper()}"
     code_hash = _hash_salted_pair(raw_code)
     expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
-    for slug in slugs:
-        if not slug:
-            continue
-        try:
-            with connect_tenant_db(slug) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        UPDATE eemp.portal_users
-                        SET recovery_code_hash = %s,
-                            recovery_code_expires_at = %s,
-                            updated_at = NOW()
-                        WHERE id = %s
-                        RETURNING id, tenant_slug;
-                        """,
-                        (code_hash, expires_at, user_id),
-                    )
-                    row = cur.fetchone()
-                if row:
-                    conn.commit()
-                    return {
-                        "ok": True,
-                        "recoveryCode": raw_code,
-                        "expiresAt": expires_at.isoformat(),
-                        "tenantSlug": row[1],
-                    }
-        except Exception:
-            continue
+    with connect_tenant_db(resolved_slug) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE eemp.portal_users
+                SET recovery_code_hash = %s,
+                    recovery_code_expires_at = %s,
+                    updated_at = NOW()
+                WHERE id = %s AND tenant_slug = %s
+                RETURNING id, tenant_slug;
+                """,
+                (code_hash, expires_at, user_id, resolved_slug),
+            )
+            row = cur.fetchone()
+        if row:
+            conn.commit()
+            return {
+                "ok": True,
+                "recoveryCode": raw_code,
+                "expiresAt": expires_at.isoformat(),
+                "workspaceSlug": row[1],
+            }
     return _portal_error(404, "Portal user not found.")
 
 
@@ -6968,10 +7226,23 @@ def _detect_page_language(html_lang: str, sample_text: str) -> str:
 
 @app.post("/api/inspect-site")
 async def inspect_site(request: Request):
-    require_authenticated_scope(request)
     body = await parse_optional_json(request)
+    raw_slug = body.get("workspaceSlug") or body.get("productionSlug") or body.get("tenantSlug")
+    resolved_slug = require_authenticated_scope(
+        request,
+        raw_slug if isinstance(raw_slug, str) else None,
+        allow_all=False,
+    )
     raw_url = body.get("url") if isinstance(body.get("url"), str) else ""
     url = _validate_public_http_url(raw_url)
+    actor_email = (
+        get_verified_admin_email(request)
+        or (request.headers.get("X-Client-Email") or "").strip().lower()
+        or "workspace@marketing-ye.online"
+    )
+    customer_id = _clean_str(body.get("customerId") or body.get("clientId"), "", 80)
+    reservation = _reserve_ai_credits(resolved_slug, "url_audit", actor_email, client_id=customer_id)
+    credit_usage = None
     has_ssl = url.lower().startswith("https://")
     audited_at = datetime.now(timezone.utc).isoformat()
     started = time.perf_counter()
@@ -6993,68 +7264,75 @@ async def inspect_site(request: Request):
     note: str | None = None
 
     try:
-        with urllib.request.urlopen(req, timeout=5, context=ssl_ctx) as resp:
-            http_status = int(getattr(resp, "status", 200))
+        try:
+            with urllib.request.urlopen(req, timeout=5, context=ssl_ctx) as resp:
+                http_status = int(getattr(resp, "status", 200))
+                reachable = 200 <= http_status < 400
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+                raw_bytes = resp.read(262_144)
+        except urllib.error.HTTPError as err:
+            http_status = int(err.code)
             reachable = 200 <= http_status < 400
-            content_type = (resp.headers.get("Content-Type") or "").lower()
-            raw_bytes = resp.read(262_144)
-    except urllib.error.HTTPError as err:
-        http_status = int(err.code)
-        reachable = 200 <= http_status < 400
-        content_type = (err.headers.get("Content-Type") or "").lower() if err.headers else ""
-        try:
-            raw_bytes = err.read(65_536)
-        except Exception:
-            raw_bytes = b""
-        note = f"HTTP {http_status} returned by remote host"
+            content_type = (err.headers.get("Content-Type") or "").lower() if err.headers else ""
+            try:
+                raw_bytes = err.read(65_536)
+            except Exception:
+                raw_bytes = b""
+            note = f"HTTP {http_status} returned by remote host"
+        except Exception as exc:
+            note = str(exc)[:220]
+
+        response_time_ms = int(round((time.perf_counter() - started) * 1000))
+
+        page_title = ""
+        meta_description = ""
+        has_open_graph = False
+        headings: list[str] = []
+        text_snippet = ""
+        detected_language = "unknown"
+
+        if raw_bytes and ("html" in content_type or not content_type or b"<html" in raw_bytes[:512].lower()):
+            html_text = raw_bytes.decode("utf-8", errors="ignore")
+            parser = _SiteMetaParser()
+            try:
+                parser.feed(html_text)
+            except Exception:
+                pass
+            page_title = " ".join("".join(parser.title_parts).split())[:180]
+            meta_description = parser.meta_description
+            has_open_graph = parser.has_open_graph
+            headings = parser.headings
+            text_snippet = " ".join(parser.text_parts)[:280]
+            detected_language = _detect_page_language(
+                parser.html_lang,
+                f"{page_title} {meta_description} {' '.join(headings)} {text_snippet}",
+            )
+
+        audit: dict[str, Any] = {
+            "url": url,
+            "reachable": reachable,
+            "httpStatus": http_status,
+            "responseTimeMs": response_time_ms,
+            "pageTitle": page_title,
+            "metaDescription": meta_description,
+            "detectedLanguage": detected_language,
+            "headings": headings,
+            "textSnippet": text_snippet,
+            "hasSsl": has_ssl,
+            "hasMetaDescription": bool(meta_description),
+            "hasOpenGraph": has_open_graph,
+            "auditedAt": audited_at,
+        }
+        if note:
+            audit["note"] = note
+
+        if reservation and not reservation.get("exempt"):
+            credit_usage = _settle_ai_reservation(reservation["reservationId"], reason="url_audit_completed")
+        return {"audit": audit, "creditUsage": credit_usage}
     except Exception as exc:
-        note = str(exc)[:220]
-
-    response_time_ms = int(round((time.perf_counter() - started) * 1000))
-
-    page_title = ""
-    meta_description = ""
-    has_open_graph = False
-    headings: list[str] = []
-    text_snippet = ""
-    detected_language = "unknown"
-
-    if raw_bytes and ("html" in content_type or not content_type or b"<html" in raw_bytes[:512].lower()):
-        html_text = raw_bytes.decode("utf-8", errors="ignore")
-        parser = _SiteMetaParser()
-        try:
-            parser.feed(html_text)
-        except Exception:
-            pass
-        page_title = " ".join("".join(parser.title_parts).split())[:180]
-        meta_description = parser.meta_description
-        has_open_graph = parser.has_open_graph
-        headings = parser.headings
-        text_snippet = " ".join(parser.text_parts)[:280]
-        detected_language = _detect_page_language(
-            parser.html_lang,
-            f"{page_title} {meta_description} {' '.join(headings)} {text_snippet}",
-        )
-
-    audit: dict[str, Any] = {
-        "url": url,
-        "reachable": reachable,
-        "httpStatus": http_status,
-        "responseTimeMs": response_time_ms,
-        "pageTitle": page_title,
-        "metaDescription": meta_description,
-        "detectedLanguage": detected_language,
-        "headings": headings,
-        "textSnippet": text_snippet,
-        "hasSsl": has_ssl,
-        "hasMetaDescription": bool(meta_description),
-        "hasOpenGraph": has_open_graph,
-        "auditedAt": audited_at,
-    }
-    if note:
-        audit["note"] = note
-
-    return {"audit": audit}
+        if reservation and not reservation.get("exempt"):
+            _refund_ai_reservation(reservation["reservationId"], reason=f"url_audit_error:{type(exc).__name__}")
+        raise
 
 
 def _build_deterministic_synergy_report(productions: list[dict[str, str]]) -> dict[str, Any]:
@@ -7241,33 +7519,47 @@ def _try_gemini_synergy_report(productions: list[dict[str, str]]) -> dict[str, A
 
 @app.post("/api/portfolio-synergy")
 async def portfolio_synergy(request: Request):
-    resolved_tenant = require_authenticated_scope(request)
     body = await parse_optional_json(request)
-    credit_usage = _consume_ai_credits(
+    raw_slug = body.get("workspaceSlug") or body.get("productionSlug") or body.get("tenantSlug")
+    resolved_tenant = require_authenticated_scope(
         request,
-        resolved_tenant,
-        "portfolio_synergy",
-        customer_id=_clean_str(body.get("customerId"), "", 80),
+        raw_slug if isinstance(raw_slug, str) else None,
+        allow_all=False,
     )
-    raw_prods = body.get("productions")
-    cleaned_prods: list[dict[str, str]] = []
-    if isinstance(raw_prods, list):
-        for item in raw_prods[:20]:
-            if isinstance(item, dict):
-                name_en = _clean_str(item.get("nameEn") or item.get("name"), "", 120)
-                if not name_en:
-                    continue
-                cleaned_prods.append(
-                    {
-                        "nameEn": name_en,
-                        "url": _clean_str(item.get("url"), "", 240),
-                        "sectorEn": _clean_str(item.get("sectorEn") or item.get("sector"), "Digital Platform", 120),
-                        "summaryEn": _clean_str(item.get("summaryEn") or item.get("summary"), "", 320),
-                    }
-                )
+    actor_email = (
+        get_verified_admin_email(request)
+        or (request.headers.get("X-Client-Email") or "").strip().lower()
+        or "workspace@marketing-ye.online"
+    )
+    customer_id = _clean_str(body.get("customerId") or body.get("clientId"), "", 80)
+    reservation = _reserve_ai_credits(resolved_tenant, "portfolio_synergy", actor_email, client_id=customer_id)
+    credit_usage = None
+    try:
+        raw_prods = body.get("productions")
+        cleaned_prods: list[dict[str, str]] = []
+        if isinstance(raw_prods, list):
+            for item in raw_prods[:20]:
+                if isinstance(item, dict):
+                    name_en = _clean_str(item.get("nameEn") or item.get("name"), "", 120)
+                    if not name_en:
+                        continue
+                    cleaned_prods.append(
+                        {
+                            "nameEn": name_en,
+                            "url": _clean_str(item.get("url"), "", 240),
+                            "sectorEn": _clean_str(item.get("sectorEn") or item.get("sector"), "Digital Platform", 120),
+                            "summaryEn": _clean_str(item.get("summaryEn") or item.get("summary"), "", 320),
+                        }
+                    )
 
-    report = _try_gemini_synergy_report(cleaned_prods) or _build_deterministic_synergy_report(cleaned_prods)
-    return {"report": report, "creditUsage": credit_usage}
+        report = _try_gemini_synergy_report(cleaned_prods) or _build_deterministic_synergy_report(cleaned_prods)
+        if reservation and not reservation.get("exempt"):
+            credit_usage = _settle_ai_reservation(reservation["reservationId"], reason="portfolio_synergy_completed")
+        return {"report": report, "creditUsage": credit_usage}
+    except Exception as exc:
+        if reservation and not reservation.get("exempt"):
+            _refund_ai_reservation(reservation["reservationId"], reason=f"portfolio_synergy_error:{type(exc).__name__}")
+        raise
 
 _CONCIERGE_VALID_SUBAGENTS = {
     "concierge_guide",
@@ -7688,66 +7980,14 @@ _EEMP_FIREBASE_VERIFIED_CACHE: dict[str, tuple[str, float]] = {}
 
 
 def _verify_eemp_firebase_super_admin(token: str) -> bool:
-    """Cryptographically verifies a Firebase RS256 ID token for Super Admin (never accepts unsigned/forged JWTs)."""
-    if not token or token.count(".") != 2:
+    """Cryptographically verifies a Firebase RS256 ID token for Super Admin via Google JWKS."""
+    payload = _verify_firebase_id_token(token)
+    if not payload:
         return False
-    parts = token.split(".")
-    try:
-        hdr_pad = parts[0] + "=" * (-len(parts[0]) % 4)
-        hdr = json.loads(base64.urlsafe_b64decode(hdr_pad).decode("utf-8"))
-        if not isinstance(hdr, dict) or hdr.get("alg") != "RS256" or not hdr.get("kid"):
-            return False
-        payload = _decode_jwt_payload_unverified(token)
-        if not payload:
-            return False
-        now = int(time.time())
-        exp = payload.get("exp")
-        if not isinstance(exp, (int, float)) or exp <= now:
-            return False
-        email = str(payload.get("email") or "").strip().lower()
-        if email != PLATFORM_SUPER_ADMIN_EMAIL:
-            return False
-        if isinstance(payload.get("firebase"), dict) and payload["firebase"].get("sign_in_provider") == "anonymous":
-            return False
-        # Require non-trivial RS256 signature (>= 128 bytes base64url)
-        if len(parts[2]) < 128:
-            return False
-
-        tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        cached = _EEMP_FIREBASE_VERIFIED_CACHE.get(tok_hash)
-        if cached and cached[1] > time.time():
-            return cached[0] == PLATFORM_SUPER_ADMIN_EMAIL
-
-        cfg_path = Path(__file__).resolve().parent / "firebase-applet-config.json"
-        fb_api_key = ""
-        fb_project_id = ""
-        if cfg_path.exists():
-            fb_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            fb_api_key = str(fb_cfg.get("apiKey") or "").strip()
-            fb_project_id = str(fb_cfg.get("projectId") or "").strip()
-        if fb_project_id and payload.get("aud") != fb_project_id:
-            return False
-        if not fb_api_key:
-            return False
-
-        verify_req = urllib.request.Request(
-            f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={fb_api_key}",
-            data=json.dumps({"idToken": token}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(verify_req, timeout=8) as resp:
-            vdata = json.loads(resp.read().decode("utf-8"))
-        users = vdata.get("users") if isinstance(vdata, dict) else None
-        if not isinstance(users, list) or not users:
-            return False
-        verified_email = str(users[0].get("email") or "").strip().lower()
-        if verified_email == PLATFORM_SUPER_ADMIN_EMAIL:
-            _EEMP_FIREBASE_VERIFIED_CACHE[tok_hash] = (verified_email, min(time.time() + 60.0, float(exp)))
-            return True
+    if payload.get("email_verified") is not True:
         return False
-    except Exception:
-        return False
+    email = str(payload.get("email") or "").strip().lower()
+    return email == PLATFORM_SUPER_ADMIN_EMAIL
 
 
 def _resolve_eemp_context_envelope(
@@ -8540,13 +8780,6 @@ async def ai_concierge_chat(request: Request):
 
 @app.post("/api/ai/concierge-tts")
 async def ai_concierge_tts(request: Request):
-    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
-        return JSONResponse(
-            status_code=503,
-            content={"error": "Neural TTS is not configured on the server."},
-        )
-
     b = await parse_optional_json(request)
     if not isinstance(b, dict):
         b = {}
@@ -8554,6 +8787,49 @@ async def ai_concierge_tts(request: Request):
     text = _strip_markdown_for_speech(_clean_str(b.get("text"), "", 950))
     if not text:
         return JSONResponse(status_code=400, content={"error": "Text is required for voice synthesis."})
+
+    # Prepaid 402 AI-API gate for non-exempt agency workspaces (flagship eemp / public visitor landing remain exempt)
+    token = _extract_bearer_token(request)
+    hint_slug = (
+        b.get("workspaceSlug")
+        or b.get("tenantSlug")
+        or request.headers.get("X-Workspace-Slug")
+        or request.headers.get("X-Tenant-Slug")
+        or request.headers.get("X-Tenant-Auth-Slug")
+    )
+    host_slug = _eemp_host_slug(request, str(hint_slug) if isinstance(hint_slug, str) else None)
+    tts_agency_slug = ""
+    actor_email = (request.headers.get("X-Client-Email") or "").strip().lower() or "workspace@marketing-ye.online"
+    if token:
+        if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+            tts_agency_slug = PLATFORM_SLUG
+            actor_email = PLATFORM_SUPER_ADMIN_EMAIL
+        else:
+            tts_agency_slug = require_authenticated_scope(
+                request,
+                str(hint_slug) if isinstance(hint_slug, str) else None,
+                allow_all=False,
+            )
+    elif host_slug and host_slug not in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG, "eemp_direct_provider", "platform", "default"):
+        tts_agency_slug = normalize_tenant_slug(host_slug)
+
+    reservation: dict[str, Any] | None = None
+    if tts_agency_slug and tts_agency_slug not in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG, "eemp_direct_provider"):
+        reservation = _reserve_ai_credits(
+            tts_agency_slug,
+            "audio_tts_gen",
+            actor_email,
+            client_id=_clean_str(b.get("customerId") or b.get("clientId"), "", 80),
+        )
+
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        if reservation and not reservation.get("exempt"):
+            _refund_ai_reservation(reservation["reservationId"], reason="tts_not_configured")
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Neural TTS is not configured on the server."},
+        )
 
     voice = _clean_str(b.get("voice"), "Kore", 24)
     if voice not in ("Kore", "Zephyr", "Puck", "Charon", "Fenrir"):
@@ -8608,6 +8884,8 @@ async def ai_concierge_tts(request: Request):
         parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
         inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
         if not inline or not inline.get("data"):
+            if reservation and not reservation.get("exempt"):
+                _refund_ai_reservation(reservation["reservationId"], reason="tts_empty_audio")
             return JSONResponse(status_code=502, content={"error": "Neural TTS returned empty audio."})
 
         mime_type = str(inline.get("mimeType") or "audio/L16;codec=pcm;rate=24000")
@@ -8623,6 +8901,10 @@ async def ai_concierge_tts(request: Request):
             audio_b64 = raw_b64
             out_mime = mime_type.split(";")[0].strip() or "audio/mpeg"
 
+        credit_usage = None
+        if reservation and not reservation.get("exempt"):
+            credit_usage = _settle_ai_reservation(reservation["reservationId"], reason="audio_tts_generated")
+
         return {
             "audioDataUrl": f"data:{out_mime};base64,{audio_b64}",
             "mimeType": out_mime,
@@ -8630,8 +8912,11 @@ async def ai_concierge_tts(request: Request):
             "accent": accent,
             "locale": locale,
             "provider": "gemini-tts",
+            **({"creditUsage": credit_usage} if credit_usage else {}),
         }
     except Exception:
+        if reservation and not reservation.get("exempt"):
+            _refund_ai_reservation(reservation["reservationId"], reason="tts_upstream_error")
         return JSONResponse(
             status_code=502,
             content={"error": "Neural TTS temporarily unavailable."},
@@ -8641,189 +8926,201 @@ async def ai_concierge_tts(request: Request):
 @app.post("/api/generate-plan")
 async def generate_plan(request: Request):
     import datetime as _dt
-    b = await request.json()
+    b = await parse_optional_json(request)
     if not isinstance(b, dict):
         b = {}
-    req_slug = (
-        request.headers.get("X-Tenant-Auth-Slug")
-        or request.headers.get("X-Tenant-Slug")
-        or b.get("workspaceSlug")
+    raw_req_slug = (
+        b.get("workspaceSlug")
         or b.get("productionSlug")
+        or b.get("tenantSlug")
+        or request.headers.get("X-Workspace-Slug")
+        or request.headers.get("X-Tenant-Slug")
+        or request.headers.get("X-Tenant-Auth-Slug")
     )
-    norm_slug = normalize_tenant_slug(str(req_slug)) if req_slug else ""
+    resolved_slug = require_authenticated_scope(
+        request,
+        str(raw_req_slug) if isinstance(raw_req_slug, str) else None,
+        allow_all=False,
+    )
     actor_email = (
         get_verified_admin_email(request)
         or (request.headers.get("X-Client-Email") or "").strip().lower()
         or "workspace@marketing-ye.online"
     )
     customer_id = _clean_str(b.get("customerId") or b.get("clientId"), "", 80)
-    reservation: dict[str, Any] | None = None
-    if norm_slug and norm_slug not in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG, "eemp_direct_provider"):
-        reservation = _reserve_ai_credits(norm_slug, "campaign_plan", actor_email, client_id=customer_id)
+    reservation = _reserve_ai_credits(resolved_slug, "campaign_plan", actor_email, client_id=customer_id)
     credit_usage = None
-    ne = str(b.get("productionNameEn") or "Live Platform")
-    na = str(b.get("productionNameAr") or ne)
-    pu = str(b.get("productionUrl") or "")
-    gl = str(b.get("campaignGoal") or "B2B Lead Generation")
-    bg_raw = b.get("monthlyBudgetUsd")
+    settled_or_refunded = False
     try:
-        bg_num = float(bg_raw) if bg_raw is not None else 1500.0
-    except Exception:
-        bg_num = 1500.0
-    bg = str(int(bg_num) if bg_num.is_integer() else bg_num)
-    dy_raw = b.get("timeframeDays")
-    try:
-        dy_num = int(dy_raw) if dy_raw is not None else 90
-    except Exception:
-        dy_num = 90
-    dy = str(dy_num)
-    mkts = b.get("targetMarkets") or []
-    ms = (", ".join(str(x) for x in mkts) if isinstance(mkts, list) else str(mkts)) or "core markets"
-    la = b.get("liveAudit") or {
-        "url": pu,
-        "reachable": True,
-        "httpStatus": 200,
-        "responseTimeMs": 120,
-        "hasSsl": pu.startswith("https://"),
-        "hasMetaDescription": True,
-        "hasOpenGraph": True,
-        "auditedAt": _dt.datetime.utcnow().isoformat() + "Z",
-    }
-    nl = chr(10)
-    sm = f"- Launch bilingual campaigns for {ne} in {ms}.{nl}- Allocate ${bg}/mo for {gl}.{nl}- Track weekly KPIs over {dy} days."
-    sm_ar = f"خطة تسويقية ثنائية اللغة لمنصة {na} لمدة {dy} يوماً بميزانية ${bg}/شهرياً لهدف {gl}."
-    plan_content = {
-        "executiveSummary": {"en": sm, "ar": sm_ar},
-        "positioningStatement": {
-            "en": f"{ne} delivers high-trust {gl} across {ms}.",
-            "ar": f"تقدم {na} حلولاً متكاملة لتحقيق {gl} في {ms}.",
-        },
-        "uniqueValueProps": [
-            {
-                "en": f"Bilingual execution tailored for {ms}",
-                "ar": f"تنفيذ ثنائي اللغة مخصص لأسواق {ms}",
-            }
-        ],
-        "siteAuditFindings": [
-            {
-                "area": "technical",
-                "status": "pass",
-                "findingEn": "HTTPS and core web metadata verified.",
-                "findingAr": "تم التحقق من HTTPS والبيانات الوصفية للموقع.",
-                "recommendationEn": "Maintain fast response times and structured landing pages.",
-                "recommendationAr": "الحفاظ على سرعة الاستجابة وصفحات الهبوط الواضحة.",
-            }
-        ],
-        "icpPersonas": [
-            {
-                "nameEn": "Operations & Growth Decision Maker",
-                "nameAr": "صانع قرار التشغيل والنمو",
-                "roleEn": "Founder / Director",
-                "roleAr": "مؤسس / مدير",
-                "painPointsEn": [f"Inconsistent lead flow for {gl}", "Manual follow-up delays"],
-                "painPointsAr": [f"عدم انتظام العملاء المحتملين لهدف {gl}", "تأخر المتابعة اليدوية"],
-                "goalsEn": [f"Achieve measurable {gl} within {dy} days"],
-                "goalsAr": [f"تحقيق نتائج قابلة للقياس لهدف {gl} خلال {dy} يوماً"],
-            }
-        ],
-        "channelStrategy": [
-            {
-                "channel": "WhatsApp",
-                "roleEn": "Direct lead qualification and instant follow-up",
-                "roleAr": "تأهيل العملاء المحتملين والتواصل الفوري عبر واتساب",
-                "budgetSharePercent": 40,
-                "primaryMetric": "Qualified Leads",
+        ne = str(b.get("productionNameEn") or "Live Platform")
+        na = str(b.get("productionNameAr") or ne)
+        pu = str(b.get("productionUrl") or "")
+        gl = str(b.get("campaignGoal") or "B2B Lead Generation")
+        bg_raw = b.get("monthlyBudgetUsd")
+        try:
+            bg_num = float(bg_raw) if bg_raw is not None else 1500.0
+        except Exception:
+            bg_num = 1500.0
+        bg = str(int(bg_num) if bg_num.is_integer() else bg_num)
+        dy_raw = b.get("timeframeDays")
+        try:
+            dy_num = int(dy_raw) if dy_raw is not None else 90
+        except Exception:
+            dy_num = 90
+        dy = str(dy_num)
+        mkts = b.get("targetMarkets") or []
+        ms = (", ".join(str(x) for x in mkts) if isinstance(mkts, list) else str(mkts)) or "core markets"
+        la = b.get("liveAudit") or {
+            "url": pu,
+            "reachable": True,
+            "httpStatus": 200,
+            "responseTimeMs": 120,
+            "hasSsl": pu.startswith("https://"),
+            "hasMetaDescription": True,
+            "hasOpenGraph": True,
+            "auditedAt": _dt.datetime.utcnow().isoformat() + "Z",
+        }
+        nl = chr(10)
+        sm = f"- Launch bilingual campaigns for {ne} in {ms}.{nl}- Allocate ${bg}/mo for {gl}.{nl}- Track weekly KPIs over {dy} days."
+        sm_ar = f"خطة تسويقية ثنائية اللغة لمنصة {na} لمدة {dy} يوماً بميزانية ${bg}/شهرياً لهدف {gl}."
+        plan_content = {
+            "executiveSummary": {"en": sm, "ar": sm_ar},
+            "positioningStatement": {
+                "en": f"{ne} delivers high-trust {gl} across {ms}.",
+                "ar": f"تقدم {na} حلولاً متكاملة لتحقيق {gl} في {ms}.",
             },
-            {
-                "channel": "Paid Social",
-                "roleEn": "Targeted bilingual awareness and conversion campaigns",
-                "roleAr": "حملات إعلانية مستهدفة ثنائية اللغة للتحويل",
-                "budgetSharePercent": 60,
-                "primaryMetric": "CPL / ROAS",
-            },
-        ],
-        "contentCalendar": [
-            {
-                "week": 1,
-                "themeEn": f"Launch & Positioning for {ne}",
-                "themeAr": f"الإطلاق والتموضع لمنصة {na}",
-                "deliverablesEn": ["Core landing offer", "Bilingual ad set v1"],
-                "deliverablesAr": ["عرض الإطلاق الأساسي", "مجموعة إعلانات ثنائية اللغة"],
-            }
-        ],
-        "whatsappScripts": [
-            {
-                "stage": "Initial Outreach",
-                "messageEn": f"Hi! Saw your interest in {ne}. Ready to share how we help with {gl}?",
-                "messageAr": f"مرحباً! يسعدنا مشاركة تفاصيل {na} وكيف نساعد في {gl}.",
-            }
-        ],
-        "adCopies": [
-            {
-                "platform": "Meta & WhatsApp",
-                "angle": gl,
-                "headlineEn": f"{ne} — {gl}",
-                "headlineAr": f"{na} — {gl}",
-                "primaryTextEn": sm,
-                "primaryTextAr": sm_ar,
-                "ctaEn": "Get Started",
-                "ctaAr": "ابدأ الآن",
-            }
-        ],
-        "videoHooks": [
-            {
-                "durationSec": 15,
-                "hookEn": f"How {ne} scales {gl} in {ms}",
-                "hookAr": f"كيف تعزز {na} نتائج {gl} في {ms}",
-                "visualCueEn": "Clean UI walkthrough with bold bilingual captions",
-                "visualCueAr": "استعراض سريع للواجهة مع نصوص ثنائية اللغة واضحة",
-            }
-        ],
-        "budgetAllocation": [
-            {
-                "category": {
-                    "en": "Campaign Media & Creative",
-                    "ar": "الإعلانات والإنتاج الإبداعي",
+            "uniqueValueProps": [
+                {
+                    "en": f"Bilingual execution tailored for {ms}",
+                    "ar": f"تنفيذ ثنائي اللغة مخصص لأسواق {ms}",
+                }
+            ],
+            "siteAuditFindings": [
+                {
+                    "area": "technical",
+                    "status": "pass",
+                    "findingEn": "HTTPS and core web metadata verified.",
+                    "findingAr": "تم التحقق من HTTPS والبيانات الوصفية للموقع.",
+                    "recommendationEn": "Maintain fast response times and structured landing pages.",
+                    "recommendationAr": "الحفاظ على سرعة الاستجابة وصفحات الهبوط الواضحة.",
+                }
+            ],
+            "icpPersonas": [
+                {
+                    "nameEn": "Operations & Growth Decision Maker",
+                    "nameAr": "صانع قرار التشغيل والنمو",
+                    "roleEn": "Founder / Director",
+                    "roleAr": "مؤسس / مدير",
+                    "painPointsEn": [f"Inconsistent lead flow for {gl}", "Manual follow-up delays"],
+                    "painPointsAr": [f"عدم انتظام العملاء المحتملين لهدف {gl}", "تأخر المتابعة اليدوية"],
+                    "goalsEn": [f"Achieve measurable {gl} within {dy} days"],
+                    "goalsAr": [f"تحقيق نتائج قابلة للقياس لهدف {gl} خلال {dy} يوماً"],
+                }
+            ],
+            "channelStrategy": [
+                {
+                    "channel": "WhatsApp",
+                    "roleEn": "Direct lead qualification and instant follow-up",
+                    "roleAr": "تأهيل العملاء المحتملين والتواصل الفوري عبر واتساب",
+                    "budgetSharePercent": 40,
+                    "primaryMetric": "Qualified Leads",
                 },
-                "percent": 100,
-                "amountUsd": bg_num,
-                "rationale": {
-                    "en": f"Focused ${bg}/mo allocation across {ms} for {gl}.",
-                    "ar": f"تخصيص ${bg}/شهرياً في {ms} لتحقيق هدف {gl}.",
+                {
+                    "channel": "Paid Social",
+                    "roleEn": "Targeted bilingual awareness and conversion campaigns",
+                    "roleAr": "حملات إعلانية مستهدفة ثنائية اللغة للتحويل",
+                    "budgetSharePercent": 60,
+                    "primaryMetric": "CPL / ROAS",
                 },
-            }
-        ],
-        "kpiTargets": [
-            {
-                "metric": {
-                    "en": "Qualified Inquiries",
-                    "ar": "الاستفسارات المؤهلة",
-                },
-                "targetValue": "30+ / mo",
-                "timeframe": f"{dy} days",
-                "measurement": {
-                    "en": "Tracked weekly via form submissions, demo bookings, and WhatsApp leads.",
-                    "ar": "يُقاس أسبوعياً عبر النماذج وحجوزات العروض ورسائل واتساب المؤهلة.",
-                },
-            }
-        ],
-    }
-    if b.get("simulateFailure"):
+            ],
+            "contentCalendar": [
+                {
+                    "week": 1,
+                    "themeEn": f"Launch & Positioning for {ne}",
+                    "themeAr": f"الإطلاق والتموضع لمنصة {na}",
+                    "deliverablesEn": ["Core landing offer", "Bilingual ad set v1"],
+                    "deliverablesAr": ["عرض الإطلاق الأساسي", "مجموعة إعلانات ثنائية اللغة"],
+                }
+            ],
+            "whatsappScripts": [
+                {
+                    "stage": "Initial Outreach",
+                    "messageEn": f"Hi! Saw your interest in {ne}. Ready to share how we help with {gl}?",
+                    "messageAr": f"مرحباً! يسعدنا مشاركة تفاصيل {na} وكيف نساعد في {gl}.",
+                }
+            ],
+            "adCopies": [
+                {
+                    "platform": "Meta & WhatsApp",
+                    "angle": gl,
+                    "headlineEn": f"{ne} — {gl}",
+                    "headlineAr": f"{na} — {gl}",
+                    "primaryTextEn": sm,
+                    "primaryTextAr": sm_ar,
+                    "ctaEn": "Get Started",
+                    "ctaAr": "ابدأ الآن",
+                }
+            ],
+            "videoHooks": [
+                {
+                    "durationSec": 15,
+                    "hookEn": f"How {ne} scales {gl} in {ms}",
+                    "hookAr": f"كيف تعزز {na} نتائج {gl} في {ms}",
+                    "visualCueEn": "Clean UI walkthrough with bold bilingual captions",
+                    "visualCueAr": "استعراض سريع للواجهة مع نصوص ثنائية اللغة واضحة",
+                }
+            ],
+            "budgetAllocation": [
+                {
+                    "category": {
+                        "en": "Campaign Media & Creative",
+                        "ar": "الإعلانات والإنتاج الإبداعي",
+                    },
+                    "percent": 100,
+                    "amountUsd": bg_num,
+                    "rationale": {
+                        "en": f"Focused ${bg}/mo allocation across {ms} for {gl}.",
+                        "ar": f"تخصيص ${bg}/شهرياً في {ms} لتحقيق هدف {gl}.",
+                    },
+                }
+            ],
+            "kpiTargets": [
+                {
+                    "metric": {
+                        "en": "Qualified Inquiries",
+                        "ar": "الاستفسارات المؤهلة",
+                    },
+                    "targetValue": "30+ / mo",
+                    "timeframe": f"{dy} days",
+                    "measurement": {
+                        "en": "Tracked weekly via form submissions, demo bookings, and WhatsApp leads.",
+                        "ar": "يُقاس أسبوعياً عبر النماذج وحجوزات العروض ورسائل واتساب المؤهلة.",
+                    },
+                }
+            ],
+        }
+        if b.get("simulateFailure"):
+            if reservation and not reservation.get("exempt"):
+                _refund_ai_reservation(reservation["reservationId"], reason="simulated_generation_failure")
+                settled_or_refunded = True
+            raise HTTPException(status_code=503, detail="Simulated AI generation failure — reserved credits refunded.")
         if reservation and not reservation.get("exempt"):
-            _refund_ai_reservation(reservation["reservationId"], reason="simulated_generation_failure")
-        raise HTTPException(status_code=503, detail="Simulated AI generation failure — reserved credits refunded.")
-    if reservation and not reservation.get("exempt"):
-        credit_usage = _settle_ai_reservation(reservation["reservationId"], reason="campaign_plan_generated")
-    return {
-        "titleEn": f"{ne} - {dy}-Day {gl} Plan (${bg}/mo)",
-        "titleAr": f"{na} - خطة {dy} يوماً ({gl}) بميزانية ${bg}/شهرياً",
-        "liveAudit": la,
-        "summaryEn": sm,
-        "summaryAr": sm_ar,
-        "planContent": plan_content,
-        "creditUsage": credit_usage,
-        "generatedAt": _dt.datetime.utcnow().isoformat() + "Z",
-    }
+            credit_usage = _settle_ai_reservation(reservation["reservationId"], reason="campaign_plan_generated")
+            settled_or_refunded = True
+        return {
+            "titleEn": f"{ne} - {dy}-Day {gl} Plan (${bg}/mo)",
+            "titleAr": f"{na} - خطة {dy} يوماً ({gl}) بميزانية ${bg}/شهرياً",
+            "liveAudit": la,
+            "summaryEn": sm,
+            "summaryAr": sm_ar,
+            "planContent": plan_content,
+            "creditUsage": credit_usage,
+            "generatedAt": _dt.datetime.utcnow().isoformat() + "Z",
+        }
+    except Exception as exc:
+        if not settled_or_refunded and reservation and not reservation.get("exempt"):
+            _refund_ai_reservation(reservation["reservationId"], reason=f"plan_generation_error:{type(exc).__name__}")
+        raise
 
 
 
