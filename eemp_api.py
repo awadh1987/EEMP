@@ -6379,8 +6379,11 @@ def _resolve_portal_request_tenant(
     body: dict[str, Any] | None = None,
     require_explicit: bool = False,
 ) -> str | None:
+    host_slug = _extract_host_workspace_slug(request)
     token_slug = _extract_tenant_slug_from_token(_extract_bearer_token(request))
     if token_slug:
+        if host_slug and token_slug != host_slug:
+            raise HTTPException(status_code=403, detail="Cross-workspace host mismatch denied")
         return token_slug
     raw_body_slug = None
     if isinstance(body, dict):
@@ -6391,6 +6394,11 @@ def _resolve_portal_request_tenant(
         else (request.headers.get("X-Tenant-Auth-Slug") or request.headers.get("X-Tenant-Slug") or "")
     )
     cleaned = raw.strip().lower()
+    if host_slug:
+        if cleaned:
+            if cleaned in ("all", PLATFORM_SLUG) or not TENANT_SLUG_RE.match(cleaned) or cleaned != host_slug:
+                raise HTTPException(status_code=403, detail="Cross-workspace access denied")
+        return host_slug
     if not cleaned:
         return None if not require_explicit else EEMP_TENANT_SLUG
     if cleaned in ("all", PLATFORM_SLUG):
@@ -6434,7 +6442,7 @@ def _lookup_portal_session_user(
 @app.post("/api/portal-auth/register", status_code=201)
 async def portal_auth_register(request: Request):
     body = await parse_optional_json(request)
-    email = _clean_str(body.get("email"), "", 160).lower()
+    email = _clean_str(body.get("email"), "", 160).strip().lower()
     if not email or not EMAIL_RE.match(email):
         return _portal_error(400, "A valid email address is required. / يرجى إدخال بريد إلكتروني صحيح.")
 
@@ -6451,12 +6459,26 @@ async def portal_auth_register(request: Request):
     if pw_err:
         return _portal_error(400, pw_err)
 
+    host_slug = _extract_host_workspace_slug(request)
     raw_tenant = (
         body.get("tenantSlug")
         or body.get("tenant_slug")
         or request.headers.get("X-Tenant-Slug")
     )
-    if isinstance(raw_tenant, str) and raw_tenant.strip():
+    if host_slug:
+        if isinstance(raw_tenant, str) and raw_tenant.strip():
+            cleaned_tenant = raw_tenant.strip().lower()
+            if (
+                cleaned_tenant in ("all", PLATFORM_SLUG)
+                or not TENANT_SLUG_RE.match(cleaned_tenant)
+                or cleaned_tenant != host_slug
+            ):
+                return _portal_error(
+                    403,
+                    f"Cross-workspace registration denied for host tenant '{host_slug}'. / غير مسموح بالتسجيل لمنشأة أخرى من هذا النطاق.",
+                )
+        tenant_slug = host_slug
+    elif isinstance(raw_tenant, str) and raw_tenant.strip():
         cleaned_tenant = raw_tenant.strip().lower()
         if cleaned_tenant in ("all", PLATFORM_SLUG) or not TENANT_SLUG_RE.match(cleaned_tenant):
             return _portal_error(400, "Invalid tenant workspace selection. / المنشأة المحددة غير صالحة.")
@@ -6584,7 +6606,7 @@ async def portal_auth_register(request: Request):
 @app.post("/api/portal-auth/login")
 async def portal_auth_login(request: Request):
     body = await parse_optional_json(request)
-    email = _clean_str(body.get("email"), "", 160).lower()
+    email = _clean_str(body.get("email"), "", 160).strip().lower()
     password = body.get("password") if isinstance(body.get("password"), str) else ""
 
     if not email or not password:

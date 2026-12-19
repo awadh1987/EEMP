@@ -388,7 +388,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           ...(targetLoginSlug ? { 'X-Tenant-Slug': targetLoginSlug } : {}),
         },
         body: JSON.stringify({
-          email: loginEmail.trim(),
+          email: normalizedEmail,
           password: loginPassword,
           tenantSlug: targetLoginSlug || undefined,
         }),
@@ -512,7 +512,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           fullName: regFullName.trim(),
           jobTitle: regJobTitle.trim(),
           companyName: regCompany.trim(),
-          email: regEmail.trim(),
+          email: regEmail.trim().toLowerCase(),
           whatsapp: regWhatsapp.trim(),
           city: regCity.trim(),
           tenantSlug: targetRegSlug,
@@ -562,7 +562,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           ...(isTenantScopedContext ? { 'X-Tenant-Slug': scopedSlug } : {}),
         },
         body: JSON.stringify({
-          email: resetEmail.trim(),
+          email: resetEmail.trim().toLowerCase(),
           tenantSlug: isTenantScopedContext ? scopedSlug : undefined,
         }),
       });
@@ -600,7 +600,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           ...(isTenantScopedContext ? { 'X-Tenant-Slug': scopedSlug } : {}),
         },
         body: JSON.stringify({
-          email: resetEmail.trim(),
+          email: resetEmail.trim().toLowerCase(),
           tenantSlug: isTenantScopedContext ? scopedSlug : undefined,
           securityAnswer: resetMethod === 'question' ? resetAnswer.trim() : '',
           recoveryCode: resetMethod === 'recovery_code' ? resetRecoveryCode.trim() : '',
