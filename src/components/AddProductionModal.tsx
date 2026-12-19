@@ -6,7 +6,7 @@ interface AddProductionModalProps {
   isOpen: boolean;
   isSaving: boolean;
   onClose: () => void;
-  onAdd: (prod: Omit<ProductionProfile, 'isCustom' | 'firestoreId'>) => Promise<void>;
+  onAdd: (prod: Omit<ProductionProfile, 'isCustom' | 'recordId' | 'firestoreId'>) => Promise<void>;
 }
 
 export const AddProductionModal: React.FC<AddProductionModalProps> = ({

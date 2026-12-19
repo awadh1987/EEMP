@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
@@ -35,12 +35,15 @@ import {
 } from '../utils/proposalContractExport';
 import { RfpChatCameraScanner } from './RfpChatCameraScanner';
 import { ContractEsignStudio } from './ContractEsignStudio';
+import { AgencyCommsInbox, PlatformEscalationPanel, ShareMenu, useCommsThreads } from './CommsKit';
 
 interface ProposalsDealsHubProps {
   snapshot: DealsAndLocationsSnapshot;
   productions: ProductionProfile[];
   brandSettings: EempBrandSettings;
   activeTenantSlug?: string;
+  authHeaders?: Record<string, string>;
+  focusThread?: { threadId: string; customerId: string; nonce: number } | null;
   uiLang: UiLanguage;
   onRefresh: () => Promise<void>;
   onFeedback: (state: BrandedFeedbackState | null) => void;
@@ -54,6 +57,8 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
   productions,
   brandSettings,
   activeTenantSlug,
+  authHeaders,
+  focusThread,
   uiLang,
   onRefresh,
   onFeedback,
@@ -67,6 +72,9 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
   const [selectedProposalId, setSelectedProposalId] = useState<number | null>(
     snapshot.proposals[0]?.id ?? null
   );
+  useEffect(() => {
+    if (focusThread?.threadId) setActiveTab('chat');
+  }, [focusThread?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const [focusedContractId, setFocusedContractId] = useState<number | null>(null);
 
   const filteredProposals = useMemo(() => {
@@ -79,8 +87,29 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
 
   // Editor form state (synced on selection or new draft)
   const [editingId, setEditingId] = useState<number | undefined>(activeProposal?.id);
-  const [tenantSlug, setTenantSlug] = useState<string>(activeProposal?.tenantSlug || '_platform');
-  const [portalScope, setPortalScope] = useState<PortalScope>(activeProposal?.portalScope || 'eemp');
+  // Dedicated agency host (e.g. auslob.marketing-ye.online): issuer is locked to that agency.
+  const hostAgencySlug = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const m = window.location.hostname.toLowerCase().match(/^([a-z0-9-]+)\.marketing-ye\.online$/);
+    const sub = m?.[1] || '';
+    if (!sub || ['eemp', 'www', 'app', 'api'].includes(sub)) return '';
+    return productions.some((p) => p.slug === sub) ? sub : '';
+  }, [productions]);
+  const [tenantSlug, setTenantSlug] = useState<string>(
+    hostAgencySlug || activeProposal?.tenantSlug || '_platform'
+  );
+  const [portalScope, setPortalScope] = useState<PortalScope>(
+    hostAgencySlug ? 'tenant' : activeProposal?.portalScope || 'eemp'
+  );
+  useEffect(() => {
+    if (hostAgencySlug && tenantSlug !== hostAgencySlug) {
+      setTenantSlug(hostAgencySlug);
+      setPortalScope('tenant');
+    }
+  }, [hostAgencySlug, tenantSlug]);
+  const commsTenantSlug = hostAgencySlug || (activeTenantSlug && activeTenantSlug !== '_platform' ? activeTenantSlug : 'eemp');
+  const commsHeaders = useMemo<Record<string, string>>(() => authHeaders || {}, [authHeaders]);
+  const { unreadTotal: commsUnread } = useCommsThreads(commsTenantSlug, commsHeaders, Boolean(authHeaders));
   const [recordType, setRecordType] = useState<ProposalRecordType>(
     activeProposal?.recordType || 'proposal'
   );
@@ -124,8 +153,8 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
   const loadProposalIntoForm = (p: ProposalRecord) => {
     setSelectedProposalId(p.id);
     setEditingId(p.id);
-    setTenantSlug(p.tenantSlug);
-    setPortalScope(p.portalScope);
+    setTenantSlug(hostAgencySlug || p.tenantSlug);
+    setPortalScope(hostAgencySlug ? 'tenant' : p.portalScope);
     setRecordType(p.recordType);
     setTitle(p.title);
     setClientName(p.clientName);
@@ -146,7 +175,7 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
   };
 
   const startNewProposal = (newType: ProposalRecordType) => {
-    const defaultSlug = scopeFilter === 'all' ? '_platform' : scopeFilter;
+    const defaultSlug = hostAgencySlug || (scopeFilter === 'all' ? '_platform' : scopeFilter);
     setEditingId(undefined);
     setTenantSlug(defaultSlug);
     setPortalScope(defaultSlug === '_platform' ? 'eemp' : 'tenant');
@@ -398,6 +427,18 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
           whatsappLaunchUrl: data.whatsappLaunchUrl || null,
           mailtoUrl: data.mailtoUrl || null,
         });
+        void fetch('/api/comms/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': commsTenantSlug, ...commsHeaders },
+          body: JSON.stringify({
+            tenantSlug: commsTenantSlug,
+            event: 'offer.sent',
+            refId: activeProposal.proposalCode,
+            clientEmail: activeProposal.clientEmail,
+            summary: `${activeProposal.title} · ${activeProposal.currency} ${activeProposal.totalAmount.toLocaleString()}`,
+            nonce: String(Date.now()),
+          }),
+        }).catch(() => undefined);
         await onRefresh();
         onFeedback(null);
         onNotify(
@@ -531,8 +572,8 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
                   {
                     id: 'chat',
                     icon: MessageSquare,
-                    labelEn: `RFP Chat & Scanner (${proposalMessages.length})`,
-                    labelAr: `محادثة الطلب والماسح (${proposalMessages.length})`,
+                    labelEn: `RFP Chat & Scanner (${proposalMessages.length + commsUnread})`,
+                    labelAr: `محادثة الطلب والمسح (${proposalMessages.length + commsUnread})`,
                   },
                   {
                     id: 'contract',
@@ -660,8 +701,10 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
                       }}
                       className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                     >
-                      <option value="_platform">{isAr ? 'EEMP الرئيسي' : 'EEMP Core Portal'}</option>
-                      {productions.map((p) => (
+                      {!hostAgencySlug && (
+                        <option value="_platform">{isAr ? 'EEMP الرئيسي' : 'EEMP Core Portal'}</option>
+                      )}
+                      {productions.filter((p) => !hostAgencySlug || p.slug === hostAgencySlug).map((p) => (
                         <option key={p.slug} value={p.slug}>
                           {isAr ? p.nameAr : p.nameEn}
                         </option>
@@ -999,6 +1042,20 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <ShareMenu
+                        lang={isAr ? 'ar' : 'en'}
+                        tenantSlug={commsTenantSlug}
+                        headers={commsHeaders}
+                        refType="offer"
+                        refId={activeProposal.proposalCode}
+                        summary={`${activeProposal.title} · ${activeProposal.currency} ${activeProposal.totalAmount.toLocaleString()}`}
+                        extra={{
+                          clientEmail: activeProposal.clientEmail || '',
+                          clientName: activeProposal.clientName || '',
+                          clientPhone: activeProposal.clientWhatsapp || '',
+                        }}
+                        onNotify={(t, m) => onNotify(t, m)}
+                      />
                       <button
                         type="button"
                         onClick={() => void handleShareProposal('email')}
@@ -1068,6 +1125,25 @@ export const ProposalsDealsHub: React.FC<ProposalsDealsHubProps> = ({
           )}
 
           {/* TAB 2: IN-APP RFP CHAT + PDF / PICTURES / CAMERA / SCANNER */}
+          {activeTab === 'chat' && (
+            <AgencyCommsInbox
+              lang={isAr ? 'ar' : 'en'}
+              tenantSlug={commsTenantSlug}
+              headers={commsHeaders}
+              onNotify={(t, m) => onNotify(t, m)}
+              focusThreadId={focusThread?.threadId}
+              focusCustomerId={focusThread?.customerId}
+            />
+          )}
+          {activeTab === 'chat' && authHeaders && commsTenantSlug !== 'eemp' && (
+            <PlatformEscalationPanel
+              lang={isAr ? 'ar' : 'en'}
+              viewer="tenant"
+              tenantSlug={commsTenantSlug}
+              headers={commsHeaders}
+              onNotify={(t, m) => onNotify(t, m)}
+            />
+          )}
           {activeTab === 'chat' && activeProposal && (
             <RfpChatCameraScanner
               proposal={activeProposal}

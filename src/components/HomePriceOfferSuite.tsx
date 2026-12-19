@@ -60,6 +60,8 @@ interface HomePriceOfferSuiteProps {
   prefill?: OfferPrefillPayload | null;
 }
 
+const STOREFRONT_CHAT_REQUIRES_LOGIN = true as boolean;
+
 type SuiteTab = 'request_offer' | 'my_account' | 'offer_chat';
 
 const SERVICE_CATALOG = [
@@ -308,7 +310,8 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
   );
 
   const loadChatMessages = useCallback(async () => {
-    if (!activeCustomer) return;
+    // Chat history requires an authenticated client-portal session (no anonymous thread reads).
+    if (!activeCustomer || STOREFRONT_CHAT_REQUIRES_LOGIN) return;
     if (chatScope === 'request_specific' && !chatRequestId) return;
     setChatLoading(true);
     try {
@@ -421,7 +424,7 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
 
       // If client attached brief PDFs/photos, post them directly into the Request In-App Chat
       if (briefAttachments.length > 0 && data.customer?.customerId && data.request?.requestId) {
-        await fetch('/api/direct/chat', {
+        await fetch('/api/direct/chat/intake', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -431,9 +434,6 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
             tenantSlug: effectiveTenantSlug,
             customerId: data.customer.customerId,
             requestId: data.request.requestId,
-            chatScope: 'request_specific',
-            senderRole: 'customer',
-            senderName: data.customer.contactName,
             messageText: isAr
               ? `مرفقات ملف المشروع لطلب عرض السعر ${data.request.requestId}`
               : `Brief attachments uploaded with price offer request ${data.request.requestId}`,
@@ -462,7 +462,7 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
 
   const handleSendChatMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCustomer) return;
+    if (!activeCustomer || STOREFRONT_CHAT_REQUIRES_LOGIN) return;
     if (!chatText.trim() && chatAttachments.length === 0) return;
 
     setChatSending(true);
@@ -1353,7 +1353,26 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
       {/* ====================================================================
           TAB 3: IN-APP OFFER CHAT (PDF / PHOTO / CAMERA)
       ==================================================================== */}
-      {activeTab === 'offer_chat' && (
+      {activeTab === 'offer_chat' && STOREFRONT_CHAT_REQUIRES_LOGIN && (
+        <div
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3"
+        >
+          <MessageSquare className="w-7 h-7 text-teal-700 dark:text-teal-400 mx-auto" />
+          <p className="text-sm font-semibold text-slate-900 dark:text-white">
+            {isAr
+              ? 'محادثات الطلبات محمية — سجّل الدخول إلى بوابة العميل لمتابعة محادثتك مع الوكالة.'
+              : 'Request chats are private — sign in to the client portal to continue your conversation with the agency.'}
+          </p>
+          <a
+            href="/client/portal"
+            className="inline-flex px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+          >
+            {isAr ? 'فتح بوابة العميل' : 'Open client portal'}
+          </a>
+        </div>
+      )}
+      {activeTab === 'offer_chat' && !STOREFRONT_CHAT_REQUIRES_LOGIN && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5">
           {!activeCustomer ? (
             <div className="p-8 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-3">

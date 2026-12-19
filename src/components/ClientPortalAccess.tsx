@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -41,6 +41,30 @@ import type { OfficeLocationRecord } from '../types/dealsMaps';
 import type { UiLanguage } from '../i18n/uiStrings';
 import { isSafeImageDataUrl, processUploadedImageFile } from '../utils/imageUpload';
 import { EempBrandMark } from './EempBrandMark';
+import { CommsChatPanel, NotificationBell, ShareMenu } from './CommsKit';
+
+// Capture deep links (?tab=rfp&thread=..) before the app rewrites the URL to /client/portal.
+const PORTAL_DEEPLINK_KEY = 'eemp_portal_deeplink';
+if (typeof window !== 'undefined') {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('tab')) {
+      window.sessionStorage.setItem(
+        PORTAL_DEEPLINK_KEY,
+        JSON.stringify({
+          tab: q.get('tab') || '',
+          thread: q.get('thread') || '',
+          request: q.get('request') || '',
+          offer: q.get('offer') || '',
+          invoice: q.get('invoice') || '',
+          deliverable: q.get('deliverable') || '',
+        })
+      );
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}
 import { GoogleMapsContactsSection } from './GoogleMapsContactsSection';
 
 interface ClientPortalAccessProps {
@@ -303,6 +327,33 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     }>
   >([]);
   const [selectedRfpRequestId, setSelectedRfpRequestId] = useState<string>('');
+  const [selectedThreadId, setSelectedThreadId] = useState<string>('');
+  const [rfpUnread, setRfpUnread] = useState(0);
+
+  // Deep link (pending from URL or from the notification bell) -> exact tab / thread / record.
+  useEffect(() => {
+    if (!clientUser) return undefined;
+    const apply = (raw: string | null) => {
+      if (!raw) return;
+      try {
+        const d = JSON.parse(raw) as Record<string, string>;
+        const tabMap: Record<string, ProfileTab> = {
+          rfp: 'rfp', proposals: 'rfp', billing: 'invoices', invoices: 'invoices', deliverables: 'deliverables',
+        };
+        const t = tabMap[d.tab || ''];
+        if (t) setProfileTab(t);
+        if (d.thread) setSelectedThreadId(d.thread);
+        if (d.request || d.offer) setSelectedRfpRequestId(d.request || d.offer);
+      } catch {
+        /* ignore */
+      }
+    };
+    apply(window.sessionStorage.getItem(PORTAL_DEEPLINK_KEY));
+    window.sessionStorage.removeItem(PORTAL_DEEPLINK_KEY);
+    const onEvt = (e: Event) => apply(JSON.stringify((e as CustomEvent).detail || {}));
+    window.addEventListener('eemp:portal-deeplink', onEvt);
+    return () => window.removeEventListener('eemp:portal-deeplink', onEvt);
+  }, [clientUser]);
   const [rfpReplyDraft, setRfpReplyDraft] = useState<string>('');
   const [delivCommentById, setDelivCommentById] = useState<Record<string, string>>({});
   const [resetRequestedCode, setResetRequestedCode] = useState<string | null>(null);
@@ -995,6 +1046,20 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       return ownClientIds.has(i.clientId) || (Boolean(ownCustomerId) && i.clientId.toLowerCase() === ownCustomerId);
     });
 
+    const postClientCommsEvent = async (event: string, refId: string, summary: string) => {
+      if (!clientToken) return;
+      await fetch('/api/comms/events', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${clientToken}`,
+          'X-Tenant-Slug': clientUser.tenantSlug,
+          'X-Tenant-Auth-Slug': clientUser.tenantSlug,
+        },
+        body: JSON.stringify({ tenantSlug: clientUser.tenantSlug, event, refId, summary }),
+      }).catch(() => undefined);
+    };
+
     const handleClientRfpStatus = async (reqId: string, nextStatus: 'accepted' | 'revision_requested') => {
       if (!clientToken) return;
       setBusy(true);
@@ -1140,6 +1205,34 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {clientToken && !isPortalClientOnly && (
+                <NotificationBell
+                  lang={isAr ? 'ar' : 'en'}
+                  tenantSlug={clientUser.tenantSlug}
+                  headers={{
+                    Authorization: `Bearer ${clientToken}`,
+                    'X-Tenant-Auth-Slug': clientUser.tenantSlug,
+                  }}
+                  onOpenNotification={(n) => {
+                    const sp = (() => {
+                      try {
+                        return new URL(n.deepLink).searchParams;
+                      } catch {
+                        return new URLSearchParams();
+                      }
+                    })();
+                    window.dispatchEvent(
+                      new CustomEvent('eemp:portal-deeplink', {
+                        detail: {
+                          tab: sp.get('tab') || (n.refType === 'invoice' ? 'invoices' : n.refType === 'deliverable' ? 'deliverables' : 'rfp'),
+                          thread: n.threadId || sp.get('thread') || '',
+                          request: sp.get('request') || (n.refType === 'rfp' ? n.refId : ''),
+                        },
+                      })
+                    );
+                  }}
+                />
+              )}
               {!isPortalClientOnly && onOpenProposalsHub && (
                 <button
                   type="button"
@@ -1742,7 +1835,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            onUpdateDeliverableStatus(d.id, 'approved', delivCommentById[d.id] || '')
+                            { onUpdateDeliverableStatus(d.id, 'approved', delivCommentById[d.id] || ''); void postClientCommsEvent('deliverable.approved', d.id, d.titleEn); }
                           }
                           className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
                         >
@@ -1751,7 +1844,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            onUpdateDeliverableStatus(d.id, 'changes_requested', delivCommentById[d.id] || '')
+                            { onUpdateDeliverableStatus(d.id, 'changes_requested', delivCommentById[d.id] || ''); void postClientCommsEvent('deliverable.rejected', d.id, d.titleEn); }
                           }
                           className="px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg"
                         >
@@ -1880,7 +1973,10 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                   {ownRfpRequests.map((req) => (
                     <div
                       key={req.requestId}
-                      onClick={() => setSelectedRfpRequestId(req.requestId)}
+                      onClick={() => {
+                        setSelectedThreadId('');
+                        setSelectedRfpRequestId(req.requestId);
+                      }}
                       className={`p-3.5 rounded-xl border cursor-pointer space-y-2 transition-colors ${
                         selectedRfpRequestId === req.requestId
                           ? 'border-teal-600 bg-teal-50/40 dark:bg-teal-950/30'
@@ -1926,6 +2022,19 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                         >
                           {isAr ? 'طلب تعديل' : 'Request Revision'}
                         </button>
+                        <span onClick={(e) => e.stopPropagation()}>
+                          <ShareMenu
+                            lang={isAr ? 'ar' : 'en'}
+                            tenantSlug={clientUser.tenantSlug}
+                            headers={{ Authorization: `Bearer ${clientToken}`, 'X-Tenant-Auth-Slug': clientUser.tenantSlug }}
+                            refType="offer"
+                            refId={req.requestId}
+                            threadId={req.requestId}
+                            customerId={clientUser.customerId || req.customerId || ''}
+                            onNotify={onNotify}
+                            compact
+                          />
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -1945,54 +2054,39 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="space-y-2 max-h-72 overflow-y-auto">
-                  {ownRfpMessages.length === 0 ? (
-                    <p className="text-xs text-slate-500">
-                      {isAr ? 'لا توجد رسائل في محادثتك بعد.' : 'No messages in your thread yet.'}
-                    </p>
-                  ) : (
-                    ownRfpMessages.map((m) => (
-                      <div
-                        key={m.id}
-                        className={`p-3 rounded-xl text-xs space-y-1 ${
-                          m.senderRole === 'customer'
-                            ? 'bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800'
-                            : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                          <span dir="auto" className="font-semibold text-slate-800 dark:text-slate-200">
-                            {m.senderName}
-                          </span>
-                          <span>{m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}</span>
-                        </div>
-                        <p dir="auto" className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap">
-                          {m.body}
-                        </p>
-                      </div>
-                    ))
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedThreadId('');
+                      setSelectedRfpRequestId('');
+                    }}
+                    className={`px-2.5 py-1 text-[11px] rounded-full border ${!selectedRfpRequestId && !selectedThreadId ? 'bg-teal-700 text-white border-teal-700' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}
+                  >
+                    {isAr ? 'استفسار عام' : 'General inquiry'}
+                  </button>
+                  {rfpUnread > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center">
+                      {rfpUnread}
+                    </span>
                   )}
                 </div>
               </div>
-
-              <form onSubmit={handleSendOwnRfpMessage} className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <input
-                  type="text"
-                  dir="auto"
-                  value={rfpReplyDraft}
-                  onChange={(e) => setRfpReplyDraft(e.target.value)}
-                  placeholder={isAr ? 'اكتب رسالتك لفريق الوكالة...' : 'Write a message to your agency team...'}
-                  className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-                <button
-                  type="submit"
-                  disabled={busy || !rfpReplyDraft.trim()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-60"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'إرسال' : 'Send'}</span>
-                </button>
-              </form>
+              <CommsChatPanel
+                lang={isAr ? 'ar' : 'en'}
+                viewer="client"
+                tenantSlug={clientUser.tenantSlug}
+                headers={{
+                  Authorization: `Bearer ${clientToken}`,
+                  'X-Tenant-Auth-Slug': clientUser.tenantSlug,
+                }}
+                customerId={clientUser.customerId || ownRfpRequests[0]?.customerId || ''}
+                threadId={selectedThreadId || selectedRfpRequestId}
+                requestId={selectedRfpRequestId}
+                contactName={clientUser.fullName}
+                onNotify={onNotify}
+                onUnreadChange={setRfpUnread}
+              />
             </div>
           </div>
         )}

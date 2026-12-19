@@ -5421,6 +5421,10 @@ async def create_tenant_client_payment(slug: str, request: Request):
                 )
                 row = cur.fetchone()
             conn.commit()
+        _comms_hook_notify_admins(
+            resolved, "invoice.receipt_uploaded", "invoice", pay_code, customer_id,
+            f"{invoice_ref} · {amount_usd:g} USD",
+        )
         return JSONResponse(status_code=201, content={"ok": True, "payment": _serialize_client_payment(row)})
     except Exception as exc:
         return _portal_error(500, f"Failed to submit client payment: {exc}")
@@ -5452,6 +5456,8 @@ async def update_tenant_client_payment(slug: str, payment_id: int, request: Requ
             conn.commit()
         if not row:
             return _portal_error(404, "Client payment not found.")
+        if next_status == "paid" and row[3]:
+            _comms_hook_notify_admins(resolved, "payment.confirmed", "invoice", str(row[1]), str(row[3]), str(row[5] or ""))
         return {"ok": True, "payment": _serialize_client_payment(row)}
     except Exception as exc:
         return _portal_error(500, f"Failed to update client payment: {exc}")
@@ -6008,6 +6014,8 @@ async def create_direct_request(request: Request):
     raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
     tenant_slug = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
     actor = _get_authenticated_portal_actor(request, tenant_slug)
+    if actor is None and not _comms_is_platform_admin(request):
+        _comms_rate_guard(f"intake:{tenant_slug}:{_comms_client_ip(request)}", 8, 600)
 
     company_name = _clean_str(body.get("companyName"), "", 160)
     contact_name = _clean_str(body.get("contactName"), company_name, 140)
@@ -6133,9 +6141,12 @@ async def create_direct_request(request: Request):
             content={
                 "ok": True,
                 "tenantSlug": tenant_slug,
-                "database": tenant_db_name(tenant_slug),
                 "isReturningCustomer": is_returning,
-                "customer": _serialize_direct_customer(cust_row),
+                "customer": (
+                    _comms_public_customer(_serialize_direct_customer(cust_row))
+                    if (actor is None and is_returning and not _comms_is_platform_admin(request))
+                    else _serialize_direct_customer(cust_row)
+                ),
                 "request": _serialize_direct_request(req_row),
             },
         )
@@ -6156,6 +6167,11 @@ def direct_customer_lookup(
     actor = _get_authenticated_portal_actor(request, resolved_tenant)
     is_client = _is_portal_client_actor(actor)
     q = (query or "").strip()
+    is_public_lookup = actor is None and not _comms_is_platform_admin(request)
+    if is_public_lookup:
+        _comms_rate_guard(f"lookup:{resolved_tenant}:{_comms_client_ip(request)}", 20, 600)
+        if "@" in q:
+            raise HTTPException(status_code=401, detail="Sign in to the client portal to look up by e-mail")
     if is_client and actor and not q:
         q = actor.get("customer_id") or actor.get("email") or ""
     if not q:
@@ -6221,11 +6237,12 @@ def direct_customer_lookup(
                     (resolved_tenant, cust_row[1]),
                 )
                 req_rows = cur.fetchall()
-        return {
-            "tenantSlug": resolved_tenant,
-            "customer": _serialize_direct_customer(cust_row),
-            "requests": [_serialize_direct_request(r) for r in req_rows],
-        }
+        cust_out = _serialize_direct_customer(cust_row)
+        reqs_out = [_serialize_direct_request(r) for r in req_rows]
+        if is_public_lookup:
+            cust_out = _comms_public_customer(cust_out)
+            reqs_out = [_comms_public_request(r) for r in reqs_out]
+        return {"tenantSlug": resolved_tenant, "customer": cust_out, "requests": reqs_out}
     except HTTPException:
         raise
     except Exception as exc:
@@ -6289,6 +6306,12 @@ async def update_direct_request(req_id: str, request: Request):
             conn.commit()
         if not row:
             return _portal_error(404, "Request not found in tenant scope.")
+        if is_client and status_val in ("accepted", "approved"):
+            _comms_hook_notify_admins(tenant_slug, "quote.approved", "rfp", str(row[1]), str(row[2]), str(row[4] or ""))
+        elif is_client and status_val in ("revision_requested", "cancelled"):
+            _comms_hook_notify_admins(tenant_slug, "quote.rejected", "rfp", str(row[1]), str(row[2]), str(row[4] or ""))
+        elif not is_client and (proposal is not None or status_val in ("quoted", "proposal_sent", "sent")):
+            _comms_hook_notify_admins(tenant_slug, "quote.sent", "rfp", str(row[1]), str(row[2]), str(row[4] or ""))
         return {"ok": True, "request": _serialize_direct_request(row)}
     except HTTPException:
         raise
@@ -6325,53 +6348,760 @@ def delete_direct_request(
         return _portal_error(500, f"Failed to delete request: {exc}")
 
 
+# =============================================================================
+# UNIFIED CLIENT <-> AGENCY COMMUNICATIONS (chat, notifications, sharing, events)
+# All data lives in eemp_tenant_<slug>; every query is scoped by tenant_slug.
+# =============================================================================
+
+COMMS_ATTACHMENT_ROOT = Path(os.environ.get("EEMP_CHAT_UPLOAD_ROOT", "/srv/eemp/data/chat_uploads"))
+COMMS_ALLOWED_MIME: dict[str, tuple[str, str, int]] = {
+    "image/png": ("png", "image", 5_000_000),
+    "image/jpeg": ("jpg", "image", 5_000_000),
+    "image/webp": ("webp", "image", 5_000_000),
+    "image/gif": ("gif", "image", 5_000_000),
+    "application/pdf": ("pdf", "file", 8_000_000),
+    "audio/webm": ("webm", "voice", 8_000_000),
+    "audio/ogg": ("ogg", "voice", 8_000_000),
+    "audio/mpeg": ("mp3", "voice", 8_000_000),
+    "audio/mp4": ("m4a", "voice", 8_000_000),
+    "audio/wav": ("wav", "voice", 8_000_000),
+}
+COMMS_REF_TYPES = {"", "offer", "deliverable", "invoice", "rfp", "contract"}
+COMMS_ADMIN_NOTIFY_ROLES = ("tenant_admin", "agency_admin", "workspace_admin", "owner")
+
+COMMS_AGENCY_EVENTS = {
+    "offer.sent": ("offer", "عرض جديد من الوكالة", "New offer from your agency"),
+    "quote.sent": ("offer", "عرض سعر جديد من الوكالة", "New quote from your agency"),
+    "contract.sent": ("contract", "عقد جديد بانتظار توقيعك", "New contract awaiting your signature"),
+    "deliverable.submitted": ("deliverable", "مخرج جديد بانتظار اعتمادك", "A deliverable awaits your approval"),
+    "invoice.issued": ("invoice", "فاتورة جديدة صادرة", "A new invoice was issued"),
+    "payment.confirmed": ("invoice", "تم تأكيد دفعتك", "Your payment was confirmed"),
+}
+COMMS_CLIENT_EVENTS = {
+    "deliverable.approved": ("deliverable", "اعتمد العميل مخرجاً", "Client approved a deliverable"),
+    "deliverable.rejected": ("deliverable", "رفض العميل مخرجاً / طلب تعديل", "Client rejected / requested changes on a deliverable"),
+    "quote.approved": ("offer", "اعتمد العميل عرض السعر", "Client approved the quote"),
+    "quote.rejected": ("offer", "رفض العميل عرض السعر", "Client rejected the quote"),
+    "invoice.receipt_uploaded": ("invoice", "رفع العميل إيصال دفع", "Client uploaded a payment receipt"),
+}
+COMMS_QUICK_REPLIES = [
+    {"id": "quote_received", "labelAr": "تم استلام الطلب", "labelEn": "Quote request received",
+     "bodyAr": "مرحباً {name}، تم استلام طلب عرض السعر وفريقنا يعمل عليه الآن. سنرسل لك العرض خلال 24 ساعة.",
+     "bodyEn": "Hello {name}, we received your quote request and our team is working on it. You'll get the quote within 24 hours."},
+    {"id": "meeting_link", "labelAr": "رابط الاجتماع", "labelEn": "Meeting link",
+     "bodyAr": "مرحباً {name}، رابط الاجتماع: [ضع الرابط هنا] — يسعدنا لقاؤك في الموعد المحدد.",
+     "bodyEn": "Hello {name}, here is the meeting link: [paste link here] — looking forward to meeting you."},
+    {"id": "deliverable_ready", "labelAr": "المخرج جاهز", "labelEn": "Deliverable ready",
+     "bodyAr": "مرحباً {name}، المخرج جاهز للمراجعة في بوابة العميل. يرجى الاعتماد أو طلب التعديل.",
+     "bodyEn": "Hello {name}, your deliverable is ready for review in the client portal. Please approve or request changes."},
+    {"id": "payment_confirmation", "labelAr": "تأكيد الدفع", "labelEn": "Payment confirmation",
+     "bodyAr": "مرحباً {name}، تم استلام دفعتك وتأكيدها. شكراً لثقتك بنا.",
+     "bodyEn": "Hello {name}, your payment has been received and confirmed. Thank you for your trust."},
+]
+
+# ---------------------- Abuse controls / PII redaction -----------------------
+
+_rate_buckets: dict[str, list[float]] = {}
+_rate_lock = threading.Lock()
+_PII_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PII_PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d")
+
+
+def _comms_client_ip(request: Request) -> str:
+    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return fwd or (request.client.host if request.client else "unknown")
+
+
+def _comms_rate_ok(key: str, limit: int, window_s: int) -> bool:
+    now = time.time()
+    with _rate_lock:
+        bucket = [t for t in _rate_buckets.get(key, []) if now - t < window_s]
+        if len(bucket) >= limit:
+            _rate_buckets[key] = bucket
+            return False
+        bucket.append(now)
+        _rate_buckets[key] = bucket
+        if len(_rate_buckets) > 5000:
+            for k in list(_rate_buckets)[:1000]:
+                _rate_buckets.pop(k, None)
+    return True
+
+
+def _comms_rate_guard(key: str, limit: int, window_s: int) -> None:
+    if not _comms_rate_ok(key, limit, window_s):
+        raise HTTPException(status_code=429, detail="Too many requests. Please slow down.")
+
+
+def _comms_redact_pii(text: str) -> str:
+    """Masks raw e-mails / phone numbers in tenant -> platform escalation text."""
+    text = _PII_EMAIL_RE.sub("[email-redacted]", text or "")
+    return _PII_PHONE_RE.sub("[phone-redacted]", text)
+
+
+def _comms_public_customer(cust: dict[str, Any]) -> dict[str, Any]:
+    """Storefront-safe customer view (no email / phone / WhatsApp / site)."""
+    return {
+        "id": cust.get("id"),
+        "customerId": cust.get("customerId"),
+        "tenantSlug": cust.get("tenantSlug"),
+        "companyName": cust.get("companyName"),
+        "contactName": cust.get("contactName"),
+        "email": "",
+        "phone": "",
+        "whatsapp": "",
+        "industry": "",
+        "countryCity": "",
+        "websiteUrl": "",
+        "createdAt": cust.get("createdAt"),
+    }
+
+
+def _comms_public_request(req: dict[str, Any]) -> dict[str, Any]:
+    keep = ("id", "requestId", "customerId", "tenantSlug", "projectTitle", "status", "estimatedUsd", "currency", "createdAt")
+    return {k: req.get(k) for k in keep if k in req}
+
+
+_comms_schema_done: set[str] = set()
+_comms_schema_lock = threading.Lock()
+
+
+def _ensure_comms_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
+    key = tenant_db_name(tenant)
+    if key in _comms_schema_done:
+        return
+    with _comms_schema_lock:
+        if key in _comms_schema_done:
+            return
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(88421003);")
+            cur.execute("CREATE SCHEMA IF NOT EXISTS eemp;")
+            for col_sql in (
+                "thread_id TEXT NOT NULL DEFAULT ''",
+                "portal_user_id TEXT NOT NULL DEFAULT ''",
+                "status TEXT NOT NULL DEFAULT 'sent'",
+                "is_internal BOOLEAN NOT NULL DEFAULT FALSE",
+                "ref_type TEXT NOT NULL DEFAULT ''",
+                "ref_id TEXT NOT NULL DEFAULT ''",
+                "reply_to_id INT",
+                "sender_user_id TEXT NOT NULL DEFAULT ''",
+                "delivered_at TIMESTAMPTZ",
+                "read_at TIMESTAMPTZ",
+            ):
+                cur.execute(f"ALTER TABLE eemp.direct_chat_messages ADD COLUMN IF NOT EXISTS {col_sql};")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.chat_threads (
+                    id SERIAL PRIMARY KEY,
+                    tenant_slug TEXT NOT NULL,
+                    customer_id TEXT NOT NULL,
+                    portal_user_id TEXT NOT NULL DEFAULT '',
+                    thread_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL DEFAULT 'general',
+                    title TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    assigned_staff_id TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    last_message_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (tenant_slug, customer_id, thread_id)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.notifications (
+                    id BIGSERIAL PRIMARY KEY,
+                    tenant_slug TEXT NOT NULL,
+                    notif_key TEXT NOT NULL,
+                    recipient_user_id TEXT NOT NULL,
+                    recipient_role TEXT NOT NULL DEFAULT 'client',
+                    kind TEXT NOT NULL,
+                    title_en TEXT NOT NULL DEFAULT '',
+                    title_ar TEXT NOT NULL DEFAULT '',
+                    body_en TEXT NOT NULL DEFAULT '',
+                    body_ar TEXT NOT NULL DEFAULT '',
+                    deep_link TEXT NOT NULL DEFAULT '',
+                    ref_type TEXT NOT NULL DEFAULT '',
+                    ref_id TEXT NOT NULL DEFAULT '',
+                    thread_id TEXT NOT NULL DEFAULT '',
+                    customer_id TEXT NOT NULL DEFAULT '',
+                    channels JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+                    read_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (tenant_slug, recipient_user_id, notif_key)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.comms_events (
+                    id BIGSERIAL PRIMARY KEY,
+                    tenant_slug TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    webhooks_dispatched INT NOT NULL DEFAULT 0,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            for idx in (
+                "CREATE INDEX IF NOT EXISTS idx_chat_msgs_thread ON eemp.direct_chat_messages (tenant_slug, customer_id, thread_id, created_at);",
+                "CREATE INDEX IF NOT EXISTS idx_chat_threads_tenant ON eemp.chat_threads (tenant_slug, last_message_at DESC);",
+                "CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON eemp.notifications (tenant_slug, recipient_user_id, is_read, created_at DESC);",
+                "CREATE INDEX IF NOT EXISTS idx_comms_events_tenant ON eemp.comms_events (tenant_slug, created_at DESC);",
+            ):
+                cur.execute(idx)
+            # Backfill legacy rows: thread_id derived from request_id / customer general room.
+            cur.execute(
+                """
+                UPDATE eemp.direct_chat_messages
+                SET thread_id = CASE WHEN COALESCE(request_id, '') <> '' THEN request_id ELSE 'GEN-' || customer_id END
+                WHERE COALESCE(thread_id, '') = '';
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO eemp.chat_threads (tenant_slug, customer_id, thread_id, request_id, kind, title, last_message_at)
+                SELECT tenant_slug, customer_id, thread_id, MAX(request_id),
+                       CASE WHEN thread_id LIKE 'GEN-%%' THEN 'general' ELSE 'rfp' END,
+                       '', MAX(created_at)
+                FROM eemp.direct_chat_messages
+                GROUP BY tenant_slug, customer_id, thread_id
+                ON CONFLICT (tenant_slug, customer_id, thread_id) DO NOTHING;
+                """
+            )
+            cur.execute(
+                """
+                UPDATE eemp.chat_threads t
+                SET portal_user_id = u.id
+                FROM eemp.portal_users u
+                WHERE t.portal_user_id = '' AND u.tenant_slug = t.tenant_slug
+                  AND LOWER(u.customer_id) = LOWER(t.customer_id) AND COALESCE(u.role, 'client') = 'client';
+                """
+            )
+        conn.commit()
+        _comms_schema_done.add(key)
+
+
+def _comms_domain_host(tenant: str) -> str:
+    dom = get_production_domain()
+    if tenant in (EEMP_TENANT_SLUG, PLATFORM_SLUG, ""):
+        return dom
+    return f"{tenant}.{dom}"
+
+
+def _comms_deep_link(tenant: str, ref_type: str, ref_id: str, thread_id: str = "") -> str:
+    from urllib.parse import quote
+
+    base = f"https://{_comms_domain_host(tenant)}/client/portal"
+    tab = {"offer": "proposals", "contract": "proposals", "deliverable": "deliverables", "invoice": "billing"}.get(ref_type, "rfp")
+    qs = f"?tab={tab}"
+    if thread_id:
+        qs += f"&thread={quote(thread_id, safe='')}"
+    if ref_type and ref_id:
+        qs += f"&{ref_type if ref_type != 'rfp' else 'request'}={quote(ref_id, safe='')}"
+    return base + qs
+
+
+def _comms_secret() -> bytes:
+    seed = os.environ.get("EEMP_COMMS_SIGNING_KEY") or os.environ.get("DATABASE_URL") or "eemp-comms"
+    return hashlib.sha256(("comms-v1:" + seed).encode("utf-8")).digest()
+
+
+def _comms_sign(tenant: str, thread: str, fname: str, exp: int) -> str:
+    return hmac.new(_comms_secret(), f"{tenant}|{thread}|{fname}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()[:40]
+
+
+def _comms_safe_part(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", value or "")[:96] or "x"
+
+
+def _comms_store_attachments(tenant: str, thread_id: str, raw: Any) -> list[dict[str, Any]]:
+    """Validate (type/size) and persist attachments under <root>/<tenant>/<thread>/; return metadata only."""
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return out
+    for att in raw[:5]:
+        if not isinstance(att, dict):
+            continue
+        data_url = att.get("dataUrl")
+        if not isinstance(data_url, str) or not data_url.startswith("data:") or ";base64," not in data_url:
+            continue
+        head, b64 = data_url.split(";base64,", 1)
+        mime = head[5:].split(";", 1)[0].strip().lower()
+        spec = COMMS_ALLOWED_MIME.get(mime)
+        if not spec:
+            raise HTTPException(status_code=415, detail=f"Attachment type not allowed: {mime or 'unknown'}")
+        ext, kind, max_bytes = spec
+        try:
+            blob = base64.b64decode(b64, validate=False)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid attachment encoding") from exc
+        if len(blob) > max_bytes or len(blob) == 0:
+            raise HTTPException(status_code=413, detail=f"Attachment too large (max {max_bytes // 1_000_000}MB)")
+        fid = uuid.uuid4().hex[:16]
+        fname = f"{fid}.{ext}"
+        folder = COMMS_ATTACHMENT_ROOT / _comms_safe_part(tenant) / _comms_safe_part(thread_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / fname).write_bytes(blob)
+        out.append(
+            {
+                "id": fid,
+                "name": _clean_str(att.get("name"), fname, 120),
+                "mimeType": mime,
+                "sizeBytes": len(blob),
+                "kind": kind,
+                "file": fname,
+            }
+        )
+    return out
+
+
+def _comms_att_view(tenant: str, thread_id: str, att: Any) -> dict[str, Any]:
+    if not isinstance(att, dict):
+        return {}
+    if att.get("file"):
+        exp = int(time.time()) + 6 * 3600
+        fname = str(att["file"])
+        sig = _comms_sign(tenant, thread_id, fname, exp)
+        from urllib.parse import quote
+
+        view = {k: v for k, v in att.items() if k != "file"}
+        view["url"] = f"/api/direct/chat/file/{quote(tenant)}/{quote(thread_id, safe='')}/{fname}?exp={exp}&sig={sig}"
+        return view
+    return att  # legacy inline attachments
+
+
+COMMS_MSG_COLS = (
+    "id, tenant_slug, customer_id, request_id, sender_role, sender_name, body, attachments, created_at, "
+    "thread_id, portal_user_id, status, is_internal, ref_type, ref_id, reply_to_id, delivered_at, read_at"
+)
+
+
+def _serialize_comms_msg(row: tuple[Any, ...]) -> dict[str, Any]:
+    atts = row[7]
+    if isinstance(atts, str):
+        try:
+            atts = json.loads(atts)
+        except Exception:
+            atts = []
+    thread_id = row[9] or ""
+    is_agency = (row[4] or "customer") != "customer"
+    return {
+        "id": row[0],
+        "tenantSlug": row[1],
+        "customerId": row[2],
+        "requestId": row[3] or "",
+        "senderRole": row[4] or "customer",
+        "senderName": row[5] or "Customer",
+        "senderBadge": "agency" if is_agency else "client",
+        "body": row[6] or "",
+        "attachments": [_comms_att_view(row[1], thread_id, a) for a in (atts if isinstance(atts, list) else [])],
+        "createdAt": row[8].isoformat() if row[8] else datetime.now(timezone.utc).isoformat(),
+        "threadId": thread_id,
+        "portalUserId": row[10] or "",
+        "status": row[11] or "sent",
+        "isInternal": bool(row[12]),
+        "refType": row[13] or "",
+        "refId": row[14] or "",
+        "replyToId": row[15],
+        "deliveredAt": row[16].isoformat() if row[16] else None,
+        "readAt": row[17].isoformat() if row[17] else None,
+    }
+
+
+def _comms_viewer(request: Request, tenant: str) -> tuple[str, dict[str, Any] | None]:
+    """Returns (kind, actor): kind in client | agency | public. Internal notes only ever go to 'agency'."""
+    actor = _get_authenticated_portal_actor(request, tenant)
+    if actor:
+        return ("client" if _is_portal_client_actor(actor) else "agency"), actor
+    if tenant == EEMP_TENANT_SLUG and get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+        return "agency", {"user_id": "super_admin", "email": PLATFORM_SUPER_ADMIN_EMAIL, "full_name": "EEMP Admin", "role": "super_admin", "customer_id": ""}
+    return "public", None
+
+
+def _comms_brand_name(conn: psycopg.Connection[Any], tenant: str, lang: str = "ar") -> str:
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT name_en, name_ar FROM eemp.tenant_brand_settings WHERE tenant_slug = %s LIMIT 1;", (tenant,))
+            r = cur.fetchone()
+            if r and (r[1] if lang == "ar" else r[0]):
+                return str(r[1] if lang == "ar" else r[0])
+            if r and (r[0] or r[1]):
+                return str(r[0] or r[1])
+    except Exception:
+        conn.rollback()
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=3) as mc:
+            with mc.cursor() as cur:
+                cur.execute("SELECT name_en, name_ar FROM eemp.tenants WHERE slug = %s LIMIT 1;", (tenant,))
+                r = cur.fetchone()
+                if r:
+                    return str((r[1] if lang == "ar" else r[0]) or r[0] or r[1] or tenant)
+    except Exception:
+        pass
+    return tenant
+
+
+def _comms_client_prefs(conn: psycopg.Connection[Any], tenant: str, user_id: str) -> dict[str, bool]:
+    prefs = dict(DEFAULT_PORTAL_NOTIFICATIONS)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT notifications FROM eemp.portal_users WHERE tenant_slug = %s AND id = %s LIMIT 1;", (tenant, user_id))
+            r = cur.fetchone()
+            if r and isinstance(r[0], dict):
+                prefs.update({k: bool(v) for k, v in r[0].items()})
+    except Exception:
+        conn.rollback()
+    return prefs
+
+
+def _comms_send_email_async(to_email: str, subject: str, body: str) -> bool:
+    host = os.environ.get("EEMP_SMTP_HOST", "").strip()
+    if not host or not to_email:
+        return False
+
+    def _run() -> None:
+        try:
+            import smtplib
+            from email.message import EmailMessage
+
+            msg = EmailMessage()
+            msg["From"] = os.environ.get("EEMP_SMTP_FROM", os.environ.get("EEMP_SMTP_USER", "no-reply@" + get_production_domain()))
+            msg["To"] = to_email
+            msg["Subject"] = subject
+            msg.set_content(body)
+            with smtplib.SMTP(host, int(os.environ.get("EEMP_SMTP_PORT", "587")), timeout=10) as s:
+                s.starttls()
+                if os.environ.get("EEMP_SMTP_USER"):
+                    s.login(os.environ["EEMP_SMTP_USER"], os.environ.get("EEMP_SMTP_PASS", ""))
+                s.send_message(msg)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
+def _comms_notify(
+    conn: psycopg.Connection[Any],
+    tenant: str,
+    *,
+    recipient_user_id: str,
+    recipient_role: str,
+    kind: str,
+    key: str,
+    title_ar: str,
+    title_en: str,
+    body_ar: str = "",
+    body_en: str = "",
+    deep_link: str = "",
+    ref_type: str = "",
+    ref_id: str = "",
+    thread_id: str = "",
+    customer_id: str = "",
+    recipient_email: str = "",
+) -> bool:
+    """Idempotent insert into eemp.notifications (unique per tenant/recipient/key). Honors client prefs."""
+    if not recipient_user_id:
+        return False
+    channels: dict[str, Any] = {"inApp": True}
+    if recipient_role == "client":
+        prefs = _comms_client_prefs(conn, tenant, recipient_user_id)
+        if kind.startswith("invoice") or kind.startswith("payment"):
+            if not prefs.get("invoiceReminders", True):
+                return False
+        if kind.startswith("report") and not prefs.get("campaignReports", True):
+            return False
+        channels["email"] = bool(prefs.get("emailUpdates", True))
+        channels["whatsapp"] = bool(prefs.get("whatsappAlerts", True))
+        if channels["email"] and recipient_email:
+            channels["emailQueued"] = _comms_send_email_async(
+                recipient_email,
+                title_en,
+                f"{title_en}\n{body_en}\n\n{deep_link}\n\n{title_ar}\n{body_ar}",
+            )
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.notifications (
+                tenant_slug, notif_key, recipient_user_id, recipient_role, kind,
+                title_en, title_ar, body_en, body_ar, deep_link, ref_type, ref_id, thread_id, customer_id, channels
+            )
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+            ON CONFLICT (tenant_slug, recipient_user_id, notif_key) DO NOTHING;
+            """,
+            (
+                tenant, key, recipient_user_id, recipient_role, kind, title_en[:200], title_ar[:200],
+                body_en[:400], body_ar[:400], deep_link, ref_type, ref_id, thread_id, customer_id, json.dumps(channels),
+            ),
+        )
+        return cur.rowcount > 0
+
+
+def _comms_agency_recipients(conn: psycopg.Connection[Any], tenant: str, assigned: str = "", exclude_user: str = "") -> list[tuple[str, str]]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, COALESCE(role, 'tenant_admin')
+            FROM eemp.portal_users
+            WHERE tenant_slug = %s AND COALESCE(status, 'active') = 'active'
+              AND (COALESCE(role, 'client') = ANY(%s) OR id = %s);
+            """,
+            (tenant, list(COMMS_ADMIN_NOTIFY_ROLES), assigned or ""),
+        )
+        return [(str(r[0]), str(r[1])) for r in cur.fetchall() if str(r[0]) != exclude_user]
+
+
+def _comms_client_recipient(conn: psycopg.Connection[Any], tenant: str, customer_id: str, portal_user_id: str = "") -> tuple[str, str] | None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, COALESCE(email, '')
+            FROM eemp.portal_users
+            WHERE tenant_slug = %s AND COALESCE(role, 'client') <> ALL(%s)
+              AND (id = %s OR (%s <> '' AND LOWER(customer_id) = LOWER(%s)))
+            ORDER BY (id = %s) DESC LIMIT 1;
+            """,
+            (tenant, list(WORKSPACE_ADMIN_ROLES), portal_user_id, customer_id, customer_id, portal_user_id),
+        )
+        r = cur.fetchone()
+        if r:
+            return str(r[0]), str(r[1])
+        cur.execute(
+            """
+            SELECT u.id, COALESCE(u.email, '')
+            FROM eemp.direct_customers c
+            JOIN eemp.portal_users u ON u.tenant_slug = c.tenant_slug AND LOWER(u.email) = LOWER(c.email)
+            WHERE c.tenant_slug = %s AND LOWER(c.customer_id) = LOWER(%s)
+              AND COALESCE(u.role, 'client') <> ALL(%s)
+            LIMIT 1;
+            """,
+            (tenant, customer_id, tuple(WORKSPACE_ADMIN_ROLES)),
+        )
+        r = cur.fetchone()
+        return (str(r[0]), str(r[1])) if r else None
+
+
+def _comms_emit_event(conn: psycopg.Connection[Any], tenant: str, event_type: str, data: dict[str, Any]) -> None:
+    """Structured outbox + signed dispatch to matching enabled workspace webhooks (best effort, async)."""
+    payload = {
+        "id": f"evt_{uuid.uuid4().hex[:18]}",
+        "event": event_type,
+        "workspace": tenant,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "data": data,
+    }
+    hooks: list[tuple[str, str, str]] = []
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO eemp.comms_events (tenant_slug, event_type, payload) VALUES (%s, %s, %s::jsonb);",
+                (tenant, event_type, json.dumps(payload, ensure_ascii=False)),
+            )
+            cur.execute(
+                """
+                SELECT id, target_url, signing_secret FROM eemp.workspace_webhooks
+                WHERE workspace_slug = %s AND is_enabled = TRUE AND events ? %s;
+                """,
+                (tenant, event_type),
+            )
+            hooks = [(str(r[0]), str(r[1]), str(r[2])) for r in cur.fetchall()]
+    except Exception:
+        conn.rollback()
+        return
+    if not hooks:
+        return
+
+    def _run() -> None:
+        for wh_id, url, secret in hooks:
+            try:
+                delivery_id = f"dlv_{uuid.uuid4().hex[:18]}"
+                code, latency, err, ok = _dispatch_signed_webhook(url, secret, event_type, payload, delivery_id)
+                with connect_tenant_db(tenant) as c2:
+                    with c2.cursor() as cur2:
+                        cur2.execute(
+                            """
+                            INSERT INTO eemp.workspace_webhook_deliveries (
+                                id, delivery_id, webhook_id, workspace_slug, event_type, payload_json,
+                                response_status, latency_ms, error_message, attempt_count, status
+                            ) VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,1,%s);
+                            """,
+                            (f"wdr_{uuid.uuid4().hex[:16]}", delivery_id, wh_id, tenant, event_type,
+                             json.dumps(payload), code, latency, err, "delivered" if ok else "failed"),
+                        )
+                    c2.commit()
+            except Exception:
+                continue
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _comms_customer_by_email(conn: psycopg.Connection[Any], tenant: str, email: str) -> str:
+    email = (email or "").strip().lower()
+    if not email:
+        return ""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT customer_id FROM eemp.direct_customers WHERE tenant_slug = %s AND LOWER(email) = %s LIMIT 1;",
+            (tenant, email),
+        )
+        r = cur.fetchone()
+        if r:
+            return str(r[0])
+        cur.execute(
+            "SELECT customer_id FROM eemp.portal_users WHERE tenant_slug = %s AND LOWER(email) = %s AND COALESCE(customer_id, '') <> '' LIMIT 1;",
+            (tenant, email),
+        )
+        r = cur.fetchone()
+        return str(r[0]) if r else ""
+
+
+def _comms_ensure_customer_for_client(conn: psycopg.Connection[Any], tenant: str, actor: dict[str, Any]) -> str:
+    cid = (actor.get("customer_id") or "").strip()
+    if cid:
+        return cid
+    email = (actor.get("email") or "").strip().lower()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT customer_id FROM eemp.direct_customers WHERE tenant_slug = %s AND LOWER(email) = %s LIMIT 1;",
+            (tenant, email),
+        )
+        r = cur.fetchone()
+        if r:
+            cid = str(r[0])
+        else:
+            prefix = re.sub(r"[^A-Z0-9]", "", tenant.upper())[:4] or "EEMP"
+            cid = f"CUST-{prefix}-{uuid.uuid4().hex[:6].upper()}"
+            cur.execute(
+                """
+                INSERT INTO eemp.direct_customers (customer_id, tenant_slug, company_name, contact_name, email, whatsapp)
+                VALUES (%s, %s, %s, %s, %s, '');
+                """,
+                (cid, tenant, actor.get("full_name") or email, actor.get("full_name") or email, email),
+            )
+        cur.execute(
+            "UPDATE eemp.portal_users SET customer_id = %s WHERE tenant_slug = %s AND id = %s AND COALESCE(customer_id, '') = '';",
+            (cid, tenant, actor.get("user_id")),
+        )
+    return cid
+
+
+def _comms_upsert_thread(
+    conn: psycopg.Connection[Any], tenant: str, cid: str, thread_id: str, request_id: str, portal_user_id: str
+) -> dict[str, Any]:
+    kind = "general" if thread_id.startswith("GEN-") else "rfp"
+    title = "استفسار عام / General inquiry" if kind == "general" else f"RFP {request_id or thread_id}"
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.chat_threads (tenant_slug, customer_id, portal_user_id, thread_id, request_id, kind, title)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (tenant_slug, customer_id, thread_id) DO UPDATE
+              SET last_message_at = NOW(),
+                  portal_user_id = CASE WHEN eemp.chat_threads.portal_user_id = '' THEN EXCLUDED.portal_user_id ELSE eemp.chat_threads.portal_user_id END,
+                  status = 'active'
+            RETURNING portal_user_id, assigned_staff_id, kind, title;
+            """,
+            (tenant, cid, portal_user_id, thread_id, request_id, kind, title),
+        )
+        r = cur.fetchone()
+    return {"portalUserId": r[0] or "", "assignedStaffId": r[1] or "", "kind": r[2], "title": r[3]}
+
+
+def _comms_thread_belongs(conn: psycopg.Connection[Any], tenant: str, cid: str, thread_id: str) -> bool:
+    if (cid or "").upper().startswith("TENANT-"):
+        return False
+    if thread_id == f"GEN-{cid}":
+        return True
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT 1 FROM eemp.direct_requests WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND request_id = %s
+            UNION ALL
+            SELECT 1 FROM eemp.chat_threads WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND thread_id = %s
+            LIMIT 1;
+            """,
+            (tenant, cid, thread_id, tenant, cid, thread_id),
+        )
+        return cur.fetchone() is not None
+
+
+def _comms_resolve_thread_id(body_thread: str, request_id: str, cid: str) -> str:
+    if body_thread:
+        return body_thread
+    if request_id:
+        return request_id
+    return f"GEN-{cid}"
+
+
 @app.get("/api/direct/chat")
 def list_direct_chat(
     request: Request,
     customerId: str = "",
     requestId: str = "",
+    threadId: str = "",
+    afterId: int = 0,
     tenantSlug: str | None = None,
     tenant_slug: str | None = None,
 ):
     resolved_tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
-    actor = _get_authenticated_portal_actor(request, resolved_tenant)
-    is_client = _is_portal_client_actor(actor)
+    kind, actor = _comms_viewer(request, resolved_tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required to read chat threads")
     cid = (customerId or "").strip()
-    if is_client and actor and not cid:
+    if kind == "client" and actor and not cid:
         cid = (actor.get("customer_id") or "").strip()
+    if cid.upper().startswith("TENANT-"):
+        raise HTTPException(status_code=403, detail="Reserved customer scope")
     if not cid:
-        return {"messages": []}
+        return {"messages": [], "unread": 0}
     try:
         with connect_tenant_db(resolved_tenant) as conn:
-            if is_client and actor and not _client_owns_customer(conn, resolved_tenant, actor, cid):
+            _ensure_comms_schema(conn, resolved_tenant)
+            if kind == "client" and actor and not _client_owns_customer(conn, resolved_tenant, actor, cid):
                 raise HTTPException(status_code=403, detail="Cannot read another client's RFP chat thread")
+            tid = (threadId or requestId or "").strip()
+            params: list[Any] = [resolved_tenant, cid]
+            where = "tenant_slug = %s AND LOWER(customer_id) = LOWER(%s)"
+            if tid:
+                where += " AND thread_id = %s"
+                params.append(tid)
+            if kind != "agency":
+                where += " AND is_internal = FALSE"
             with conn.cursor() as cur:
-                if requestId.strip():
+                # Opposite-side messages become 'delivered' once the other party fetches them.
+                opp = "sender_role <> 'customer'" if kind == "client" else "sender_role = 'customer'"
+                if kind in ("client", "agency"):
                     cur.execute(
-                        """
-                        SELECT id, tenant_slug, customer_id, request_id, sender_role, sender_name,
-                               body, attachments, created_at
-                        FROM eemp.direct_chat_messages
-                        WHERE tenant_slug = %s AND customer_id = %s AND request_id = %s
-                        ORDER BY created_at ASC
-                        LIMIT 200;
-                        """,
-                        (resolved_tenant, cid, requestId.strip()),
+                        f"UPDATE eemp.direct_chat_messages SET status = 'delivered', delivered_at = NOW() "
+                        f"WHERE {where} AND {opp} AND status = 'sent' AND is_internal = FALSE;",
+                        params,
                     )
-                else:
-                    cur.execute(
-                        """
-                        SELECT id, tenant_slug, customer_id, request_id, sender_role, sender_name,
-                               body, attachments, created_at
-                        FROM eemp.direct_chat_messages
-                        WHERE tenant_slug = %s AND customer_id = %s
-                        ORDER BY created_at ASC
-                        LIMIT 200;
-                        """,
-                        (resolved_tenant, cid),
-                    )
+                cur.execute(
+                    f"SELECT {COMMS_MSG_COLS} FROM eemp.direct_chat_messages WHERE {where} "
+                    f"AND id > %s ORDER BY created_at ASC, id ASC LIMIT 300;",
+                    params + [max(0, int(afterId or 0))],
+                )
                 rows = cur.fetchall()
-        return {"tenantSlug": resolved_tenant, "messages": [_serialize_direct_chat(r) for r in rows]}
+                unread = 0
+                if kind in ("client", "agency"):
+                    cur.execute(
+                        f"SELECT COUNT(*) FROM eemp.direct_chat_messages WHERE {where} AND {opp} "
+                        f"AND status <> 'read' AND is_internal = FALSE;",
+                        params,
+                    )
+                    unread = int(cur.fetchone()[0])
+            conn.commit()
+        return {
+            "tenantSlug": resolved_tenant,
+            "viewer": kind,
+            "threadId": tid,
+            "unread": unread,
+            "messages": [_serialize_comms_msg(r) for r in rows],
+            "serverTime": datetime.now(timezone.utc).isoformat(),
+        }
     except HTTPException:
         raise
     except Exception as exc:
@@ -6382,45 +7112,1060 @@ def list_direct_chat(
 async def post_direct_chat(request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
-    tenant_slug = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
-    actor = _get_authenticated_portal_actor(request, tenant_slug)
-    is_client = _is_portal_client_actor(actor)
+    tenant = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required to post chat messages")
+    _comms_rate_guard(f"chat:{tenant}:{actor.get('user_id')}", 40, 60)
     cid = _clean_str(body.get("customerId"), "", 64)
-    if is_client and actor and not cid:
-        cid = (actor.get("customer_id") or "").strip()
-    rid = _clean_str(body.get("requestId"), "", 64)
+    if cid.upper().startswith("TENANT-"):
+        raise HTTPException(status_code=403, detail="Reserved customer scope")
+    request_id = _clean_str(body.get("requestId"), "", 64)
     msg_body = _clean_str(body.get("body") or body.get("message") or body.get("messageText"), "", 4000)
-    attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
-    if not cid or (not msg_body and not attachments):
-        return _portal_error(400, "customerId and message body or attachment are required.")
-    sender_role = _clean_str(body.get("senderRole"), "customer", 32)
-    sender_name = _clean_str(body.get("senderName"), "Customer", 120)
-    if is_client and actor:
-        sender_role = "customer"
-        sender_name = actor.get("full_name") or actor.get("email") or "Customer"
+    raw_atts = body.get("attachments") if isinstance(body.get("attachments"), list) else []
+    if not msg_body and not raw_atts:
+        return _portal_error(400, "Message body or attachment is required.")
+    ref_type = _clean_str(body.get("refType"), "", 24).lower()
+    if ref_type not in COMMS_REF_TYPES:
+        ref_type = ""
+    ref_id = _clean_str(body.get("refId"), "", 80)
+    reply_to = body.get("replyToId")
+    reply_to = int(reply_to) if isinstance(reply_to, (int, float, str)) and str(reply_to).isdigit() else None
+    wants_internal = bool(body.get("isInternal"))
     try:
-        with connect_tenant_db(tenant_slug) as conn:
-            if is_client and actor and not _client_owns_customer(conn, tenant_slug, actor, cid):
+        with connect_tenant_db(tenant) as conn:
+            _ensure_comms_schema(conn, tenant)
+            portal_user_id = ""
+            if kind == "client" and actor:
+                cid = _comms_ensure_customer_for_client(conn, tenant, actor)
+                portal_user_id = str(actor.get("user_id") or "")
+                sender_role, sender_name, sender_uid = "customer", (actor.get("full_name") or actor.get("email") or "Customer"), portal_user_id
+                is_internal = False  # clients can never write or see internal notes
+            elif kind == "agency" and actor:
+                if not cid:
+                    return _portal_error(400, "customerId is required.")
+                sender_role = "agency"
+                sender_name = actor.get("full_name") or actor.get("email") or "Agency"
+                sender_uid = str(actor.get("user_id") or "")
+                is_internal = wants_internal
+            else:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            thread_id = _comms_resolve_thread_id(_clean_str(body.get("threadId"), "", 96), request_id, cid)
+            if kind == "client" and not _comms_thread_belongs(conn, tenant, cid, thread_id):
                 raise HTTPException(status_code=403, detail="Cannot post to another client's RFP chat thread")
+            if kind == "agency" and not (
+                _client_owns_customer_public(conn, tenant, cid) and _comms_thread_belongs(conn, tenant, cid, thread_id)
+            ):
+                raise HTTPException(status_code=403, detail="Customer or thread not found in this workspace")
+            if thread_id.startswith("GEN-"):
+                request_id = ""
+            elif not request_id:
+                request_id = thread_id
+            if kind == "agency":
+                # resolve the client portal user for the thread
+                rec = _comms_client_recipient(conn, tenant, cid)
+                portal_user_id = rec[0] if rec else ""
+            atts = _comms_store_attachments(tenant, thread_id, raw_atts)
+            th = _comms_upsert_thread(conn, tenant, cid, thread_id, request_id, portal_user_id)
+            portal_user_id = portal_user_id or th["portalUserId"]
             with conn.cursor() as cur:
                 cur.execute(
-                    """
+                    f"""
                     INSERT INTO eemp.direct_chat_messages (
-                        tenant_slug, customer_id, request_id, sender_role, sender_name, body, attachments
+                        tenant_slug, customer_id, request_id, sender_role, sender_name, body, attachments,
+                        thread_id, portal_user_id, status, is_internal, ref_type, ref_id, reply_to_id, sender_user_id
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
-                    RETURNING id, tenant_slug, customer_id, request_id, sender_role, sender_name,
-                              body, attachments, created_at;
+                    VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,'sent',%s,%s,%s,%s,%s)
+                    RETURNING {COMMS_MSG_COLS};
                     """,
-                    (tenant_slug, cid, rid, sender_role, sender_name, msg_body, json.dumps(attachments[:5])),
+                    (tenant, cid, request_id, sender_role, sender_name, msg_body, json.dumps(atts),
+                     thread_id, portal_user_id, is_internal, ref_type, ref_id, reply_to, sender_uid),
                 )
                 row = cur.fetchone()
+            msg = _serialize_comms_msg(row)
+            link = _comms_deep_link(tenant, ref_type or "rfp", ref_id or request_id, thread_id)
+            snippet_en = (msg_body or "📎 Attachment")[:140]
+            snippet_ar = (msg_body or "📎 مرفق")[:140]
+            if sender_role == "customer":
+                for uid, role in _comms_agency_recipients(conn, tenant, th["assignedStaffId"]):
+                    _comms_notify(
+                        conn, tenant, recipient_user_id=uid, recipient_role=role, kind="chat.message",
+                        key=f"chat:{msg['id']}", title_ar=f"رسالة جديدة من العميل {sender_name}",
+                        title_en=f"New message from client {sender_name}", body_ar=snippet_ar, body_en=snippet_en,
+                        deep_link=link, ref_type=ref_type or "rfp", ref_id=ref_id or request_id,
+                        thread_id=thread_id, customer_id=cid,
+                    )
+            elif is_internal:
+                for uid, role in _comms_agency_recipients(conn, tenant, th["assignedStaffId"], exclude_user=sender_uid):
+                    _comms_notify(
+                        conn, tenant, recipient_user_id=uid, recipient_role=role, kind="chat.internal_note",
+                        key=f"chat:{msg['id']}", title_ar="ملاحظة داخلية جديدة للفريق", title_en="New internal team note",
+                        body_ar=snippet_ar, body_en=snippet_en, deep_link=link.replace("/client/portal", "/"),
+                        ref_type=ref_type or "rfp", ref_id=ref_id or request_id, thread_id=thread_id, customer_id=cid,
+                    )
+            else:
+                rec = _comms_client_recipient(conn, tenant, cid, portal_user_id)
+                if rec:
+                    brand_ar = _comms_brand_name(conn, tenant, "ar")
+                    brand_en = _comms_brand_name(conn, tenant, "en")
+                    _comms_notify(
+                        conn, tenant, recipient_user_id=rec[0], recipient_role="client", kind="chat.reply",
+                        key=f"chat:{msg['id']}", title_ar=f"رد جديد من {brand_ar}", title_en=f"New reply from {brand_en}",
+                        body_ar=snippet_ar, body_en=snippet_en, deep_link=link, ref_type=ref_type or "rfp",
+                        ref_id=ref_id or request_id, thread_id=thread_id, customer_id=cid, recipient_email=rec[1],
+                    )
+            if not is_internal:
+                _comms_emit_event(conn, tenant, "chat.message.created", {
+                    "messageId": msg["id"], "threadId": thread_id, "customerId": cid,
+                    "senderRole": "client" if sender_role == "customer" else "agency",
+                    "snippet": snippet_en, "deepLink": link,
+                })
             conn.commit()
-        return JSONResponse(status_code=201, content={"ok": True, "message": _serialize_direct_chat(row)})
+        return JSONResponse(status_code=201, content={"ok": True, "message": msg, "threadId": thread_id})
     except HTTPException:
         raise
     except Exception as exc:
         return _portal_error(500, f"Failed to send chat message: {exc}")
+
+
+def _client_owns_customer_public(conn: psycopg.Connection[Any], tenant: str, cid: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM eemp.direct_customers WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) LIMIT 1;",
+            (tenant, cid),
+        )
+        return cur.fetchone() is not None
+
+
+def _comms_is_platform_admin(request: Request) -> bool:
+    return get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
+
+
+@app.post("/api/direct/chat/intake", status_code=201)
+async def direct_chat_intake(request: Request):
+    """Pre-login storefront intake: attach a brief to a request that was JUST created.
+    Scoped, rate limited, write-only (never returns thread history or PII)."""
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    _comms_rate_guard(f"chat-intake:{tenant}:{_comms_client_ip(request)}", 6, 600)
+    cid = _clean_str(body.get("customerId"), "", 64)
+    rid = _clean_str(body.get("requestId"), "", 64)
+    text = _clean_str(body.get("body") or body.get("messageText"), "", 600)
+    if not cid or not rid or cid.upper().startswith("TENANT-"):
+        return _portal_error(400, "customerId and requestId are required.")
+    raw_atts = body.get("attachments") if isinstance(body.get("attachments"), list) else []
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1 FROM eemp.direct_requests
+                WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND request_id = %s
+                  AND created_at > NOW() - INTERVAL '30 minutes' LIMIT 1;
+                """,
+                (tenant, cid, rid),
+            )
+            if not cur.fetchone():
+                raise HTTPException(status_code=403, detail="Intake window closed. Sign in to the client portal to continue.")
+        atts = _comms_store_attachments(tenant, rid, raw_atts[:3])
+        th = _comms_upsert_thread(conn, tenant, cid, rid, rid, "")
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.direct_chat_messages (tenant_slug, customer_id, request_id, sender_role, sender_name,
+                    body, attachments, thread_id, status, is_internal)
+                VALUES (%s,%s,%s,'customer','Storefront intake',%s,%s::jsonb,%s,'sent',FALSE) RETURNING id;
+                """,
+                (tenant, cid, rid, text or "📎", json.dumps(atts), rid),
+            )
+            mid = cur.fetchone()[0]
+        link = _comms_deep_link(tenant, "rfp", rid, rid).replace("/client/portal", "/")
+        for uid, role in _comms_agency_recipients(conn, tenant, th["assignedStaffId"]):
+            _comms_notify(conn, tenant, recipient_user_id=uid, recipient_role=role, kind="chat.message",
+                          key=f"chat:{mid}", title_ar="مرفقات جديدة من نموذج طلب العرض",
+                          title_en="New storefront request attachments", body_ar=(text or "📎")[:140],
+                          body_en=(text or "📎")[:140], deep_link=link, ref_type="rfp", ref_id=rid,
+                          thread_id=rid, customer_id=cid)
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True})
+
+
+# ------------------- Tenant <-> EEMP platform escalations --------------------
+# Stored in the EEMP platform workspace DB using reserved customer scope TENANT-<slug>.
+# Tenants only ever see their own thread; client PII is masked; EEMP-only notes stay hidden.
+
+ESC_CATEGORIES = {"support", "billing_review", "template_request", "other"}
+
+
+def _esc_ids(slug: str) -> tuple[str, str]:
+    return f"TENANT-{slug}", f"ESC-{slug}"
+
+
+def _esc_actor(request: Request, body_slug: str | None) -> tuple[str, str, str]:
+    """Returns (role, tenant_slug, actor_label). role is 'platform' or 'tenant'."""
+    if _comms_is_platform_admin(request):
+        slug = normalize_tenant_slug(body_slug or "")
+        return "platform", slug, PLATFORM_SUPER_ADMIN_EMAIL
+    tenant = resolve_write_tenant_scope(request, body_slug)
+    if tenant in (EEMP_TENANT_SLUG, PLATFORM_SLUG):
+        raise HTTPException(status_code=400, detail="Escalations are raised from a tenant workspace")
+    resolved, email, _role = _require_workspace_admin(request, tenant)
+    return "tenant", resolved, email or tenant
+
+
+@app.post("/api/platform/escalations", status_code=201)
+async def post_platform_escalation(request: Request):
+    body = await parse_optional_json(request)
+    raw = body.get("tenantSlug") or body.get("tenant_slug")
+    role, slug, label = _esc_actor(request, raw if isinstance(raw, str) else None)
+    if role == "platform" and slug in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG):
+        raise HTTPException(status_code=400, detail="tenantSlug is required")
+    _comms_rate_guard(f"esc:{role}:{slug}", 20, 60)
+    text = _clean_str(body.get("body"), "", 3000)
+    if not text:
+        return _portal_error(400, "Message body is required.")
+    category = _clean_str(body.get("category"), "support", 24).lower()
+    if category not in ESC_CATEGORIES:
+        category = "other"
+    internal = bool(body.get("isInternal")) and role == "platform"
+    cid, thread = _esc_ids(slug)
+    if role == "tenant":
+        text = _comms_redact_pii(text)
+    sender_role = "tenant_admin" if role == "tenant" else "platform"
+    sender_name = label if role == "platform" else f"{slug} · admin"
+    with connect_tenant_db(EEMP_TENANT_SLUG) as conn:
+        _ensure_comms_schema(conn, EEMP_TENANT_SLUG)
+        _comms_upsert_thread(conn, EEMP_TENANT_SLUG, cid, thread, "", "")
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                INSERT INTO eemp.direct_chat_messages (tenant_slug, customer_id, request_id, sender_role, sender_name,
+                    body, attachments, thread_id, status, is_internal, ref_type, ref_id)
+                VALUES (%s,%s,'',%s,%s,%s,'[]'::jsonb,%s,'sent',%s,'',%s)
+                RETURNING {COMMS_MSG_COLS};
+                """,
+                (EEMP_TENANT_SLUG, cid, sender_role, sender_name, text, thread, internal, category),
+            )
+            row = cur.fetchone()
+        msg = _serialize_comms_msg(row)
+        if role == "tenant":
+            _comms_notify(conn, EEMP_TENANT_SLUG, recipient_user_id="super_admin", recipient_role="platform_admin",
+                          kind="platform.escalation", key=f"esc:{msg['id']}",
+                          title_ar=f"تصعيد جديد من المنشأة {slug}", title_en=f"New escalation from tenant {slug}",
+                          body_ar=text[:140], body_en=text[:140],
+                          deep_link=f"https://{_comms_domain_host(EEMP_TENANT_SLUG)}/?escalation={slug}",
+                          ref_type="support", ref_id=slug, thread_id=thread, customer_id=cid)
+        conn.commit()
+    if role == "platform" and not internal:
+        with connect_tenant_db(slug) as tconn:
+            _ensure_comms_schema(tconn, slug)
+            for uid, urole in _comms_agency_recipients(tconn, slug):
+                _comms_notify(tconn, slug, recipient_user_id=uid, recipient_role=urole, kind="platform.reply",
+                              key=f"esc:{msg['id']}", title_ar="رد جديد من فريق عمليات المنصة",
+                              title_en="New reply from platform operations", body_ar=text[:140], body_en=text[:140],
+                              deep_link=f"https://{_comms_domain_host(slug)}/?escalation=1",
+                              ref_type="support", ref_id=thread, thread_id=thread)
+            tconn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "message": msg})
+
+
+@app.get("/api/platform/escalations")
+def list_platform_escalation(request: Request, tenantSlug: str | None = None, tenant_slug: str | None = None):
+    role, slug, _ = _esc_actor(request, tenantSlug or tenant_slug)
+    if role == "platform" and slug in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG):
+        raise HTTPException(status_code=400, detail="tenantSlug is required")
+    cid, thread = _esc_ids(slug)
+    opp = "sender_role = 'tenant_admin'" if role == "platform" else "sender_role = 'platform'"
+    hide = "" if role == "platform" else " AND is_internal = FALSE"
+    with connect_tenant_db(EEMP_TENANT_SLUG) as conn:
+        _ensure_comms_schema(conn, EEMP_TENANT_SLUG)
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE eemp.direct_chat_messages SET status = 'delivered', delivered_at = NOW() "
+                f"WHERE tenant_slug = %s AND customer_id = %s AND thread_id = %s AND {opp} AND status = 'sent' AND is_internal = FALSE;",
+                (EEMP_TENANT_SLUG, cid, thread),
+            )
+            cur.execute(
+                f"SELECT {COMMS_MSG_COLS} FROM eemp.direct_chat_messages WHERE tenant_slug = %s AND customer_id = %s "
+                f"AND thread_id = %s{hide} ORDER BY created_at ASC, id ASC LIMIT 300;",
+                (EEMP_TENANT_SLUG, cid, thread),
+            )
+            rows = cur.fetchall()
+            cur.execute(
+                f"SELECT COUNT(*) FROM eemp.direct_chat_messages WHERE tenant_slug = %s AND customer_id = %s "
+                f"AND thread_id = %s AND {opp} AND status <> 'read' AND is_internal = FALSE;",
+                (EEMP_TENANT_SLUG, cid, thread),
+            )
+            unread = int(cur.fetchone()[0])
+        conn.commit()
+    return {"viewer": role, "tenantSlug": slug, "threadId": thread, "unread": unread,
+            "messages": [_serialize_comms_msg(r) for r in rows]}
+
+
+@app.post("/api/platform/escalations/read")
+async def read_platform_escalation(request: Request):
+    body = await parse_optional_json(request)
+    raw = body.get("tenantSlug") or body.get("tenant_slug")
+    role, slug, _ = _esc_actor(request, raw if isinstance(raw, str) else None)
+    cid, thread = _esc_ids(slug)
+    opp = "sender_role = 'tenant_admin'" if role == "platform" else "sender_role = 'platform'"
+    with connect_tenant_db(EEMP_TENANT_SLUG) as conn:
+        _ensure_comms_schema(conn, EEMP_TENANT_SLUG)
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE eemp.direct_chat_messages SET status = 'read', read_at = NOW(), delivered_at = COALESCE(delivered_at, NOW()) "
+                f"WHERE tenant_slug = %s AND customer_id = %s AND thread_id = %s AND {opp} AND status <> 'read' AND is_internal = FALSE;",
+                (EEMP_TENANT_SLUG, cid, thread),
+            )
+            marked = cur.rowcount
+            if role == "platform":
+                cur.execute(
+                    "UPDATE eemp.notifications SET is_read = TRUE, read_at = NOW() WHERE tenant_slug = %s "
+                    "AND recipient_user_id = 'super_admin' AND thread_id = %s AND is_read = FALSE;",
+                    (EEMP_TENANT_SLUG, thread),
+                )
+        conn.commit()
+    return {"ok": True, "marked": marked}
+
+
+@app.get("/api/platform/escalations/threads")
+def list_platform_escalation_threads(request: Request):
+    if not _comms_is_platform_admin(request):
+        raise HTTPException(status_code=403, detail="Platform operations only")
+    with connect_tenant_db(EEMP_TENANT_SLUG) as conn:
+        _ensure_comms_schema(conn, EEMP_TENANT_SLUG)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT t.customer_id, t.last_message_at,
+                  (SELECT COUNT(*) FROM eemp.direct_chat_messages m WHERE m.tenant_slug = t.tenant_slug
+                     AND m.customer_id = t.customer_id AND m.thread_id = t.thread_id
+                     AND m.sender_role = 'tenant_admin' AND m.status <> 'read'),
+                  (SELECT m.body FROM eemp.direct_chat_messages m WHERE m.tenant_slug = t.tenant_slug
+                     AND m.customer_id = t.customer_id AND m.thread_id = t.thread_id
+                     ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
+                FROM eemp.chat_threads t
+                WHERE t.tenant_slug = %s AND t.customer_id LIKE 'TENANT-%%'
+                ORDER BY t.last_message_at DESC LIMIT 200;
+                """,
+                (EEMP_TENANT_SLUG,),
+            )
+            rows = cur.fetchall()
+    threads = [{"tenantSlug": str(r[0])[7:], "lastMessageAt": r[1].isoformat() if r[1] else None,
+                "unread": int(r[2] or 0), "lastMessage": (r[3] or "")[:160]} for r in rows]
+    return {"threads": threads, "unreadTotal": sum(t["unread"] for t in threads)}
+
+
+@app.post("/api/direct/chat/read")
+async def mark_direct_chat_read(request: Request):
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    cid = _clean_str(body.get("customerId"), "", 64)
+    if kind == "client":
+        cid = (actor.get("customer_id") or "").strip() or cid
+    thread_id = _clean_str(body.get("threadId") or body.get("requestId"), "", 96) or (f"GEN-{cid}" if cid else "")
+    if cid.upper().startswith("TENANT-"):
+        raise HTTPException(status_code=403, detail="Reserved customer scope")
+    if not cid or not thread_id:
+        return _portal_error(400, "customerId and threadId are required.")
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        if kind == "client" and not _client_owns_customer(conn, tenant, actor, cid):
+            raise HTTPException(status_code=403, detail="Cannot access another client's thread")
+        opp = "sender_role <> 'customer'" if kind == "client" else "sender_role = 'customer'"
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE eemp.direct_chat_messages SET status = 'read', read_at = NOW(), "
+                f"delivered_at = COALESCE(delivered_at, NOW()) "
+                f"WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND thread_id = %s "
+                f"AND {opp} AND status <> 'read' AND is_internal = FALSE;",
+                (tenant, cid, thread_id),
+            )
+            marked = cur.rowcount
+            cur.execute(
+                "UPDATE eemp.notifications SET is_read = TRUE, read_at = NOW() "
+                "WHERE tenant_slug = %s AND recipient_user_id = %s AND thread_id = %s AND kind LIKE 'chat.%%' AND is_read = FALSE;",
+                (tenant, str(actor.get("user_id")), thread_id),
+            )
+        conn.commit()
+    return {"ok": True, "marked": marked}
+
+
+@app.get("/api/direct/chat/threads")
+def list_direct_chat_threads(request: Request, tenantSlug: str | None = None, tenant_slug: str | None = None):
+    tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        params: list[Any] = [tenant]
+        scope = " AND t.customer_id NOT LIKE 'TENANT-%%'"
+        if kind == "client":
+            cid = _comms_ensure_customer_for_client(conn, tenant, actor)
+            conn.commit()
+            scope += " AND LOWER(t.customer_id) = LOWER(%s)"
+            params.append(cid)
+        opp = "m.sender_role <> 'customer'" if kind == "client" else "m.sender_role = 'customer'"
+        internal = "" if kind == "agency" else " AND m.is_internal = FALSE"
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT t.thread_id, t.customer_id, t.portal_user_id, t.request_id, t.kind, t.title, t.status,
+                       t.assigned_staff_id, t.last_message_at,
+                       COALESCE(c.contact_name, ''), COALESCE(c.company_name, ''),
+                       (SELECT COUNT(*) FROM eemp.direct_chat_messages m
+                          WHERE m.tenant_slug = t.tenant_slug AND m.customer_id = t.customer_id
+                            AND m.thread_id = t.thread_id AND {opp} AND m.status <> 'read' AND m.is_internal = FALSE),
+                       (SELECT m.body FROM eemp.direct_chat_messages m
+                          WHERE m.tenant_slug = t.tenant_slug AND m.customer_id = t.customer_id
+                            AND m.thread_id = t.thread_id{internal} ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
+                FROM eemp.chat_threads t
+                LEFT JOIN eemp.direct_customers c ON c.tenant_slug = t.tenant_slug AND c.customer_id = t.customer_id
+                WHERE t.tenant_slug = %s{scope}
+                ORDER BY t.last_message_at DESC LIMIT 200;
+                """,
+                params,
+            )
+            rows = cur.fetchall()
+    threads = [
+        {
+            "threadId": r[0], "customerId": r[1], "portalUserId": r[2], "requestId": r[3], "kind": r[4],
+            "title": r[5], "status": r[6], "assignedStaffId": r[7],
+            "lastMessageAt": r[8].isoformat() if r[8] else None,
+            "contactName": r[9], "companyName": r[10], "unread": int(r[11] or 0), "lastMessage": (r[12] or "")[:160],
+        }
+        for r in rows
+    ]
+    return {"tenantSlug": tenant, "viewer": kind, "threads": threads, "unreadTotal": sum(t["unread"] for t in threads)}
+
+
+@app.get("/api/direct/chat/quick-replies")
+def direct_chat_quick_replies(request: Request, tenantSlug: str | None = None, tenant_slug: str | None = None):
+    tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    kind, _ = _comms_viewer(request, tenant)
+    if kind != "agency":
+        raise HTTPException(status_code=403, detail="Agency staff only")
+    return {"templates": COMMS_QUICK_REPLIES}
+
+
+@app.get("/api/direct/chat/file/{tenant}/{thread_id}/{fname}")
+def direct_chat_file(tenant: str, thread_id: str, fname: str, request: Request, exp: int = 0, sig: str = ""):
+    from fastapi.responses import FileResponse
+
+    host_slug = _extract_host_workspace_slug(request)
+    if host_slug and host_slug != normalize_tenant_slug(tenant):
+        raise HTTPException(status_code=403, detail="Cross-workspace access denied")
+    if exp < int(time.time()) or not hmac.compare_digest(sig, _comms_sign(tenant, thread_id, fname, exp)):
+        raise HTTPException(status_code=403, detail="Invalid or expired file link")
+    path = COMMS_ATTACHMENT_ROOT / _comms_safe_part(tenant) / _comms_safe_part(thread_id) / _comms_safe_part(fname)
+    ext = path.suffix.lstrip(".").lower()
+    mime = next((m for m, spec in COMMS_ALLOWED_MIME.items() if spec[0] == ext), None)
+    if not path.is_file() or not mime:
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(str(path), media_type=mime, headers={"Cache-Control": "private, max-age=600", "Content-Disposition": "inline"})
+
+
+# ---------------------------- Notifications ----------------------------------
+
+def _comms_notif_actor(request: Request, tenant: str) -> dict[str, Any]:
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return actor
+
+
+@app.get("/api/notifications")
+def list_notifications(
+    request: Request, unreadOnly: bool = False, limit: int = 30,
+    tenantSlug: str | None = None, tenant_slug: str | None = None,
+):
+    tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    actor = _comms_notif_actor(request, tenant)
+    uid = str(actor.get("user_id"))
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) FROM eemp.notifications WHERE tenant_slug = %s AND recipient_user_id = %s AND is_read = FALSE;",
+                (tenant, uid),
+            )
+            unread = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT id, kind, title_en, title_ar, body_en, body_ar, deep_link, ref_type, ref_id, thread_id,
+                       customer_id, is_read, created_at, recipient_role
+                FROM eemp.notifications
+                WHERE tenant_slug = %s AND recipient_user_id = %s AND (%s = FALSE OR is_read = FALSE)
+                ORDER BY created_at DESC, id DESC LIMIT %s;
+                """,
+                (tenant, uid, bool(unreadOnly), max(1, min(100, int(limit)))),
+            )
+            rows = cur.fetchall()
+    return {
+        "tenantSlug": tenant,
+        "unread": unread,
+        "notifications": [
+            {
+                "id": r[0], "kind": r[1], "titleEn": r[2], "titleAr": r[3], "bodyEn": r[4], "bodyAr": r[5],
+                "deepLink": r[6], "refType": r[7], "refId": r[8], "threadId": r[9], "customerId": r[10],
+                "isRead": r[11], "createdAt": r[12].isoformat() if r[12] else None, "recipientRole": r[13],
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.post("/api/notifications/read")
+async def mark_notifications_read(request: Request):
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    actor = _comms_notif_actor(request, tenant)
+    uid = str(actor.get("user_id"))
+    ids = [int(i) for i in (body.get("ids") or []) if str(i).isdigit()][:200]
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        with conn.cursor() as cur:
+            if body.get("all"):
+                cur.execute(
+                    "UPDATE eemp.notifications SET is_read = TRUE, read_at = NOW() "
+                    "WHERE tenant_slug = %s AND recipient_user_id = %s AND is_read = FALSE;",
+                    (tenant, uid),
+                )
+            elif ids:
+                cur.execute(
+                    "UPDATE eemp.notifications SET is_read = TRUE, read_at = NOW() "
+                    "WHERE tenant_slug = %s AND recipient_user_id = %s AND id = ANY(%s) AND is_read = FALSE;",
+                    (tenant, uid, ids),
+                )
+            updated = cur.rowcount
+        conn.commit()
+    return {"ok": True, "updated": updated}
+
+
+@app.post("/api/comms/events", status_code=201)
+async def post_comms_event(request: Request):
+    """Domain events (offer sent, deliverable approved, invoice issued, ...) -> notifications + webhook outbox."""
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    event = _clean_str(body.get("event"), "", 48)
+    table = COMMS_AGENCY_EVENTS if kind == "agency" else COMMS_CLIENT_EVENTS
+    if event not in table:
+        raise HTTPException(status_code=403, detail="Event not permitted for this role")
+    ref_type, title_ar, title_en = table[event]
+    ref_id = _clean_str(body.get("refId"), "", 80)
+    summary = _clean_str(body.get("summary"), "", 240)
+    cid = _clean_str(body.get("customerId"), "", 64)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        if kind == "client":
+            cid = _comms_ensure_customer_for_client(conn, tenant, actor)
+        elif not cid:
+            cid = _comms_customer_by_email(conn, tenant, _clean_str(body.get("clientEmail"), "", 160))
+        if not cid:
+            return _portal_error(400, "customerId (or a known clientEmail) is required.")
+        link = _comms_deep_link(tenant, ref_type, ref_id, _clean_str(body.get("threadId"), "", 96))
+        key = f"{event}:{ref_id or 'x'}:{_clean_str(body.get('nonce'), '', 40) or datetime.now(timezone.utc).strftime('%Y%m%d%H%M')}"
+        sent = 0
+        if kind == "agency":
+            rec = _comms_client_recipient(conn, tenant, cid)
+            if rec and _comms_notify(
+                conn, tenant, recipient_user_id=rec[0], recipient_role="client", kind=event, key=key,
+                title_ar=title_ar, title_en=title_en, body_ar=summary, body_en=summary, deep_link=link,
+                ref_type=ref_type, ref_id=ref_id, customer_id=cid, recipient_email=rec[1],
+            ):
+                sent += 1
+        else:
+            for uid, role in _comms_agency_recipients(conn, tenant):
+                if _comms_notify(
+                    conn, tenant, recipient_user_id=uid, recipient_role=role, kind=event, key=key,
+                    title_ar=title_ar, title_en=title_en, body_ar=summary, body_en=summary,
+                    deep_link=link.replace("/client/portal", "/"), ref_type=ref_type, ref_id=ref_id, customer_id=cid,
+                ):
+                    sent += 1
+        _comms_emit_event(conn, tenant, event, {"refType": ref_type, "refId": ref_id, "customerId": cid, "summary": summary, "deepLink": link})
+        conn.commit()
+    return {"ok": True, "notified": sent, "deepLink": link}
+
+
+def _comms_hook_notify_admins(tenant: str, event: str, ref_type: str, ref_id: str, cid: str, summary: str) -> None:
+    """Best-effort server-side hook used by payment / request endpoints."""
+    try:
+        ar, en = (COMMS_CLIENT_EVENTS.get(event) or COMMS_AGENCY_EVENTS.get(event) or ("", "", ""))[1:3]
+        with connect_tenant_db(tenant) as conn:
+            _ensure_comms_schema(conn, tenant)
+            link = _comms_deep_link(tenant, ref_type, ref_id)
+            if event in COMMS_CLIENT_EVENTS:
+                for uid, role in _comms_agency_recipients(conn, tenant):
+                    _comms_notify(conn, tenant, recipient_user_id=uid, recipient_role=role, kind=event,
+                                  key=f"{event}:{ref_id}", title_ar=ar, title_en=en, body_ar=summary, body_en=summary,
+                                  deep_link=link.replace("/client/portal", "/"), ref_type=ref_type, ref_id=ref_id, customer_id=cid)
+            else:
+                rec = _comms_client_recipient(conn, tenant, cid)
+                if rec:
+                    _comms_notify(conn, tenant, recipient_user_id=rec[0], recipient_role="client", kind=event,
+                                  key=f"{event}:{ref_id}", title_ar=ar, title_en=en, body_ar=summary, body_en=summary,
+                                  deep_link=link, ref_type=ref_type, ref_id=ref_id, customer_id=cid, recipient_email=rec[1])
+            _comms_emit_event(conn, tenant, event, {"refType": ref_type, "refId": ref_id, "customerId": cid, "summary": summary, "deepLink": link})
+            conn.commit()
+    except Exception:
+        pass
+
+
+# ------------------------------ Sharing --------------------------------------
+
+def _comms_share_context(conn: psycopg.Connection[Any], tenant: str, kind: str, actor: dict[str, Any], ref_type: str, ref_id: str, thread_id: str, cid: str) -> dict[str, Any]:
+    """Collect only client-safe data (never internal notes, never other clients)."""
+    if kind == "client":
+        cid = _comms_ensure_customer_for_client(conn, tenant, actor)
+    info: dict[str, Any] = {"customerId": cid, "clientName": "", "clientPhone": "", "clientEmail": "", "summary": "", "title": ""}
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT contact_name, company_name, email, COALESCE(NULLIF(whatsapp, ''), phone) FROM eemp.direct_customers "
+            "WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) LIMIT 1;",
+            (tenant, cid),
+        )
+        r = cur.fetchone()
+        if r:
+            info.update(clientName=r[0] or r[1] or "", clientEmail=r[2] or "", clientPhone=re.sub(r"\D", "", r[3] or ""))
+        if ref_type in ("", "rfp", "thread"):
+            tid = thread_id or ref_id or f"GEN-{cid}"
+            if not _comms_thread_belongs(conn, tenant, cid, tid):
+                raise HTTPException(status_code=403, detail="Thread not in your scope")
+            info["threadId"] = tid
+            cur.execute(
+                "SELECT body FROM eemp.direct_chat_messages WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) "
+                "AND thread_id = %s AND is_internal = FALSE AND body <> '' ORDER BY created_at DESC, id DESC LIMIT 1;",
+                (tenant, cid, tid),
+            )
+            m = cur.fetchone()
+            info["summary"] = (m[0] if m else "")[:140]
+            info["title"] = tid
+        elif ref_type in ("offer", "contract"):
+            cur.execute(
+                "SELECT project_title, status FROM eemp.direct_requests WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND request_id = %s LIMIT 1;",
+                (tenant, cid, ref_id),
+            )
+            q = cur.fetchone()
+            if q:
+                info["title"] = q[0]
+                info["summary"] = f"{q[0]} · {q[1]}"
+        elif ref_type == "invoice":
+            cur.execute(
+                "SELECT invoice_ref, amount_usd, currency, status FROM eemp.client_payments WHERE tenant_slug = %s "
+                "AND LOWER(customer_id) = LOWER(%s) AND (payment_code = %s OR invoice_ref = %s) ORDER BY created_at DESC LIMIT 1;",
+                (tenant, cid, ref_id, ref_id),
+            )
+            q = cur.fetchone()
+            if q:
+                info["title"] = q[0]
+                info["summary"] = f"{q[0]} · {q[1]} USD · {q[3]}"
+    return info
+
+
+@app.post("/api/comms/share")
+async def comms_share(request: Request):
+    """Builds scoped deep link + WhatsApp / mailto payloads. Optionally queues SMTP mail when configured."""
+    from urllib.parse import quote
+
+    body = await parse_optional_json(request)
+    raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    ref_type = _clean_str(body.get("refType"), "rfp", 24).lower()
+    if ref_type not in COMMS_REF_TYPES | {"thread"}:
+        ref_type = "rfp"
+    ref_id = _clean_str(body.get("refId"), "", 80)
+    thread_id = _clean_str(body.get("threadId"), "", 96)
+    cid = _clean_str(body.get("customerId"), "", 64)
+    send_email = bool(body.get("sendEmail"))
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        if kind == "agency" and not cid:
+            cid = _comms_customer_by_email(conn, tenant, _clean_str(body.get("clientEmail"), "", 160))
+        if kind == "agency" and not cid and ref_type in ("offer", "contract", "invoice", "deliverable"):
+            info = {"customerId": "", "clientName": "", "clientPhone": "", "clientEmail": "", "summary": "", "title": ""}
+        else:
+            info = _comms_share_context(conn, tenant, kind, actor, ref_type, ref_id, thread_id, cid)
+        if kind == "agency":
+            info["clientName"] = info["clientName"] or _clean_str(body.get("clientName"), "", 120)
+            info["clientEmail"] = info["clientEmail"] or _clean_str(body.get("clientEmail"), "", 160)
+            info["clientPhone"] = info["clientPhone"] or re.sub(r"\D", "", _clean_str(body.get("clientPhone"), "", 40))
+        brand_ar = _comms_brand_name(conn, tenant, "ar")
+        brand_en = _comms_brand_name(conn, tenant, "en")
+        agency_phone = agency_email = ""
+        with conn.cursor() as cur:
+            cur.execute("SELECT whatsapp, email FROM eemp.tenant_brand_settings WHERE tenant_slug = %s LIMIT 1;", (tenant,))
+            b = cur.fetchone()
+            if b:
+                agency_phone, agency_email = re.sub(r"\D", "", b[0] or ""), b[1] or ""
+    safe_ref = info.get("threadId") if ref_type in ("", "rfp", "thread") else ref_id
+    link = _comms_deep_link(tenant, "rfp" if ref_type in ("", "thread") else ref_type, "" if ref_type in ("", "rfp", "thread") else ref_id, info.get("threadId", thread_id))
+    summary = info["summary"]
+    if kind == "agency":
+        extra = _clean_str(body.get("summary"), "", 240)
+        summary = extra or summary
+    client_name = info["clientName"] or "—"
+    ref_label = safe_ref or info.get("title") or ref_type
+    text = (
+        f"{brand_ar} — مرحباً {client_name}\nالمرجع: {ref_label}\n{summary}\nالرابط الآمن: {link}\n\n"
+        f"{brand_en} — Hello {client_name}\nReference: {ref_label}\n{summary}\nSecure link: {link}"
+    ).strip()
+    subject = f"[{ref_label}] {brand_en} · {brand_ar}"
+    to_phone = info["clientPhone"] if kind == "agency" else agency_phone
+    to_email = info["clientEmail"] if kind == "agency" else agency_email
+    wa = f"https://wa.me/{to_phone}?text={quote(text)}" if to_phone else f"https://wa.me/?text={quote(text)}"
+    mailto = f"mailto:{quote(to_email)}?subject={quote(subject)}&body={quote(text)}"
+    queued = False
+    if send_email and kind == "agency" and to_email:
+        queued = _comms_send_email_async(to_email, subject, text)
+    return {
+        "ok": True, "tenantSlug": tenant, "deepLink": link, "whatsappUrl": wa, "mailtoUrl": mailto,
+        "subject": subject, "text": text, "emailQueued": queued, "smtpConfigured": bool(os.environ.get("EEMP_SMTP_HOST")),
+    }
+
+
+@app.get("/api/comms/summary")
+def comms_summary(
+    request: Request, refType: str = "rfp", refId: str = "", threadId: str = "", customerId: str = "",
+    lang: str = "ar", tenantSlug: str | None = None, tenant_slug: str | None = None,
+):
+    """Print / PDF friendly RTL-LTR summary (internal notes are never included)."""
+    from fastapi.responses import HTMLResponse
+    import html as _html
+
+    tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind not in ("client", "agency") or not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    is_ar = lang != "en"
+    with connect_tenant_db(tenant) as conn:
+        _ensure_comms_schema(conn, tenant)
+        rt = refType if refType in COMMS_REF_TYPES | {"thread"} else "rfp"
+        info = _comms_share_context(conn, tenant, kind, actor, rt, refId, threadId, customerId.strip())
+        brand = _comms_brand_name(conn, tenant, "ar" if is_ar else "en")
+        rows: list[tuple[Any, ...]] = []
+        if rt in ("", "rfp", "thread") and info.get("threadId"):
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sender_role, sender_name, body, created_at FROM eemp.direct_chat_messages "
+                    "WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND thread_id = %s AND is_internal = FALSE "
+                    "ORDER BY created_at ASC, id ASC LIMIT 500;",
+                    (tenant, info["customerId"], info["threadId"]),
+                )
+                rows = cur.fetchall()
+    e = _html.escape
+    lines = "".join(
+        f"<div class='m'><b>{e(str(r[1] or ''))}</b> <span class='b'>{'عميل' if r[0] == 'customer' else 'فريق الوكالة'}</span>"
+        f"<small>{e(r[3].strftime('%Y-%m-%d %H:%M') if r[3] else '')}</small><p>{e(str(r[2] or ''))}</p></div>"
+        for r in rows
+    )
+    doc = (
+        f"<!doctype html><html lang='{'ar' if is_ar else 'en'}' dir='{'rtl' if is_ar else 'ltr'}'><head><meta charset='utf-8'>"
+        f"<title>{e(brand)} — {e(str(info.get('title') or refId))}</title><style>"
+        "body{font-family:system-ui,Tahoma,Arial,sans-serif;margin:32px;color:#0f172a}h1{font-size:20px;margin:0 0 4px}"
+        ".meta{color:#475569;font-size:12px;margin-bottom:16px}.m{border:1px solid #e2e8f0;border-radius:8px;padding:8px 12px;margin:8px 0}"
+        ".m p{white-space:pre-wrap;margin:6px 0 0}.b{background:#e0f2f1;border-radius:6px;padding:0 6px;font-size:11px;margin:0 6px}"
+        "small{color:#64748b}@media print{button{display:none}}</style></head><body>"
+        f"<button onclick='window.print()'>{'طباعة / PDF' if is_ar else 'Print / PDF'}</button>"
+        f"<h1>{e(brand)}</h1><div class='meta'>{e(info.get('clientName') or '')} · {e(str(info.get('title') or refId))} · "
+        f"{e(datetime.now(timezone.utc).strftime('%Y-%m-%d'))}</div><p>{e(info.get('summary') or '')}</p>{lines}</body></html>"
+    )
+    return HTMLResponse(doc, headers={"Cache-Control": "no-store"})
+
+
+# =============================================================================
+# STUDIO STATE (formerly Firestore: users / marketingPlans / customProductions)
+# Control-plane PostgreSQL (eemp_db). Firebase Auth remains the identity layer:
+# the caller's Firebase ID token is cryptographically verified; rows are owned by uid.
+# =============================================================================
+
+_studio_schema_ready = False
+_studio_schema_lock = threading.Lock()
+STUDIO_VIEW_MODES = {"bilingual", "en", "ar"}
+STUDIO_PLAN_STATUSES = {"draft", "in_review", "approved", "archived", "launched", "active", "completed"}
+STUDIO_MAX_JSON_BYTES = 400_000
+
+
+def _ensure_studio_schema(conn: psycopg.Connection[Any]) -> None:
+    global _studio_schema_ready
+    if _studio_schema_ready:
+        return
+    with _studio_schema_lock:
+        if _studio_schema_ready:
+            return
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(88421004);")
+            cur.execute("CREATE SCHEMA IF NOT EXISTS eemp;")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.studio_user_profiles (
+                    uid TEXT PRIMARY KEY,
+                    email TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    preferred_view_mode TEXT NOT NULL DEFAULT 'bilingual',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.studio_marketing_plans (
+                    id TEXT PRIMARY KEY,
+                    owner_uid TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    data JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.studio_custom_productions (
+                    id TEXT PRIMARY KEY,
+                    owner_uid TEXT NOT NULL,
+                    slug TEXT NOT NULL DEFAULT '',
+                    data JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.legacy_import_archive (
+                    id BIGSERIAL PRIMARY KEY,
+                    source_name TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL UNIQUE,
+                    payload JSONB NOT NULL,
+                    imported_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_studio_plans_owner ON eemp.studio_marketing_plans (owner_uid, updated_at DESC);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_studio_prods_owner ON eemp.studio_custom_productions (owner_uid, updated_at DESC);")
+        conn.commit()
+        _studio_schema_ready = True
+
+
+@contextmanager
+def _studio_conn() -> Iterator[psycopg.Connection[Any]]:
+    with psycopg.connect(get_db_url(), connect_timeout=5) as conn:
+        _ensure_studio_schema(conn)
+        yield conn
+
+
+def _studio_uid(request: Request) -> tuple[str, str, str]:
+    """Verified Firebase identity (uid, email, display name). Anonymous / unverified tokens -> 401."""
+    token = _extract_bearer_token(request) or ""
+    payload = _verify_firebase_id_token(token) if token and not token.startswith("eemp_t_") else None
+    uid = str((payload or {}).get("user_id") or (payload or {}).get("sub") or "").strip()
+    if not payload or not uid or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", uid):
+        raise HTTPException(status_code=401, detail="Valid Firebase sign-in required")
+    return uid, str(payload.get("email") or "")[:254], str(payload.get("name") or payload.get("email") or "")[:120]
+
+
+def _studio_ms(ts: Any) -> int:
+    return int(ts.timestamp() * 1000) if ts else int(time.time() * 1000)
+
+
+def _studio_plan_out(row: tuple[Any, ...]) -> dict[str, Any]:
+    data = row[3] if isinstance(row[3], dict) else {}
+    return {**data, "id": row[0], "ownerId": row[1], "status": row[2], "createdAtMs": _studio_ms(row[4]), "updatedAtMs": _studio_ms(row[5])}
+
+
+def _studio_prod_out(row: tuple[Any, ...]) -> dict[str, Any]:
+    data = row[2] if isinstance(row[2], dict) else {}
+    return {**data, "slug": row[1] or data.get("slug", ""), "isCustom": True, "recordId": row[0], "firestoreId": row[0]}
+
+
+def _studio_json_guard(value: Any) -> Any:
+    if len(json.dumps(value, ensure_ascii=False)) > STUDIO_MAX_JSON_BYTES:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    return value
+
+
+@app.get("/api/studio/profile")
+def studio_get_profile(request: Request):
+    uid, email, name = _studio_uid(request)
+    with _studio_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT preferred_view_mode FROM eemp.studio_user_profiles WHERE uid = %s;", (uid,))
+            row = cur.fetchone()
+            if not row:
+                cur.execute(
+                    "INSERT INTO eemp.studio_user_profiles (uid, email, display_name) VALUES (%s,%s,%s) "
+                    "ON CONFLICT (uid) DO NOTHING;",
+                    (uid, email, name),
+                )
+        conn.commit()
+    return {"uid": uid, "preferredViewMode": (row[0] if row else "bilingual")}
+
+
+@app.put("/api/studio/profile")
+async def studio_put_profile(request: Request):
+    uid, email, name = _studio_uid(request)
+    body = await parse_optional_json(request)
+    mode = str(body.get("preferredViewMode") or "")
+    if mode not in STUDIO_VIEW_MODES:
+        return _portal_error(400, "Invalid view mode.")
+    with _studio_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO eemp.studio_user_profiles (uid, email, display_name, preferred_view_mode) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (uid) DO UPDATE SET preferred_view_mode = EXCLUDED.preferred_view_mode, updated_at = NOW();",
+                (uid, email, name, mode),
+            )
+        conn.commit()
+    return {"ok": True, "preferredViewMode": mode}
+
+
+@app.get("/api/studio/plans")
+def studio_list_plans(request: Request):
+    uid, _, _ = _studio_uid(request)
+    with _studio_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, owner_uid, status, data, created_at, updated_at FROM eemp.studio_marketing_plans "
+                "WHERE owner_uid = %s ORDER BY updated_at DESC LIMIT 50;",
+                (uid,),
+            )
+            rows = cur.fetchall()
+    return {"plans": [_studio_plan_out(r) for r in rows]}
+
+
+@app.post("/api/studio/plans", status_code=201)
+async def studio_create_plan(request: Request):
+    uid, _, _ = _studio_uid(request)
+    _comms_rate_guard(f"studio-plan:{uid}", 30, 60)
+    body = await parse_optional_json(request)
+    plan = body.get("plan") if isinstance(body.get("plan"), dict) else {}
+    plan = {k: v for k, v in plan.items() if k not in ("id", "ownerId", "createdAtMs", "updatedAtMs")}
+    _studio_json_guard(plan)
+    pid = f"plan-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+    status = str(plan.get("status") or "draft")
+    if status not in STUDIO_PLAN_STATUSES:
+        status = "draft"
+    with _studio_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO eemp.studio_marketing_plans (id, owner_uid, status, data) VALUES (%s,%s,%s,%s::jsonb) "
+                "RETURNING id, owner_uid, status, data, created_at, updated_at;",
+                (pid, uid, status, json.dumps(plan, ensure_ascii=False)),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "plan": _studio_plan_out(row)})
+
+
+def _studio_owned_row(conn: psycopg.Connection[Any], table: str, rid: str, uid: str) -> tuple[Any, ...]:
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT owner_uid FROM eemp.{table} WHERE id = %s;", (rid,))
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Not found")
+    if r[0] != uid:
+        raise HTTPException(status_code=403, detail="Not your record")
+    return r
+
+
+@app.patch("/api/studio/plans/{plan_id}")
+async def studio_update_plan(plan_id: str, request: Request):
+    uid, _, _ = _studio_uid(request)
+    body = await parse_optional_json(request)
+    patch: dict[str, Any] = {}
+    for key, cap in (("titleEn", 180), ("titleAr", 180), ("notes", 4000)):
+        if isinstance(body.get(key), str):
+            patch[key] = body[key].strip()[:cap]
+    status = body.get("status")
+    if isinstance(status, str):
+        if status not in STUDIO_PLAN_STATUSES:
+            return _portal_error(400, "Invalid status.")
+        patch["status"] = status
+    with _studio_conn() as conn:
+        _studio_owned_row(conn, "studio_marketing_plans", plan_id, uid)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE eemp.studio_marketing_plans SET data = data || %s::jsonb, "
+                "status = COALESCE(%s, status), updated_at = NOW() WHERE id = %s AND owner_uid = %s;",
+                (json.dumps(patch, ensure_ascii=False), patch.get("status"), plan_id, uid),
+            )
+        conn.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/studio/plans/{plan_id}")
+def studio_delete_plan(plan_id: str, request: Request):
+    uid, _, _ = _studio_uid(request)
+    with _studio_conn() as conn:
+        _studio_owned_row(conn, "studio_marketing_plans", plan_id, uid)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM eemp.studio_marketing_plans WHERE id = %s AND owner_uid = %s;", (plan_id, uid))
+        conn.commit()
+    return {"ok": True}
+
+
+@app.get("/api/studio/productions")
+def studio_list_productions(request: Request):
+    uid, _, _ = _studio_uid(request)
+    with _studio_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, slug, data FROM eemp.studio_custom_productions WHERE owner_uid = %s ORDER BY updated_at DESC LIMIT 30;",
+                (uid,),
+            )
+            rows = cur.fetchall()
+    return {"productions": [_studio_prod_out(r) for r in rows]}
+
+
+@app.post("/api/studio/productions", status_code=201)
+async def studio_create_production(request: Request):
+    uid, _, _ = _studio_uid(request)
+    _comms_rate_guard(f"studio-prod:{uid}", 20, 60)
+    body = await parse_optional_json(request)
+    prod = body.get("production") if isinstance(body.get("production"), dict) else {}
+    prod = {k: v for k, v in prod.items() if k not in ("isCustom", "recordId", "firestoreId", "ownerId")}
+    _studio_json_guard(prod)
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str(prod.get("slug") or prod.get("nameEn") or "").lower()).strip("-")[:64]
+    if not slug:
+        return _portal_error(400, "Production slug or name is required.")
+    prod["slug"] = slug
+    pid = f"prod-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+    with _studio_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO eemp.studio_custom_productions (id, owner_uid, slug, data) VALUES (%s,%s,%s,%s::jsonb) "
+                "RETURNING id, slug, data;",
+                (pid, uid, slug, json.dumps(prod, ensure_ascii=False)),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "production": _studio_prod_out(row)})
+
+
+@app.delete("/api/studio/productions/{prod_id}")
+def studio_delete_production(prod_id: str, request: Request):
+    uid, _, _ = _studio_uid(request)
+    with _studio_conn() as conn:
+        _studio_owned_row(conn, "studio_custom_productions", prod_id, uid)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM eemp.studio_custom_productions WHERE id = %s AND owner_uid = %s;", (prod_id, uid))
+        conn.commit()
+    return {"ok": True}
 
 
 @app.get("/api/id-engine/registry")
@@ -9640,6 +11385,18 @@ _WORKSPACE_WEBHOOK_EVENTS_CATALOG = {
     "domain.unlinked",
     "user.created",
     "campaign.launched",
+    "chat.message.created",
+    "offer.sent",
+    "quote.sent",
+    "contract.sent",
+    "deliverable.submitted",
+    "deliverable.approved",
+    "deliverable.rejected",
+    "quote.approved",
+    "quote.rejected",
+    "invoice.issued",
+    "invoice.receipt_uploaded",
+    "payment.confirmed",
     "webhook.test",
 }
 

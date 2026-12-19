@@ -33,6 +33,7 @@ import type {
   DirectProposalLineItem,
   DirectRequestStatus,
 } from '../types/directAgencyIdEngine';
+import { CommsChatPanel } from './CommsKit';
 import { useActionGuard } from '../hooks/useActionGuard';
 import {
   exportDirectProposalExcel,
@@ -246,25 +247,6 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
     );
   }, [selectedDeskRequest?.requestId]);
 
-  const fetchChatMessages = useCallback(async () => {
-    if (!chatCustomerId) return;
-    if (chatScope === 'request_specific' && !chatRequestId) return;
-    const qs = new URLSearchParams({
-      customerId: chatCustomerId,
-      chatScope,
-      ...(chatScope === 'request_specific' ? { requestId: chatRequestId } : {}),
-    });
-    const res = await fetch(`/api/direct/chat?${qs.toString()}`);
-    if (res.ok) {
-      const data = await res.json();
-      setChatMessages(data.messages || []);
-    }
-  }, [chatCustomerId, chatScope, chatRequestId]);
-
-  useEffect(() => {
-    void fetchChatMessages();
-  }, [fetchChatMessages]);
-
   const toggleService = (svc: string) => {
     setSelectedServices((prev) =>
       prev.includes(svc) ? prev.filter((s) => s !== svc) : [...prev, svc]
@@ -285,7 +267,7 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
       try {
         const res = await fetch('/api/direct/requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
           body: JSON.stringify({
             existingCustomerId: customerMode === 'returning' ? existingCustomerId : undefined,
             companyName,
@@ -332,7 +314,9 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
     e.preventDefault();
     if (!lookupQuery.trim()) return;
     setLookupError(null);
-    const res = await fetch(`/api/direct/lookup?query=${encodeURIComponent(lookupQuery.trim())}`);
+    const res = await fetch(`/api/direct/lookup?query=${encodeURIComponent(lookupQuery.trim())}${scopedTenantSlug === '_platform' ? '' : `&tenantSlug=${encodeURIComponent(scopedTenantSlug)}`}`, {
+      headers: { ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
+    });
     const data = await res.json();
     if (!res.ok) {
       setLookupError(data.error || 'Not found');
@@ -354,6 +338,7 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
       try {
         const res = await fetch(`/api/direct/requests/${encodeURIComponent(selectedDeskRequest.requestId)}/ai-draft-proposal`, {
           method: 'POST',
+          headers: { ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'AI draft failed');
@@ -383,7 +368,7 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
       try {
         const res = await fetch(`/api/direct/requests/${encodeURIComponent(selectedDeskRequest.requestId)}/proposal`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
           body: JSON.stringify({
             proposalTitleEn: propTitleEn,
             proposalTitleAr: propTitleAr,
@@ -403,7 +388,6 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Submission failed');
         await fetchOverview();
-        await fetchChatMessages();
         notify(
           'success',
           `Proposal ${data.request.proposalId} Sent`,
@@ -425,12 +409,11 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
     await runGuarded(`req-status-${reqId}`, async () => {
       const res = await fetch(`/api/direct/requests/${reqId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, customerDecisionNotes: decisionNotes }),
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
+        body: JSON.stringify({ tenantSlug: scopedTenantSlug === '_platform' ? undefined : scopedTenantSlug, status, customerDecisionNotes: decisionNotes }),
       });
       if (res.ok) {
         await fetchOverview();
-        await fetchChatMessages();
         notify('success', `Request Updated -> ${status}`, `تم تحديث حالة الطلب`);
       }
     });
@@ -438,7 +421,10 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
 
   const handleDeleteRequest = async (reqId: number) => {
     await runGuarded(`req-del-${reqId}`, async () => {
-      const res = await fetch(`/api/direct/requests/${reqId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/direct/requests/${reqId}${scopedTenantSlug === '_platform' ? '' : `?tenantSlug=${encodeURIComponent(scopedTenantSlug)}`}`, {
+        method: 'DELETE',
+        headers: { ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
+      });
       if (res.ok) {
         await fetchOverview();
         notify('success', 'Request Deleted', 'تم حذف الطلب بنجاح');
@@ -470,35 +456,6 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
         };
         reader.readAsDataURL(file);
       });
-  };
-
-  const handleSendChatMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatCustomerId || (!chatInput.trim() && chatAttachments.length === 0)) return;
-    await runGuarded('send-direct-chat', async () => {
-      const activeCust = snapshot?.customers.find((c) => c.customerId === chatCustomerId);
-      const res = await fetch('/api/direct/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerId: chatCustomerId,
-          chatScope,
-          requestId: chatScope === 'request_specific' ? chatRequestId : '',
-          senderRole: chatSenderRole,
-          senderName:
-            chatSenderRole === 'customer'
-              ? activeCust?.contactName || 'Direct Customer'
-              : 'EEMP Agency Desk',
-          messageText: chatInput.trim(),
-          attachments: chatAttachments,
-        }),
-      });
-      if (res.ok) {
-        setChatInput('');
-        setChatAttachments([]);
-        await fetchChatMessages();
-      }
-    });
   };
 
   const openSpecificChat = (customerId: string, scope: 'customer_general' | 'request_specific', requestId = '') => {
@@ -1615,162 +1572,33 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
                     : chatCustomerRequests.find((r) => r.requestId === chatRequestId)?.projectTitle || chatRequestId}
                 </div>
               </div>
-              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setChatSenderRole('eemp_agency')}
-                  className={`px-2.5 py-1 rounded-md font-semibold ${
-                    chatSenderRole === 'eemp_agency' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {isAr ? 'بصفتي فريق EEMP' : 'Reply as EEMP Team'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChatSenderRole('customer')}
-                  className={`px-2.5 py-1 rounded-md font-semibold ${
-                    chatSenderRole === 'customer' ? 'bg-teal-600 text-white' : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {isAr ? 'بصفتي العميل المباشر' : 'Reply as Direct Customer'}
-                </button>
-              </div>
             </div>
 
-            {/* Messages Stream */}
-            <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[400px]">
-              {chatMessages.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  {isAr ? 'لا توجد رسائل في هذه الغرفة بعد.' : 'No messages in this thread yet.'}
-                </div>
-              ) : (
-                chatMessages.map((msg) => {
-                  const isAgency = msg.senderRole === 'eemp_agency' || msg.senderRole === 'system';
-                  return (
-                    <div
-                      key={msg.messageId}
-                      className={`flex ${isAgency ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-xs space-y-1.5 ${
-                          isAgency
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-4 text-[10px] opacity-80 font-semibold">
-                          <span>{msg.senderName}</span>
-                          <span className="tabular-nums">{msg.createdAt.slice(11, 16)}</span>
-                        </div>
-                        {msg.messageText && <p className="leading-relaxed whitespace-pre-wrap">{msg.messageText}</p>}
-                        {msg.attachments.length > 0 && (
-                          <div className="space-y-1.5 pt-1">
-                            {msg.attachments.map((att) =>
-                              att.mimeType.startsWith('image/') ? (
-                                <img
-                                  key={att.id}
-                                  src={att.dataUrl}
-                                  alt={att.name}
-                                  className="max-h-40 rounded-lg border border-white/20"
-                                />
-                              ) : (
-                                <a
-                                  key={att.id}
-                                  href={att.dataUrl}
-                                  download={att.name}
-                                  className="inline-flex items-center gap-1.5 underline text-[11px]"
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  <span>{att.name}</span>
-                                </a>
-                              )
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+            {/* Unified chat (same tables/thread ids as the client portal) */}
+            <div className="p-4">
+              <CommsChatPanel
+                lang={isAr ? 'ar' : 'en'}
+                viewer="agency"
+                tenantSlug={activeTenantSlug || 'eemp'}
+                headers={authHeaders || {}}
+                customerId={chatCustomerId}
+                threadId={chatScope === 'request_specific' ? chatRequestId : ''}
+                requestId={chatScope === 'request_specific' ? chatRequestId : ''}
+                contactName={snapshot?.customers.find((c) => c.customerId === chatCustomerId)?.contactName || ''}
+                onNotify={(t, m) =>
+                  onNotifyFeedback({
+                    visible: true,
+                    phase: t === 'error' ? 'error' : 'success',
+                    titleEn: m,
+                    titleAr: m,
+                    detailEn: '',
+                    detailAr: '',
+                    progress: 100,
+                  })
+                }
+                maxHeightClass="max-h-[400px]"
+              />
             </div>
-
-            {/* Composer */}
-            <form
-              onSubmit={handleSendChatMessage}
-              className="p-3.5 border-t border-slate-200 dark:border-slate-800 space-y-2"
-            >
-              {chatAttachments.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {chatAttachments.map((att) => (
-                    <div
-                      key={att.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px]"
-                    >
-                      <Paperclip className="w-3 h-3" />
-                      <span className="max-w-[140px] truncate">{att.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => setChatAttachments((prev) => prev.filter((a) => a.id !== att.id))}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex items-center gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,application/pdf"
-                  className="hidden"
-                  onChange={(e) => handleAttachFiles(e.target.files)}
-                />
-                <input
-                  ref={cameraInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={(e) => handleAttachFiles(e.target.files)}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  title={isAr ? 'إرفاق PDF أو صورة' : 'Attach PDF or Image'}
-                >
-                  <Paperclip className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  title={isAr ? 'التقاط بالكاميرا' : 'Camera Capture'}
-                >
-                  <Camera className="w-4 h-4" />
-                </button>
-                <input
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  placeholder={
-                    isAr
-                      ? 'اكتب رسالتك هنا (مرتبطة تلقائياً بمعرف العميل والطلب)…'
-                      : 'Write a message (isolated to this Customer ID / Request room)…'
-                  }
-                  className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-xs text-slate-900 dark:text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={isBusy('send-direct-chat')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{isAr ? 'إرسال' : 'Send'}</span>
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

@@ -187,7 +187,7 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
       guestCloud: 'Guest Session (Cloud)',
       guestLocal: 'Guest Session (Local)',
       googleAccount: 'Google Account',
-      firestoreSync: 'Passwordless Firestore sync',
+      firestoreSync: 'Passwordless cloud sync',
       browserSync: 'Passwordless browser sync',
       continueNoPassword: 'Continue Without Password',
       entering: 'Entering...',

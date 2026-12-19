@@ -135,6 +135,7 @@ interface WorkspaceLauncherNavProps {
   onPrimaryAction: () => void;
   onOpenProfileDrawer?: () => void;
   onOpenAiAssistant?: () => void;
+  notificationSlot?: React.ReactNode;
 }
 
 export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
@@ -182,6 +183,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   onPrimaryAction,
   onOpenProfileDrawer,
   onOpenAiAssistant,
+  notificationSlot,
 }) => {
   void canSwitchTenants;
   void productions;
@@ -531,6 +533,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                 <span className="hidden sm:inline">{isAr ? 'المساعد AI' : 'AI Guide'}</span>
               </button>
             )}
+
+            {notificationSlot}
 
             {/* Standardized User Profile Drawer Trigger */}
             <button

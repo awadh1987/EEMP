@@ -7,21 +7,14 @@ declare global {
   var _postgresPool: Pool | undefined;
 }
 
-export const isPostgresConfigured = (): boolean =>
-  Boolean(
-    process.env['SQL_HOST'] &&
-      process.env['SQL_USER'] &&
-      process.env['SQL_PASSWORD'] &&
-      process.env['SQL_DB_NAME']
-  );
+// Strictly local PostgreSQL (eemp_db control plane / eemp_tenant_<slug>) via DATABASE_URL.
+// No Cloud SQL / remote SQL_HOST wiring remains.
+export const isPostgresConfigured = (): boolean => Boolean(process.env['DATABASE_URL']);
 
 export const createPool = () => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
+      connectionString: process.env['DATABASE_URL'],
       max: 10,
       connectionTimeoutMillis: 15000,
     });

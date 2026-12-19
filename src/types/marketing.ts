@@ -26,6 +26,9 @@ export interface ProductionProfile {
   defaultBudgetUsd: number;
   targetMarkets: string[];
   isCustom?: boolean;
+  /** PostgreSQL record id of a saved custom production (eemp.studio_custom_productions.id). */
+  recordId?: string;
+  /** @deprecated legacy alias of `recordId` (kept for one release). */
   firestoreId?: string;
   customDomain?: string;
   subdomain?: string;

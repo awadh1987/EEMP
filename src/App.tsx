@@ -39,7 +39,7 @@ import {
   updatePlanNotesAndTitle,
   updatePlanStatus,
   updatePreferredViewMode,
-} from './services/firestoreService';
+} from './services/studioService';
 import {
   createLocalPlan,
   deleteLocalCustomProduction,
@@ -69,6 +69,7 @@ import { AdminControlPanel } from './components/AdminControlPanel';
 import { StudioHomeLanding } from './components/StudioHomeLanding';
 import { TenantHomeLanding } from './components/TenantHomeLanding';
 import { ClientPortalAccess } from './components/ClientPortalAccess';
+import { NotificationBell, PlatformEscalationPanel } from './components/CommsKit';
 import { GraphicGeneratorStudio } from './components/GraphicGeneratorStudio';
 import { SaasCommandPalette } from './components/SaasCommandPalette';
 import { AiConciergeHub } from './components/AiConciergeHub';
@@ -965,6 +966,7 @@ export default function App() {
     return null;
   });
 
+  const [commsFocus, setCommsFocus] = useState<{ threadId: string; customerId: string; nonce: number } | null>(null);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceViewId>(() => {
     if (!initialUrlTarget) return 'home';
     if (initialUrlTarget.view === 'tenantHome') return 'tenantHome';
@@ -2526,7 +2528,7 @@ export default function App() {
   };
 
   const handleAddProduction = async (
-    prod: Omit<ProductionProfile, 'isCustom' | 'firestoreId'>
+    prod: Omit<ProductionProfile, 'isCustom' | 'recordId' | 'firestoreId'>
   ) => {
     setIsSaving(true);
     try {
@@ -2547,8 +2549,8 @@ export default function App() {
   };
 
   const handleRemoveCustomProduction = async (prod: ProductionProfile) => {
-    if (prod.firestoreId && user) {
-      await deleteCustomProduction(prod.firestoreId);
+    if ((prod.recordId || prod.firestoreId) && user) {
+      await deleteCustomProduction((prod.recordId || prod.firestoreId) as string);
     } else {
       deleteLocalCustomProduction(prod.slug);
     }
@@ -3727,6 +3729,31 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {clientUser && clientToken && (
+                <NotificationBell
+                  lang={uiLang === 'ar' ? 'ar' : 'en'}
+                  tenantSlug={clientUser.tenantSlug}
+                  headers={{ Authorization: `Bearer ${clientToken}`, 'X-Tenant-Auth-Slug': clientUser.tenantSlug }}
+                  onOpenNotification={(n) => {
+                    const sp = (() => {
+                      try {
+                        return new URL(n.deepLink).searchParams;
+                      } catch {
+                        return new URLSearchParams();
+                      }
+                    })();
+                    window.dispatchEvent(
+                      new CustomEvent('eemp:portal-deeplink', {
+                        detail: {
+                          tab: sp.get('tab') || (n.refType === 'invoice' ? 'invoices' : n.refType === 'deliverable' ? 'deliverables' : 'rfp'),
+                          thread: n.threadId || sp.get('thread') || '',
+                          request: sp.get('request') || (n.refType === 'rfp' ? n.refId : ''),
+                        },
+                      })
+                    );
+                  }}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => setUiLang(uiLang === 'ar' ? 'en' : 'ar')}
@@ -4155,6 +4182,19 @@ export default function App() {
         onSignOut={handleSignOut}
         onOpenProfileDrawer={() => setProfileDrawerOpen(true)}
         onOpenAiAssistant={() => setConciergeDrawerOpen(true)}
+        notificationSlot={
+          isWorkspaceAuthenticated && Object.keys(workspaceAuthHeaders).length > 0 ? (
+            <NotificationBell
+              lang={uiLang === 'ar' ? 'ar' : 'en'}
+              tenantSlug={selectedProduction.slug}
+              headers={workspaceAuthHeaders}
+              onOpenNotification={(n) => {
+                setCommsFocus({ threadId: n.threadId, customerId: n.customerId, nonce: Date.now() });
+                requestWorkspaceNavigation('proposalsHub');
+              }}
+            />
+          ) : null
+        }
         onPrimaryAction={
           workspaceView === 'studio'
             ? handleGeneratePlan
@@ -4419,6 +4459,8 @@ export default function App() {
               productions={accessibleProductions}
               brandSettings={effectiveBrandSettings}
               activeTenantSlug={selectedProduction.slug}
+              authHeaders={workspaceAuthHeaders}
+              focusThread={commsFocus}
               uiLang={uiLang}
               onRefresh={refreshDealsSnapshot}
               onFeedback={setBrandedFeedback}
@@ -4502,6 +4544,7 @@ export default function App() {
             />
           ) : workspaceView === 'admin' ? (
             isSuperAdmin ? (
+              <>
               <AdminControlPanel
                 productions={allProductions}
                 adminSettings={adminSettings}
@@ -4549,6 +4592,15 @@ export default function App() {
                 onAuditEvent={recordAuditEvent}
                 onNotify={showBanner}
               />
+              <div className="mt-6">
+                <PlatformEscalationPanel
+                  lang={uiLang === 'ar' ? 'ar' : 'en'}
+                  viewer="platform"
+                  headers={workspaceAuthHeaders}
+                  onNotify={(t, m) => showBanner(t === 'error' ? 'error' : 'success', m)}
+                />
+              </div>
+              </>
             ) : (
               <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
                 <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 flex items-center justify-center">
