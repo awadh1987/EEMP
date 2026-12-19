@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  getRedirectResult,
-  onAuthStateChanged,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
   AlertCircle,
   CheckCircle2,
   Headphones,
@@ -21,12 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import {
-  auth,
-  formatFirebaseAuthError,
-  googleProvider,
   isPlatformSuperAdminUser,
-  PLATFORM_SUPER_ADMIN_EMAIL,
-} from './firebase';
+  platformLogout,
+  platformMe,
+  requestPlatformLogin,
+  type PlatformUser,
+} from './platformAuth';
+import { PlatformLoginModal } from './components/PlatformLoginModal';
 import { DEFAULT_PRODUCTIONS } from './data/productions';
 import {
   createMarketingPlan,
@@ -536,7 +529,7 @@ const DEFAULT_ADMIN_SETTINGS: StudioAdminSettings = {
     {
       id: 'usr_super_admin',
       name: 'Studio Owner',
-      email: 'awadh.a.1987@gmail.com',
+      email: 'admin@marketing-ye.online',
       role: 'super_admin',
       assignedTenants: ['*'],
       active: true,
@@ -903,7 +896,7 @@ interface ActiveDraftPlan {
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<PlatformUser | null>(null);
   const [firebaseIdToken, setFirebaseIdToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
@@ -1607,52 +1600,35 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isWorkspaceAuthenticated, isDirectCustomerSession]);
 
-  // Auth listener & session hydration (block anonymous/guest bypass + handle redirect fallback)
+  // PostgreSQL session hydration (HttpOnly cookie) + cross-component auth events
   useEffect(() => {
     setLocalGuestActive(false);
-    getRedirectResult(auth)
-      .then((result) => {
-        if (result?.user && !result.user.isAnonymous) {
-          setGoogleAuthError(null);
-          result.user
-            .getIdToken()
-            .then((tok) => setFirebaseIdToken(tok))
-            .catch(() => setFirebaseIdToken(null));
-          showBanner(
-            'success',
-            uiLang === 'ar'
-              ? `تم تسجيل الدخول بحساب ${result.user.displayName || result.user.email}.`
-              : `Signed in as ${result.user.displayName || result.user.email}.`
-          );
-        }
-      })
-      .catch((err) => {
-        const msg = formatFirebaseAuthError(err, uiLang);
-        setGoogleAuthError(msg);
-        showBanner('error', msg);
-      });
-
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      if (firebaseUser?.isAnonymous) {
-        setUser(null);
-        setFirebaseIdToken(null);
-        void signOut(auth);
-        setAuthReady(true);
-        return;
-      }
-      setUser(firebaseUser);
-      if (firebaseUser) {
-        setGoogleAuthError(null);
-        firebaseUser
-          .getIdToken()
-          .then((tok) => setFirebaseIdToken(tok))
-          .catch(() => setFirebaseIdToken(null));
-      } else {
-        setFirebaseIdToken(null);
-      }
+    let cancelled = false;
+    void platformMe().then((u) => {
+      if (cancelled) return;
+      setUser(u);
+      setFirebaseIdToken(u ? 'cookie-session' : null);
       setAuthReady(true);
     });
-    return unsubscribe;
+    const onAuthChanged = (e: Event) => {
+      const u = ((e as CustomEvent).detail as PlatformUser | null) || null;
+      setUser(u);
+      setFirebaseIdToken(u ? 'cookie-session' : null);
+      setAuthReady(true);
+      setAuthLoading(false);
+      if (u) {
+        setGoogleAuthError(null);
+        showBanner(
+          'success',
+          uiLang === 'ar' ? `تم تسجيل الدخول بحساب ${u.displayName || u.email}.` : `Signed in as ${u.displayName || u.email}.`
+        );
+      }
+    };
+    window.addEventListener('eemp:auth-changed', onAuthChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('eemp:auth-changed', onAuthChanged);
+    };
   }, [showBanner, uiLang]);
 
   useEffect(() => {
@@ -1809,8 +1785,8 @@ export default function App() {
         showBanner(
           'error',
           uiLang === 'ar'
-            ? `لوحة الإدارة العامة مخصصة لمدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}) فقط.`
-            : `The Admin Control Panel is restricted to platform super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+            ? 'لوحة الإدارة العامة مخصصة لمدير النظام العام فقط.'
+            : 'The Admin Control Panel is restricted to Platform Super-Admin.'
         );
         return;
       }
@@ -1823,7 +1799,9 @@ export default function App() {
         'manual',
         'concierge',
       ]);
-      if (isSuperAdmin && !SUPER_ADMIN_ALLOWED_VIEWS.has(targetView)) {
+      const targetSlug = (opts?.tenantSlug || selectedProduction?.slug || hostWorkspaceSlug || '').trim().toLowerCase();
+      const isSuperAdminOnEemp = isSuperAdmin && targetSlug === 'eemp';
+      if (isSuperAdmin && !isSuperAdminOnEemp && !SUPER_ADMIN_ALLOWED_VIEWS.has(targetView)) {
         showBanner(
           'error',
           uiLang === 'ar'
@@ -1876,7 +1854,7 @@ export default function App() {
       }
       setWorkspaceView(targetView);
     },
-    [allProductions, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedSlug, showBanner, uiLang]
+    [allProductions, hostWorkspaceSlug, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedProduction?.slug, selectedSlug, showBanner, uiLang]
   );
 
   // Sync direct URL / hash / hostname changes and enforce subdomain redirect when /<slug> is visited on marketing-ye.online
@@ -1888,6 +1866,28 @@ export default function App() {
         }
         setWorkspaceView('clientAuth');
         return;
+      }
+      const pathname = window.location.pathname;
+      const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+      const hostLower = window.location.hostname.toLowerCase();
+      const onPlatformAdminHost =
+        hostLower === 'marketing-ye.online' ||
+        hostLower === 'www.marketing-ye.online' ||
+        hostLower === 'eemp.marketing-ye.online' ||
+        hostLower === 'localhost' ||
+        hostLower === '127.0.0.1';
+      if (isAdminPath) {
+        if (!onPlatformAdminHost) {
+          // Never expose Platform Super-Admin login on tenant subdomains (e.g. auslob.marketing-ye.online/admin)
+          window.history.replaceState(null, '', '/');
+          setWorkspaceView('tenantHome');
+          return;
+        }
+        if (!isWorkspaceAuthenticated) {
+          setPendingAuthTarget({ view: 'admin' });
+          setWorkspaceView('clientAuth');
+          return;
+        }
       }
       const target = parseWorkspaceUrlTarget(
         window.location.pathname,
@@ -1914,7 +1914,7 @@ export default function App() {
       window.removeEventListener('popstate', syncFromUrl);
       window.removeEventListener('hashchange', syncFromUrl);
     };
-  }, [allProductions, isDirectCustomerSession, requestWorkspaceNavigation]);
+  }, [allProductions, isDirectCustomerSession, isWorkspaceAuthenticated, requestWorkspaceNavigation]);
 
   // Reset transient drafts, overlays & selections cleanly across tenant switches, logouts & error recovery
   const resetTransientWorkspaceState = useCallback(() => {
@@ -1957,8 +1957,8 @@ export default function App() {
         showBanner(
           'error',
           uiLang === 'ar'
-            ? `تم توجيهك إلى مساحة منشأتك — لوحة الإدارة مخصصة لمدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
-            : `Redirected to your organization workspace — Admin Panel is restricted to super-admin (${PLATFORM_SUPER_ADMIN_EMAIL}).`
+            ? 'تم توجيهك إلى مساحة منشأتك — لوحة الإدارة مخصصة لمدير النظام العام.'
+            : 'Redirected to your organization workspace — Admin Panel is restricted to Platform Super-Admin.'
         );
       }
       if (pendingAuthTarget.tenantSlug) {
@@ -1985,7 +1985,7 @@ export default function App() {
       return;
     }
 
-    // If a Google super-admin or Firebase-bound tenant user signed in while on clientAuth, enter workspace
+    // If a platform super-admin signed in while on clientAuth, enter workspace
     if (workspaceView === 'clientAuth' && !clientUser) {
       if (!isSuperAdmin && lockedTenantSlug) {
         setSelectedSlug(lockedTenantSlug);
@@ -2059,59 +2059,16 @@ export default function App() {
     }
   };
 
-  const handleSignIn = async (): Promise<User | null> => {
-    setAuthLoading(true);
+  const handleSignIn = async (): Promise<PlatformUser | null> => {
     setBannerMessage(null);
     setGoogleAuthError(null);
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      setLocalGuestActive(false);
-      try {
-        const tok = await result.user.getIdToken();
-        setFirebaseIdToken(tok);
-      } catch {
-        setFirebaseIdToken(null);
-      }
-      showBanner(
-        'success',
-        uiLang === 'ar'
-          ? `تم تسجيل الدخول بحساب ${result.user.displayName || result.user.email}.`
-          : `Signed in as ${result.user.displayName || result.user.email}.`
-      );
-      return result.user;
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-          ? (err as { code: string }).code
-          : '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return null;
-        } catch (redirectErr) {
-          const redirectMsg = formatFirebaseAuthError(redirectErr, uiLang);
-          setGoogleAuthError(redirectMsg);
-          showBanner('error', redirectMsg);
-          return null;
-        }
-      }
-      const msg = formatFirebaseAuthError(err, uiLang);
-      setGoogleAuthError(msg);
-      if (code !== 'auth/popup-closed-by-user') {
-        showBanner('error', msg);
-      }
-      return null;
-    } finally {
-      setAuthLoading(false);
-    }
+    requestPlatformLogin(); // opens the PostgreSQL login modal; result arrives via `eemp:auth-changed`
+    return null;
   };
 
   const handleSignOut = async () => {
     if (user) {
-      await signOut(auth);
+      await platformLogout();
     }
     setLocalGuestActive(false);
     setFirebaseIdToken(null);
@@ -2665,8 +2622,8 @@ export default function App() {
         showBanner(
           'error',
           uiLang === 'ar'
-            ? `يتطلب هذا الإجراء تسجيل الدخول بحساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
-            : `Super-admin authentication as ${PLATFORM_SUPER_ADMIN_EMAIL} is required.`
+            ? 'يتطلب هذا الإجراء تسجيل الدخول بحساب مدير النظام العام.'
+            : 'Platform Super-Admin authentication is required.'
         );
         return;
       }
@@ -2783,8 +2740,8 @@ export default function App() {
       showBanner(
         'error',
         uiLang === 'ar'
-          ? `يتطلب تصدير النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
-          : `Super-admin authentication as ${PLATFORM_SUPER_ADMIN_EMAIL} is required to export full backups.`
+          ? 'يتطلب تصدير النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام العام.'
+          : 'Platform Super-Admin authentication is required to export full backups.'
       );
       return;
     }
@@ -2845,8 +2802,8 @@ export default function App() {
         showBanner(
           'error',
           uiLang === 'ar'
-            ? `يتطلب استيراد النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
-            : `Super-admin authentication as ${PLATFORM_SUPER_ADMIN_EMAIL} is required to restore backups.`
+            ? 'يتطلب استيراد النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام العام.'
+            : 'Platform Super-Admin authentication is required to restore backups.'
         );
         return;
       }
@@ -4051,6 +4008,30 @@ export default function App() {
 
   // STRICT AUTH GATE: Never mount WorkspaceLauncherNav or any internal control panel before valid login
   if (!isWorkspaceAuthenticated || (workspaceView === 'clientAuth' && !clientUser)) {
+    const currentPathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+    const isAdminRoutePath = currentPathname === '/admin' || currentPathname.startsWith('/admin/');
+    const hostLower = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    const isPlatformAdminHost =
+      hostLower === 'marketing-ye.online' ||
+      hostLower === 'www.marketing-ye.online' ||
+      hostLower === 'eemp.marketing-ye.online' ||
+      hostLower === 'localhost' ||
+      hostLower === '127.0.0.1';
+
+    if (isAdminRoutePath && isPlatformAdminHost && !isSuperAdmin) {
+      return (
+        <>
+          <EempAuroraBackdrop
+            surfaceTheme={surfaceTheme}
+            auroraPalette={auroraPalette}
+            auroraMotion={auroraMotion}
+            glassEnabled={glassEnabled}
+          />
+          <PlatformLoginModal inline />
+        </>
+      );
+    }
+
     const requestedTenantProfile = pendingAuthTarget?.tenantSlug
       ? allProductions.find((p) => p.slug === pendingAuthTarget.tenantSlug)
       : null;
@@ -4613,8 +4594,8 @@ export default function App() {
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
                   {uiLang === 'ar'
-                    ? `يتطلب الدخول إلى لوحة التحكم الإدارية حساب مدير النظام (${PLATFORM_SUPER_ADMIN_EMAIL}).`
-                    : `The global Admin Control Panel is restricted to ${PLATFORM_SUPER_ADMIN_EMAIL}.`}
+                    ? 'يتطلب الدخول إلى لوحة التحكم الإدارية حساب مدير النظام العام.'
+                    : 'The global Admin Control Panel is restricted to Platform Super-Admin.'}
                 </p>
                 <button
                   type="button"

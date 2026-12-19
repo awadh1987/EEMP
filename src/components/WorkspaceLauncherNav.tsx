@@ -214,20 +214,26 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   const isAr = uiLang === 'ar';
   const isPortalClient = Boolean(
     isClientSelfService ||
-      (!isSuperAdmin &&
-        clientUser &&
-        ![
-          'tenant_admin',
-          'agency_admin',
-          'workspace_admin',
-          'owner',
-          'sales_manager',
-          'strategist',
-          'designer',
-          'super_admin',
-        ].includes((clientUser.role || '').trim().toLowerCase()))
+    (!isSuperAdmin &&
+      clientUser &&
+      ![
+        'tenant_admin',
+        'agency_admin',
+        'workspace_admin',
+        'owner',
+        'sales_manager',
+        'strategist',
+        'designer',
+        'super_admin',
+      ].includes((clientUser.role || '').trim().toLowerCase()))
   );
   const isIsolatedAgency = !isSuperAdmin && Boolean(selectedProduction?.slug && selectedProduction.slug !== 'eemp');
+  const isEempHost =
+    typeof window !== 'undefined' &&
+    window.location.hostname.toLowerCase() === 'eemp.marketing-ye.online';
+  const isSuperAdminEempWorkspace = Boolean(
+    isSuperAdmin && (isEempHost || selectedProduction?.slug === 'eemp')
+  );
   const [launcherOpen, setLauncherOpen] = useState(false);
   const navRef = useRef<HTMLDivElement | null>(null);
 
@@ -261,102 +267,114 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
     items: Array<{ id: WorkspaceViewId; label: string; icon: typeof Sparkles }>;
   }> = isPortalClient
       ? []
-      : isSuperAdmin
-      ? [
-        {
-          titleEn: 'Platform Governance (Aggregate-Only)',
-          titleAr: 'حوكمة المنصة (إشراف تجميعي فقط)',
-          items: [
-            { id: 'admin', label: t.nav.admin, icon: Shield },
-            { id: 'domains', label: t.nav.domains, icon: Network },
-            { id: 'commerce', label: t.nav.commerce, icon: CreditCard },
-            { id: 'home', label: t.nav.home, icon: Home },
-            { id: 'manual', label: t.nav.manual, icon: BookOpen },
-          ],
-        },
-      ]
-      : [
-        {
-          titleEn: 'End-to-End & AI Studios',
-          titleAr: 'التسويق المتكامل والاستوديوهات الذكية',
-          items: [
-            { id: 'e2ePlatform', label: t.nav.e2ePlatform, icon: Rocket },
-            { id: 'templatesHub', label: t.nav.templatesHub, icon: Layers },
-            { id: 'brand', label: t.nav.brand, icon: Palette },
-            { id: 'studio', label: t.nav.studio, icon: Sparkles },
-            { id: 'media', label: t.nav.media, icon: Globe },
-            { id: 'graphics', label: t.nav.graphics, icon: ImageIcon },
-            { id: 'campaigns', label: t.nav.campaigns, icon: Megaphone },
-          ],
-        },
-        {
-          titleEn: 'Direct Agency, Deals & Maps',
-          titleAr: 'العملاء المباشرون والعروض والخرائط',
-          items: [
-            { id: 'directAgency', label: t.nav.directAgency, icon: Building2 },
-            { id: 'proposalsHub', label: t.nav.proposalsHub, icon: FileSignature },
-            { id: 'portal', label: t.nav.portal, icon: Briefcase },
-            { id: 'clientAuth', label: t.nav.clientAuth, icon: UserCircle2 },
-            { id: 'funnel', label: t.nav.funnel, icon: Target },
-            { id: 'locationsMap', label: t.nav.locationsMap, icon: MapPin },
-            { id: 'concierge', label: t.nav.concierge, icon: Headphones },
-          ],
-        },
-        {
-          titleEn: 'ID Engine, Analytics & Backups',
-          titleAr: 'محرك المعرفات والتحليلات والنسخ',
-          items: [
-            { id: 'idControlHub', label: t.nav.idControlHub, icon: Hash },
-            { id: 'analyticsHub', label: t.nav.analyticsHub, icon: Activity },
-            { id: 'historyHub', label: t.nav.historyHub, icon: History },
-            { id: 'backupsHub', label: t.nav.backupsHub, icon: DatabaseBackup },
-            ...(!isIsolatedAgency
-              ? [
-                { id: 'overview' as WorkspaceViewId, label: t.nav.overview, icon: LayoutDashboard },
-                { id: 'home' as WorkspaceViewId, label: t.nav.home, icon: Home },
-              ]
-              : []),
-            { id: 'library', label: t.nav.library, icon: BookMarked },
-            {
-              id: 'tenantHome',
-              label: isAr ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page',
-              icon: Globe,
-            },
-          ],
-        },
-        {
-          titleEn: 'Workspace Networking, Finance & Team',
-          titleAr: 'الويب هوك والنطاقات والمحاسبة والفريق',
-          items: [
-            { id: 'commsInfra', label: isAr ? 'الويب هوك والنطاقات' : 'Webhooks & Domains', icon: MessageSquare },
-            { id: 'docsCycle', label: t.nav.docsCycle, icon: FileSpreadsheet },
-            { id: 'tenantUsers', label: isAr ? 'فريق مساحة العمل' : 'Workspace Team', icon: Users },
-            { id: 'domains', label: t.nav.domains, icon: Network },
-            { id: 'commerce', label: t.nav.commerce, icon: CreditCard },
-            { id: 'accounting', label: t.nav.accounting, icon: Landmark },
-            { id: 'learning', label: t.nav.learning, icon: GraduationCap },
-            { id: 'manual', label: t.nav.manual, icon: BookOpen },
-          ],
-        },
-      ];
+      : isSuperAdmin && !isSuperAdminEempWorkspace
+        ? [
+          {
+            titleEn: 'Platform Governance (Aggregate-Only)',
+            titleAr: 'حوكمة المنصة (إشراف تجميعي فقط)',
+            items: [
+              { id: 'admin', label: t.nav.admin, icon: Shield },
+              { id: 'domains', label: t.nav.domains, icon: Network },
+              { id: 'commerce', label: t.nav.commerce, icon: CreditCard },
+              { id: 'home', label: t.nav.home, icon: Home },
+              { id: 'manual', label: t.nav.manual, icon: BookOpen },
+            ],
+          },
+        ]
+        : [
+          {
+            titleEn: 'End-to-End & AI Studios',
+            titleAr: 'التسويق المتكامل والاستوديوهات الذكية',
+            items: [
+              { id: 'e2ePlatform', label: t.nav.e2ePlatform, icon: Rocket },
+              { id: 'templatesHub', label: t.nav.templatesHub, icon: Layers },
+              { id: 'brand', label: t.nav.brand, icon: Palette },
+              { id: 'studio', label: t.nav.studio, icon: Sparkles },
+              { id: 'media', label: t.nav.media, icon: Globe },
+              { id: 'graphics', label: t.nav.graphics, icon: ImageIcon },
+              { id: 'campaigns', label: t.nav.campaigns, icon: Megaphone },
+            ],
+          },
+          {
+            titleEn: 'Direct Agency, Deals & Maps',
+            titleAr: 'العملاء المباشرون والعروض والخرائط',
+            items: [
+              { id: 'directAgency', label: t.nav.directAgency, icon: Building2 },
+              { id: 'proposalsHub', label: t.nav.proposalsHub, icon: FileSignature },
+              { id: 'portal', label: t.nav.portal, icon: Briefcase },
+              { id: 'clientAuth', label: t.nav.clientAuth, icon: UserCircle2 },
+              { id: 'funnel', label: t.nav.funnel, icon: Target },
+              { id: 'locationsMap', label: t.nav.locationsMap, icon: MapPin },
+              { id: 'concierge', label: t.nav.concierge, icon: Headphones },
+            ],
+          },
+          {
+            titleEn: 'ID Engine, Analytics & Backups',
+            titleAr: 'محرك المعرفات والتحليلات والنسخ',
+            items: [
+              { id: 'idControlHub', label: t.nav.idControlHub, icon: Hash },
+              { id: 'analyticsHub', label: t.nav.analyticsHub, icon: Activity },
+              { id: 'historyHub', label: t.nav.historyHub, icon: History },
+              { id: 'backupsHub', label: t.nav.backupsHub, icon: DatabaseBackup },
+              ...(!isIsolatedAgency
+                ? [
+                  { id: 'overview' as WorkspaceViewId, label: t.nav.overview, icon: LayoutDashboard },
+                  { id: 'home' as WorkspaceViewId, label: t.nav.home, icon: Home },
+                ]
+                : []),
+              { id: 'library', label: t.nav.library, icon: BookMarked },
+              {
+                id: 'tenantHome',
+                label: isAr ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page',
+                icon: Globe,
+              },
+            ],
+          },
+          {
+            titleEn: 'Workspace Networking, Finance & Team',
+            titleAr: 'الويب هوك والنطاقات والمحاسبة والفريق',
+            items: [
+              ...(isSuperAdminEempWorkspace
+                ? [{ id: 'admin' as WorkspaceViewId, label: t.nav.admin, icon: Shield }]
+                : []),
+              { id: 'commsInfra', label: isAr ? 'الويب هوك والنطاقات' : 'Webhooks & Domains', icon: MessageSquare },
+              { id: 'docsCycle', label: t.nav.docsCycle, icon: FileSpreadsheet },
+              { id: 'tenantUsers', label: isAr ? 'فريق مساحة العمل' : 'Workspace Team', icon: Users },
+              { id: 'domains', label: t.nav.domains, icon: Network },
+              { id: 'commerce', label: t.nav.commerce, icon: CreditCard },
+              { id: 'accounting', label: t.nav.accounting, icon: Landmark },
+              { id: 'learning', label: t.nav.learning, icon: GraduationCap },
+              { id: 'manual', label: t.nav.manual, icon: BookOpen },
+            ],
+          },
+        ];
 
   // Clean single-row core nav links inspired by trucker-ye / trading-ye (zero wrapping pills)
   const topLinks: Array<{ id: WorkspaceViewId; en: string; ar: string }> = isPortalClient
     ? []
-    : isSuperAdmin
-    ? [
-      { id: 'admin', en: 'Governance', ar: 'حوكمة المنصة' },
-      { id: 'domains', en: 'Domains Health', ar: 'صحة النطاقات' },
-      { id: 'commerce', en: 'Plans & Billing', ar: 'الباقات والاشتراكات' },
-      { id: 'home', en: 'Showcase', ar: 'الرئيسية' },
-    ]
-    : [
-      { id: 'e2ePlatform', en: 'Workspace', ar: 'مساحة العمل' },
-      { id: 'campaigns', en: 'Campaigns', ar: 'الحملات' },
-      { id: 'portal', en: 'Client Portal', ar: 'بوابة العملاء' },
-      { id: 'commsInfra', en: 'Webhooks & Domains', ar: 'الويب هوك والنطاقات' },
-      { id: 'analyticsHub', en: 'Analytics', ar: 'التحليلات' },
-    ];
+    : isSuperAdmin && !isSuperAdminEempWorkspace
+      ? [
+        { id: 'admin', en: 'Governance', ar: 'حوكمة المنصة' },
+        { id: 'domains', en: 'Domains Health', ar: 'صحة النطاقات' },
+        { id: 'commerce', en: 'Plans & Billing', ar: 'الباقات والاشتراكات' },
+        { id: 'home', en: 'Showcase', ar: 'الرئيسية' },
+      ]
+      : isSuperAdminEempWorkspace
+        ? [
+          { id: 'admin', en: 'Governance', ar: 'حوكمة المنصة' },
+          { id: 'e2ePlatform', en: 'Workspace', ar: 'مساحة العمل' },
+          { id: 'campaigns', en: 'Campaigns', ar: 'الحملات' },
+          { id: 'portal', en: 'Client Portal', ar: 'بوابة العملاء' },
+          { id: 'commsInfra', en: 'Webhooks & Domains', ar: 'الويب هوك والنطاقات' },
+          { id: 'analyticsHub', en: 'Analytics', ar: 'التحليلات' },
+        ]
+        : [
+          { id: 'e2ePlatform', en: 'Workspace', ar: 'مساحة العمل' },
+          { id: 'campaigns', en: 'Campaigns', ar: 'الحملات' },
+          { id: 'portal', en: 'Client Portal', ar: 'بوابة العملاء' },
+          { id: 'commsInfra', en: 'Webhooks & Domains', ar: 'الويب هوك والنطاقات' },
+          { id: 'analyticsHub', en: 'Analytics', ar: 'التحليلات' },
+        ];
 
   const profileTriggerName = isSuperAdmin
     ? firebaseUserLabel || (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)
@@ -391,17 +409,21 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                   ? isAr
                     ? `بوابة العميل المعزولة · ${selectedProduction.slug}`
                     : `Isolated Client Self-Service Portal · ${selectedProduction.slug}`
-                  : isSuperAdmin
-                  ? isAr
-                    ? 'حوكمة المنصة التجميعية فقط — بدون دخول لمساحات الوكالات'
-                    : 'Aggregate Platform Governance — zero workspace entry'
-                  : isAr
-                    ? `مساحة عمل معزولة: ${selectedProduction.slug}`
-                    : `Isolated workspace scope: ${selectedProduction.slug}`
+                  : isSuperAdminEempWorkspace
+                    ? isAr
+                      ? 'مساحة EEMP الرئيسية + حوكمة المنصة — عزل صارم لبقية الوكالات'
+                      : 'Flagship EEMP Workspace + Platform Governance — strict isolation for other tenants'
+                    : isSuperAdmin
+                      ? isAr
+                        ? 'حوكمة المنصة التجميعية فقط — بدون دخول لمساحات الوكالات'
+                        : 'Aggregate Platform Governance — zero workspace entry'
+                      : isAr
+                        ? `مساحة عمل معزولة: ${selectedProduction.slug}`
+                        : `Isolated workspace scope: ${selectedProduction.slug}`
               }
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-full border max-w-[140px] xl:max-w-[175px] shrink-0 ${isSuperAdmin
-                  ? 'bg-slate-900 text-white border-slate-800 dark:bg-teal-950/80 dark:text-teal-200 dark:border-teal-800'
-                  : 'bg-teal-50/90 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/80'
+                ? 'bg-slate-900 text-white border-slate-800 dark:bg-teal-950/80 dark:text-teal-200 dark:border-teal-800'
+                : 'bg-teal-50/90 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/80'
                 }`}
             >
               {isSuperAdmin ? (
@@ -414,15 +436,19 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                   ? isAr
                     ? 'بوابة العميل'
                     : 'Client Portal'
-                  : isSuperAdmin
-                  ? isAr
-                    ? 'حوكمة المنصة'
-                    : 'Platform Governance'
-                  : isIsolatedAgency
-                    ? selectedProduction.customDomain || selectedProduction.subdomain || selectedProduction.slug
-                    : isAr
-                      ? selectedProduction.nameAr
-                      : selectedProduction.nameEn}
+                  : isSuperAdminEempWorkspace
+                    ? isAr
+                      ? 'EEMP · مساحة العمل'
+                      : 'EEMP Workspace'
+                    : isSuperAdmin
+                      ? isAr
+                        ? 'حوكمة المنصة'
+                        : 'Platform Governance'
+                      : isIsolatedAgency
+                        ? selectedProduction.customDomain || selectedProduction.subdomain || selectedProduction.slug
+                        : isAr
+                          ? selectedProduction.nameAr
+                          : selectedProduction.nameEn}
               </span>
             </div>
 
@@ -433,8 +459,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                 onClick={() => setLauncherOpen((v) => !v)}
                 aria-expanded={launcherOpen}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${launcherOpen
-                    ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                    : 'text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                  : 'text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
@@ -458,8 +484,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                     type="button"
                     onClick={() => jumpTo(link.id)}
                     className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors ${active
-                        ? 'border-teal-600 text-slate-950 dark:text-white font-semibold'
-                        : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700'
+                      ? 'border-teal-600 text-slate-950 dark:text-white font-semibold'
+                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                   >
                     {isAr ? link.ar : link.en}
@@ -583,8 +609,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                           type="button"
                           onClick={() => jumpTo(item.id)}
                           className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors text-start ${active
-                              ? 'bg-teal-700 text-white'
-                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                            ? 'bg-teal-700 text-white'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
                             }`}
                         >
                           <Icon className="w-3.5 h-3.5 shrink-0" />

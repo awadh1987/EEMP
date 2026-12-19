@@ -168,7 +168,7 @@ export const WorkspaceWebhooksDomainsPanel: React.FC<WorkspaceWebhooksDomainsPan
   };
 
   const refreshAll = useCallback(async () => {
-    if (isSuperAdmin) return;
+    if (isSuperAdmin && slug !== 'eemp') return;
     setLoading(true);
     try {
       const hdrs = buildHeaders();
@@ -204,8 +204,8 @@ export const WorkspaceWebhooksDomainsPanel: React.FC<WorkspaceWebhooksDomainsPan
     void refreshAll();
   }, [refreshAll]);
 
-  // Strict Super Admin Isolation View — ZERO workspace secrets exposed
-  if (isSuperAdmin) {
+  // Strict Super Admin Isolation View — ZERO non-eemp workspace secrets exposed
+  if (isSuperAdmin && slug !== 'eemp') {
     return (
       <div
         dir={isAr ? 'rtl' : 'ltr'}

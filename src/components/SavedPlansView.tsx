@@ -78,7 +78,7 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
           Sign in required to access saved marketing plans
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-          Sign in with your authorized Google account to save, edit, and revisit bilingual marketing plans synced privately to your workspace.
+          Sign in with your authorized account to save, edit, and revisit bilingual marketing plans synced privately to your workspace.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
           <button
@@ -86,7 +86,7 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
             onClick={onSignIn}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
           >
-            Sign in with Google
+            Sign In
           </button>
         </div>
       </section>

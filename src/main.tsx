@@ -1,7 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { PlatformLoginModal } from './components/PlatformLoginModal.tsx';
+import { installAuthFetch } from './platformAuth.ts';
 import './index.css';
+
+installAuthFetch();
 
 // Tier 1 Google Maps Platform quota & auth monitor
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
@@ -19,5 +23,6 @@ console.error = (...args: unknown[]) => {
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
     <App />
+    <PlatformLoginModal />
   </ErrorBoundary>
 );

@@ -1,4 +1,4 @@
-import type { User } from 'firebase/auth';
+import type { PlatformUser } from '../platformAuth';
 import type { ProductionProfile } from '../types/marketing';
 import type { PortalRegisteredUser } from '../types/enterpriseStudio';
 import type { WorkspaceViewId } from '../components/WorkspaceLauncherNav';
@@ -344,7 +344,7 @@ export function parseWorkspaceUrlTarget(
 
 export interface WorkspaceAuthHeaderParams {
   tenantSlug: string;
-  firebaseUser: User | null;
+  firebaseUser: PlatformUser | null;
   firebaseIdToken: string | null;
   clientUser: PortalRegisteredUser | null;
   clientToken: string | null;
@@ -366,8 +366,8 @@ export function buildWorkspaceAuthHeaders(
   } = params;
 
   if (isSuperAdmin && firebaseUser?.email && firebaseIdToken) {
+    // Cookie session (HttpOnly) authenticates; no bearer token is exposed to JavaScript.
     return {
-      Authorization: `Bearer ${firebaseIdToken}`,
       'X-Admin-Email': firebaseUser.email.trim().toLowerCase(),
       'X-Eemp-Scope': 'super_admin',
       'X-Tenant-Slug': tenantSlug || '_platform',
@@ -379,22 +379,6 @@ export function buildWorkspaceAuthHeaders(
     return {
       Authorization: `Bearer ${clientToken}`,
       'X-Client-Email': clientUser.email.trim().toLowerCase(),
-      'X-Tenant-Auth-Slug': boundSlug,
-      'X-Tenant-Slug': boundSlug,
-    };
-  }
-
-  if (
-    firebaseUser &&
-    !firebaseUser.isAnonymous &&
-    firebaseUser.email &&
-    firebaseIdToken &&
-    lockedTenantSlug
-  ) {
-    const boundSlug = lockedTenantSlug.trim().toLowerCase();
-    return {
-      Authorization: `Bearer ${firebaseIdToken}`,
-      'X-Client-Email': firebaseUser.email.trim().toLowerCase(),
       'X-Tenant-Auth-Slug': boundSlug,
       'X-Tenant-Slug': boundSlug,
     };

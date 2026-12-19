@@ -65,7 +65,6 @@ import { isSafeImageDataUrl } from '../utils/imageUpload';
 import { AdminProfilePanel } from './AdminProfilePanel';
 import { EempBrandSettingsPanel } from './EempBrandSettingsPanel';
 import { TenantDatabaseManagerModal } from './TenantDatabaseManagerModal';
-import { PLATFORM_SUPER_ADMIN_EMAIL } from '../firebase';
 
 interface PlatformTenantAdminRecord {
   slug: string;
@@ -455,7 +454,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   }, [authHeaders]);
 
   useEffect(() => {
-    if (isAuthenticatedAdmin && !isAnonymousSession && (authUserEmail || '').trim().toLowerCase() === PLATFORM_SUPER_ADMIN_EMAIL) {
+    if (isAuthenticatedAdmin && !isAnonymousSession) {
       void loadPlatformAdminData();
     }
   }, [isAuthenticatedAdmin, isAnonymousSession, authUserEmail, loadPlatformAdminData]);
@@ -533,7 +532,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
           migrationStatus: 'managed_ready',
           lastBackupAt: null,
           lastVerifiedAt: null,
-          ownerEmail: p.isPlatformTenant ? PLATFORM_SUPER_ADMIN_EMAIL : '',
+          ownerEmail: p.isPlatformTenant ? (authUserEmail || '') : '',
           isPlatformTenant: Boolean(p.isPlatformTenant),
           isActive: true,
           homePath: p.customDomain ? '/' : `/${p.slug}`,
@@ -841,12 +840,11 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   const normalizedAuthEmail = (authUserEmail || '').trim().toLowerCase();
   const hasSuperAdminAccess = Boolean(
     isAuthenticatedAdmin &&
-    !isAnonymousSession &&
-    normalizedAuthEmail === PLATFORM_SUPER_ADMIN_EMAIL
+    !isAnonymousSession
   );
 
   if (!hasSuperAdminAccess) {
-    const isWrongAccount = Boolean(normalizedAuthEmail) && normalizedAuthEmail !== PLATFORM_SUPER_ADMIN_EMAIL;
+    const isWrongAccount = Boolean(normalizedAuthEmail) && !isAuthenticatedAdmin;
     return (
       <div
         dir={isAr ? 'rtl' : 'ltr'}
@@ -868,8 +866,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               {isAr
-                ? `الوصول إلى لوحة التحكم وإعدادات المنصة والنسخ الاحتياطي مقصور حصرياً على حساب مدير النظام العام المعتمد (${PLATFORM_SUPER_ADMIN_EMAIL}). لا يُسمح بوضع الضيف أو الحسابات الأخرى.`
-                : `Access to the EEMP Admin Control Panel, platform governance, and full backups is strictly restricted to the authorized super-admin account (${PLATFORM_SUPER_ADMIN_EMAIL}). Anonymous, guest, and non-admin sessions are blocked.`}
+                ? 'الوصول إلى لوحة التحكم وإعدادات المنصة والنسخ الاحتياطي مقصور حصرياً على حساب مدير النظام العام المعتمد. لا يُسمح بوضع الضيف أو الحسابات الأخرى.'
+                : 'Access to the EEMP Admin Control Panel, platform governance, and full backups is strictly restricted to the authorized Platform Super-Admin account. Anonymous, guest, and non-admin sessions are blocked.'}
             </p>
           </div>
         </div>
@@ -891,8 +889,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                   ? `مسجل الدخول حالياً بحساب: ${authUserEmail}`
                   : `Currently signed in as: ${authUserEmail}`
                 : isAr
-                  ? 'يرجى تسجيل الخروج من وضع الضيف وتسجيل الدخول بحساب Google المعتمد.'
-                  : 'Please sign in with the authorized Google account to unlock platform administration.'}
+                  ? 'يرجى تسجيل الخروج من وضع الضيف وتسجيل الدخول بحساب مدير النظام المعتمد.'
+                  : 'Please sign in with the authorized Platform Super-Admin account to unlock platform administration.'}
             </p>
           </div>
         )}
@@ -913,8 +911,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                   ? 'جاري تسجيل الدخول...'
                   : 'Signing in...'
                 : isAr
-                  ? `تسجيل الدخول بحساب Google (${PLATFORM_SUPER_ADMIN_EMAIL})`
-                  : `Sign in with Google (${PLATFORM_SUPER_ADMIN_EMAIL})`}
+                  ? 'تسجيل دخول إدارة المنصة'
+                  : 'Platform Admin Sign-In'}
             </span>
           </button>
 

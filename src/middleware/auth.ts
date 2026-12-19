@@ -1,54 +1,18 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
 
+/**
+ * The legacy Node server (server.ts) is not deployed; production auth is the Python service
+ * (eemp_api.py, PostgreSQL sessions). These guards stay as inert, dependency-free stubs so the
+ * Node sources still type-check without Firebase.
+ */
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: { uid: string; email?: string; name?: string };
 }
 
-export const requireAuth = async (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized: Missing token' });
-    return;
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Unauthorized: Empty token' });
-    return;
-  }
-
-  try {
-    req.user = await adminAuth.verifyIdToken(token);
-    next();
-    return;
-  } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Unauthorized: Invalid token' });
-    return;
-  }
+export const requireAuth = async (_req: AuthRequest, res: Response, _next: NextFunction): Promise<void> => {
+  res.status(501).json({ error: 'Authentication is served by the PostgreSQL session API (/api/auth/*).' });
 };
 
-export const optionalAuth = async (
-  req: AuthRequest,
-  _res: Response,
-  next: NextFunction
-): Promise<void> => {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    if (token) {
-      try {
-        req.user = await adminAuth.verifyIdToken(token);
-      } catch {
-        // Non-Firebase bearer token or unverified guest session; leave req.user undefined
-      }
-    }
-  }
+export const optionalAuth = async (_req: AuthRequest, _res: Response, next: NextFunction): Promise<void> => {
   next();
 };

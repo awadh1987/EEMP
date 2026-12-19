@@ -186,12 +186,12 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
     auth: {
       guestCloud: 'Guest Session (Cloud)',
       guestLocal: 'Guest Session (Local)',
-      googleAccount: 'Google Account',
+      googleAccount: 'Platform Account',
       firestoreSync: 'Passwordless cloud sync',
       browserSync: 'Passwordless browser sync',
       continueNoPassword: 'Continue Without Password',
       entering: 'Entering...',
-      signInGoogle: 'Sign in with Google',
+      signInGoogle: 'Platform sign-in',
       signOut: 'Sign out',
     },
     topBar: {
@@ -316,12 +316,12 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
     auth: {
       guestCloud: 'جلسة ضيف (سحابية)',
       guestLocal: 'جلسة ضيف (محلية)',
-      googleAccount: 'حساب جوجل',
+      googleAccount: 'حساب المنصة',
       firestoreSync: 'مزامنة سحابية بدون كلمة مرور',
       browserSync: 'حفظ تلقائي في المتصفح',
       continueNoPassword: 'الدخول بدون كلمة مرور',
       entering: 'جاري الدخول...',
-      signInGoogle: 'تسجيل الدخول عبر جوجل',
+      signInGoogle: 'تسجيل دخول المنصة',
       signOut: 'تسجيل الخروج',
     },
     topBar: {

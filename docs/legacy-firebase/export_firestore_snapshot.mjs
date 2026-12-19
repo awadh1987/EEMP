@@ -6,7 +6,7 @@ import { initializeApp, cert, applicationDefault } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const cfg = JSON.parse(readFileSync(new URL('../firebase-applet-config.json', import.meta.url), 'utf8'));
+const cfg = JSON.parse(readFileSync(new URL('./firebase-applet-config.legacy.json', import.meta.url), 'utf8'));
 const out = process.argv[2] || 'firestore-snapshot.json';
 const databaseId = process.env.FIRESTORE_DATABASE_ID || '(default)';
 const app = initializeApp({ projectId: cfg.projectId, credential: applicationDefault() });

@@ -33,7 +33,7 @@ export const DEFAULT_ADMIN_PROFILE: AdminUserProfile = {
   fullNameAr: 'عوض الحربي',
   titleEn: 'Founder & Chief Marketing Architect',
   titleAr: 'المؤسس ورئيس هندسة التسويق',
-  email: 'awadh.a.1987@gmail.com',
+  email: 'admin@marketing-ye.online',
   phone: '+967771204500',
   whatsapp: '+967771204500',
   location: 'Sanaa / Riyadh · MENA & GCC',

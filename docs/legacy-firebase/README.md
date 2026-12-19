@@ -27,3 +27,8 @@ export DATABASE_URL="$(tr '\0' '\n' < /proc/$(systemctl show -p MainPID --value 
 ```
 Guardrails: refuses any non-local DB host; JSON files in `.eemp-data/` are archived losslessly (sha256-deduplicated) into
 `eemp.legacy_import_archive`.
+
+## Auth cutover note
+Firebase Auth/Google Sign-In and the Firestore client were removed; sign-in is PostgreSQL (`/api/auth/*`).
+`export_firestore_snapshot.mjs` is kept only for historical snapshots: it needs `npm i --no-save firebase-admin` and a
+local copy of the old project config as `firebase-applet-config.legacy.json` (`{"projectId": "gen-lang-client-0646275082"}`).

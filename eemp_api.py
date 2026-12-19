@@ -24,6 +24,7 @@ import uuid
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 import psycopg
@@ -503,7 +504,8 @@ def build_tenant_db_url(slug: str) -> str:
 def _extract_bearer_token(request: Request) -> str | None:
     auth_header = (request.headers.get("Authorization") or "").strip()
     if not auth_header:
-        return None
+        cookie_tok = (request.cookies.get("eemp_session") or "").strip()
+        return cookie_tok if cookie_tok.startswith("eemp_a_") else None
     parts = auth_header.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
@@ -522,196 +524,394 @@ def _extract_tenant_slug_from_token(token: str | None) -> str | None:
     return None
 
 
-_FIREBASE_JWKS_URL = (
-    "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
-)
-_ASN1_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
-_FIREBASE_JWKS_LOCK = threading.Lock()
-_FIREBASE_JWKS_CACHE: dict[str, Any] = {
-    "keys": {},
-    "expires_at": 0.0,
-    "last_fetch_at": 0.0,
-}
-_FIREBASE_VERIFIED_TOKEN_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
-_FIREBASE_PROJECT_ID_CACHE: str | None = None
+# =============================================================================
+# PLATFORM AUTHENTICATION (PostgreSQL eemp_db) - replaces Firebase Auth / Google ID tokens
+#   eemp.auth_users / eemp.auth_sessions / eemp.auth_audit_log
+#   Opaque session tokens (only SHA-256 hashes stored). Argon2id passwords.
+#   Browser: HttpOnly+Secure cookies + stateless HMAC double-submit CSRF.
+#   CLI/API clients: `Authorization: Bearer eemp_a_...` (no CSRF needed).
+#   Tenant portal users keep their own tenant-DB sessions (`eemp_t_...`).
+# =============================================================================
+
+AUTH_COOKIE_SESSION = "eemp_session"
+AUTH_COOKIE_REFRESH = "eemp_refresh"
+AUTH_COOKIE_CSRF = "eemp_csrf"
+AUTH_ACCESS_TTL_S = 30 * 60
+AUTH_REFRESH_TTL_S = 7 * 24 * 3600
+AUTH_MAX_FAILS = 8
+AUTH_LOCK_S = 15 * 60
+AUTH_ROLES = ("super_admin", "studio_user")
+
+_auth_schema_ready = False
+_auth_schema_lock = threading.Lock()
+_auth_hasher: Any = None
+_AUTH_DUMMY_HASH: str | None = None
 
 
-def _get_firebase_project_id() -> str:
-    global _FIREBASE_PROJECT_ID_CACHE
-    if _FIREBASE_PROJECT_ID_CACHE is not None:
-        return _FIREBASE_PROJECT_ID_CACHE
-    env_pid = (
-        os.environ.get("FIREBASE_PROJECT_ID")
-        or os.environ.get("GOOGLE_CLOUD_PROJECT")
-        or ""
-    ).strip()
-    if env_pid:
-        _FIREBASE_PROJECT_ID_CACHE = env_pid
-        return env_pid
-    cfg_path = Path(__file__).resolve().parent / "firebase-applet-config.json"
-    if cfg_path.exists():
+def _auth_ph() -> Any:
+    global _auth_hasher
+    if _auth_hasher is None:
+        from argon2 import PasswordHasher
+
+        _auth_hasher = PasswordHasher()  # Argon2id defaults
+    return _auth_hasher
+
+
+def _auth_hash_password(password: str) -> str:
+    return _auth_ph().hash(password)
+
+
+def _auth_verify_password(stored_hash: str | None, password: str) -> bool:
+    global _AUTH_DUMMY_HASH
+    from argon2.exceptions import InvalidHashError, VerificationError
+
+    if not stored_hash:
+        # constant-ish work for unknown accounts (no user enumeration by timing)
+        if _AUTH_DUMMY_HASH is None:
+            _AUTH_DUMMY_HASH = _auth_hash_password(secrets.token_urlsafe(16))
         try:
-            fb_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            pid = str(fb_cfg.get("projectId") or "").strip()
-            if pid:
-                _FIREBASE_PROJECT_ID_CACHE = pid
-                return pid
+            _auth_ph().verify(_AUTH_DUMMY_HASH, password)
         except Exception:
             pass
-    _FIREBASE_PROJECT_ID_CACHE = ""
-    return ""
-
-
-def _b64url_decode(segment: str) -> bytes | None:
-    if not segment or not isinstance(segment, str):
-        return None
+        return False
     try:
-        padding = "=" * (-len(segment) % 4)
-        return base64.urlsafe_b64decode(segment + padding)
-    except Exception:
-        return None
+        return bool(_auth_ph().verify(stored_hash, password))
+    except (VerificationError, InvalidHashError):
+        return False
 
 
-def _fetch_firebase_jwks(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    now = time.time()
-    with _FIREBASE_JWKS_LOCK:
-        cached_keys = _FIREBASE_JWKS_CACHE.get("keys") or {}
-        if not force_refresh and cached_keys and now < float(_FIREBASE_JWKS_CACHE.get("expires_at") or 0.0):
-            return cached_keys
-        if force_refresh and (now - float(_FIREBASE_JWKS_CACHE.get("last_fetch_at") or 0.0)) < 30.0:
-            return cached_keys
-        try:
-            req = urllib.request.Request(
-                _FIREBASE_JWKS_URL,
-                headers={"Accept": "application/json", "User-Agent": "EEMP-AuthVerifier/1.0"},
-                method="GET",
+def _ensure_auth_schema(conn: psycopg.Connection[Any]) -> None:
+    global _auth_schema_ready
+    if _auth_schema_ready:
+        return
+    with _auth_schema_lock:
+        if _auth_schema_ready:
+            return
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(88421005);")
+            cur.execute("CREATE SCHEMA IF NOT EXISTS eemp;")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.auth_users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'studio_user' CHECK (role IN ('super_admin','studio_user')),
+                    password_hash TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    failed_attempts INT NOT NULL DEFAULT 0,
+                    locked_until TIMESTAMPTZ,
+                    must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    last_login_at TIMESTAMPTZ
+                );
+                """
             )
-            ssl_ctx = ssl.create_default_context()
-            with urllib.request.urlopen(req, timeout=6, context=ssl_ctx) as resp:
-                raw_data = json.loads(resp.read().decode("utf-8"))
-                cc = resp.headers.get("Cache-Control") or ""
-            max_age = 3600
-            m = re.search(r"max-age=(\d+)", cc)
-            if m:
-                max_age = max(60, min(21600, int(m.group(1))))
-            key_map: dict[str, dict[str, Any]] = {}
-            for item in raw_data.get("keys", []) if isinstance(raw_data, dict) else []:
-                if (
-                    isinstance(item, dict)
-                    and item.get("kty") == "RSA"
-                    and isinstance(item.get("kid"), str)
-                    and isinstance(item.get("n"), str)
-                    and isinstance(item.get("e"), str)
-                ):
-                    key_map[item["kid"]] = item
-            if key_map:
-                _FIREBASE_JWKS_CACHE["keys"] = key_map
-                _FIREBASE_JWKS_CACHE["expires_at"] = now + float(max_age)
-                _FIREBASE_JWKS_CACHE["last_fetch_at"] = now
-                return key_map
-        except Exception:
-            _FIREBASE_JWKS_CACHE["last_fetch_at"] = now
-        return _FIREBASE_JWKS_CACHE.get("keys") or {}
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_auth_users_email ON eemp.auth_users (LOWER(email));")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.auth_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES eemp.auth_users(id) ON DELETE CASCADE,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    refresh_hash TEXT NOT NULL UNIQUE,
+                    prev_refresh_hash TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    expires_at TIMESTAMPTZ NOT NULL,
+                    refresh_expires_at TIMESTAMPTZ NOT NULL,
+                    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    revoked_at TIMESTAMPTZ,
+                    revoked_reason TEXT,
+                    ip TEXT NOT NULL DEFAULT '',
+                    user_agent TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON eemp.auth_sessions (user_id, created_at DESC);")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS eemp.auth_audit_log (
+                    id BIGSERIAL PRIMARY KEY,
+                    event TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT '',
+                    email TEXT NOT NULL DEFAULT '',
+                    ip TEXT NOT NULL DEFAULT '',
+                    user_agent TEXT NOT NULL DEFAULT '',
+                    detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_auth_audit_created ON eemp.auth_audit_log (created_at DESC);")
+        conn.commit()
+        _auth_schema_ready = True
 
 
-def _verify_rs256_jwk_signature(signing_input: bytes, sig_bytes: bytes, jwk: dict[str, Any]) -> bool:
-    """RFC 8017 Section 8.2.2 RSASSA-PKCS1-v1_5 SHA-256 signature verification."""
-    n_bytes = _b64url_decode(str(jwk.get("n") or ""))
-    e_bytes = _b64url_decode(str(jwk.get("e") or ""))
-    if not n_bytes or not e_bytes or not sig_bytes:
-        return False
-    k = len(n_bytes)
-    if len(sig_bytes) != k or k < 256:
-        return False
-    n = int.from_bytes(n_bytes, "big")
-    e = int.from_bytes(e_bytes, "big")
-    s = int.from_bytes(sig_bytes, "big")
-    if n.bit_length() < 2048 or e < 3 or s <= 0 or s >= n:
-        return False
-    em = pow(s, e, n).to_bytes(k, "big")
-    digest = hashlib.sha256(signing_input).digest()
-    t_bytes = _ASN1_SHA256_PREFIX + digest
-    ps_len = k - len(t_bytes) - 3
-    if ps_len < 8:
-        return False
-    expected_em = b"\x00\x01" + (b"\xff" * ps_len) + b"\x00" + t_bytes
-    return hmac.compare_digest(em, expected_em)
+@contextmanager
+def _auth_conn() -> Iterator[psycopg.Connection[Any]]:
+    with psycopg.connect(get_db_url(), connect_timeout=5) as conn:
+        _ensure_auth_schema(conn)
+        yield conn
 
 
-def _verify_firebase_id_token(token: str) -> dict[str, Any] | None:
-    """Cryptographically verifies a Firebase RS256 ID token against Google's official JWKS,
-    enforcing RS256 signature, kid, iss, aud, exp, iat, sub, and non-anonymous claims."""
-    if not token or not isinstance(token, str):
-        return None
-    parts = token.split(".")
-    if len(parts) != 3 or not all(parts):
-        return None
+def _auth_sha(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
-    now = time.time()
-    tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    cached = _FIREBASE_VERIFIED_TOKEN_CACHE.get(tok_hash)
-    if cached and cached[1] > now:
-        return cached[0]
 
-    header_raw = _b64url_decode(parts[0])
-    payload_raw = _b64url_decode(parts[1])
-    sig_bytes = _b64url_decode(parts[2])
-    if not header_raw or not payload_raw or not sig_bytes:
-        return None
+def _auth_client_ip(request: Request) -> str:
+    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return (fwd or (request.client.host if request.client else ""))[:64]
 
+
+def _auth_audit(conn: psycopg.Connection[Any], event: str, request: Request | None, user_id: str = "", email: str = "", detail: dict[str, Any] | None = None) -> None:
     try:
-        header = json.loads(header_raw.decode("utf-8"))
-        payload = json.loads(payload_raw.decode("utf-8"))
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO eemp.auth_audit_log (event, user_id, email, ip, user_agent, detail) VALUES (%s,%s,%s,%s,%s,%s::jsonb);",
+                (
+                    event, user_id, email[:254],
+                    _auth_client_ip(request) if request else "",
+                    ((request.headers.get("user-agent") or "")[:240] if request else ""),
+                    json.dumps(detail or {}),
+                ),
+            )
+    except Exception:
+        pass
+
+
+def _auth_csrf_secret() -> bytes:
+    seed = os.environ.get("EEMP_AUTH_SIGNING_KEY") or os.environ.get("EEMP_COMMS_SIGNING_KEY") or os.environ.get("DATABASE_URL") or "eemp-auth"
+    return hashlib.sha256(("auth-csrf-v1:" + seed).encode("utf-8")).digest()
+
+
+def _auth_csrf_for(session_token: str) -> str:
+    return hmac.new(_auth_csrf_secret(), session_token.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _verify_platform_session(token: str | None) -> dict[str, Any] | None:
+    """Resolves an `eemp_a_...` access token to the authenticated platform user (claims-shaped dict)."""
+    if not token or not isinstance(token, str) or not token.startswith("eemp_a_") or len(token) > 200:
+        return None
+    try:
+        with _auth_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT u.id, u.email, u.display_name, u.role, s.id, s.last_seen_at
+                    FROM eemp.auth_sessions s JOIN eemp.auth_users u ON u.id = s.user_id
+                    WHERE s.token_hash = %s AND s.revoked_at IS NULL AND s.expires_at > NOW()
+                      AND u.status = 'active';
+                    """,
+                    (_auth_sha(token),),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                cur.execute(
+                    "UPDATE eemp.auth_sessions SET last_seen_at = NOW() WHERE id = %s AND last_seen_at < NOW() - INTERVAL '1 minute';",
+                    (row[4],),
+                )
+            conn.commit()
+        return {
+            "user_id": row[0], "sub": row[0], "email": row[1], "email_verified": True,
+            "name": row[2] or row[1], "role": row[3], "session_id": row[4],
+        }
     except Exception:
         return None
-    if not isinstance(header, dict) or not isinstance(payload, dict):
-        return None
 
-    if header.get("alg") != "RS256":
-        return None
-    kid = header.get("kid")
-    if not isinstance(kid, str) or not kid.strip():
-        return None
 
-    project_id = _get_firebase_project_id()
-    if not project_id:
-        return None
+def _auth_set_cookies(response: Response, access: str, refresh: str) -> None:
+    common = {"secure": True, "path": "/"}
+    response.set_cookie(AUTH_COOKIE_SESSION, access, max_age=AUTH_ACCESS_TTL_S, httponly=True, samesite="lax", **common)
+    response.set_cookie(AUTH_COOKIE_REFRESH, refresh, max_age=AUTH_REFRESH_TTL_S, httponly=True, samesite="strict", secure=True, path="/api/auth")
+    response.set_cookie(AUTH_COOKIE_CSRF, _auth_csrf_for(access), max_age=AUTH_ACCESS_TTL_S, httponly=False, samesite="lax", **common)
 
-    now_int = int(now)
-    exp = payload.get("exp")
-    iat = payload.get("iat")
-    if not isinstance(exp, (int, float)) or exp <= now_int:
-        return None
-    if not isinstance(iat, (int, float)) or iat > now_int + 30:
-        return None
-    if payload.get("aud") != project_id:
-        return None
-    if payload.get("iss") != f"https://securetoken.google.com/{project_id}":
-        return None
-    sub = payload.get("sub")
-    if not isinstance(sub, str) or not sub.strip() or len(sub) > 128:
-        return None
 
-    firebase_claim = payload.get("firebase")
-    if isinstance(firebase_claim, dict) and firebase_claim.get("sign_in_provider") == "anonymous":
-        return None
+def _auth_clear_cookies(response: Response) -> None:
+    for name, path in ((AUTH_COOKIE_SESSION, "/"), (AUTH_COOKIE_CSRF, "/"), (AUTH_COOKIE_REFRESH, "/api/auth")):
+        response.delete_cookie(name, path=path, secure=True, samesite="lax")
 
-    jwks = _fetch_firebase_jwks(force_refresh=False)
-    jwk = jwks.get(kid)
-    if jwk is None:
-        jwks = _fetch_firebase_jwks(force_refresh=True)
-        jwk = jwks.get(kid)
-    if jwk is None:
-        return None
 
-    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
-    if not _verify_rs256_jwk_signature(signing_input, sig_bytes, jwk):
-        return None
+def _auth_new_session(conn: psycopg.Connection[Any], user_id: str, request: Request) -> tuple[str, str]:
+    access = "eemp_a_" + secrets.token_urlsafe(40)
+    refresh = "eemp_r_" + secrets.token_urlsafe(40)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.auth_sessions (id, user_id, token_hash, refresh_hash, expires_at, refresh_expires_at, ip, user_agent)
+            VALUES (%s,%s,%s,%s, NOW() + %s * INTERVAL '1 second', NOW() + %s * INTERVAL '1 second', %s, %s);
+            """,
+            (f"as_{uuid.uuid4().hex[:20]}", user_id, _auth_sha(access), _auth_sha(refresh),
+             AUTH_ACCESS_TTL_S, AUTH_REFRESH_TTL_S, _auth_client_ip(request), (request.headers.get("user-agent") or "")[:240]),
+        )
+    return access, refresh
 
-    if len(_FIREBASE_VERIFIED_TOKEN_CACHE) > 2048:
-        _FIREBASE_VERIFIED_TOKEN_CACHE.clear()
-    _FIREBASE_VERIFIED_TOKEN_CACHE[tok_hash] = (payload, min(now + 60.0, float(exp)))
-    return payload
+
+def _auth_public_user(row: tuple[Any, ...]) -> dict[str, Any]:
+    return {"uid": row[0], "email": row[1], "displayName": row[2] or row[1], "role": row[3], "isAnonymous": False,
+            "mustChangePassword": bool(row[4]) if len(row) > 4 else False}
+
+
+@app.post("/api/auth/login")
+async def auth_login(request: Request):
+    if request.headers.get("x-requested-with", "").lower() != "eemp":
+        raise HTTPException(status_code=403, detail="Missing X-Requested-With header")
+    body = await parse_optional_json(request)
+    email = _clean_str(body.get("email"), "", 254).lower()
+    password = body.get("password") if isinstance(body.get("password"), str) else ""
+    ip = _auth_client_ip(request)
+    _comms_rate_guard(f"auth-ip:{ip}", 30, 600)
+    _comms_rate_guard(f"auth-id:{ip}:{email}", 6, 600)
+    generic = JSONResponse(status_code=401, content={"detail": "Invalid email or password"})
+    if not email or not password or len(password) > 256:
+        return generic
+    with _auth_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, email, display_name, role, password_hash, status, failed_attempts, locked_until, must_change_password "
+                "FROM eemp.auth_users WHERE LOWER(email) = %s;",
+                (email,),
+            )
+            row = cur.fetchone()
+            locked = bool(row and row[7] and row[7].timestamp() > time.time())
+        ok = _auth_verify_password(row[4] if row else None, password)
+        if row and locked:
+            _auth_audit(conn, "login.locked", request, row[0], email)
+            conn.commit()
+            return JSONResponse(status_code=423, content={"detail": "Account temporarily locked. Try again later."})
+        if not row or not ok or row[5] != "active":
+            if row:
+                with conn.cursor() as cur:
+                    fails = int(row[6] or 0) + 1
+                    lock = fails >= AUTH_MAX_FAILS
+                    cur.execute(
+                        "UPDATE eemp.auth_users SET failed_attempts = %s, locked_until = CASE WHEN %s THEN NOW() + %s * INTERVAL '1 second' ELSE locked_until END WHERE id = %s;",
+                        (0 if lock else fails, lock, AUTH_LOCK_S, row[0]),
+                    )
+            _auth_audit(conn, "login.failed", request, row[0] if row else "", email)
+            conn.commit()
+            return generic
+        try:
+            if _auth_ph().check_needs_rehash(row[4]):
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE eemp.auth_users SET password_hash = %s WHERE id = %s;", (_auth_hash_password(password), row[0]))
+        except Exception:
+            pass
+        access, refresh = _auth_new_session(conn, row[0], request)
+        with conn.cursor() as cur:
+            cur.execute("UPDATE eemp.auth_users SET failed_attempts = 0, locked_until = NULL, last_login_at = NOW() WHERE id = %s;", (row[0],))
+        _auth_audit(conn, "login.success", request, row[0], email, {"role": row[3]})
+        conn.commit()
+    resp = JSONResponse(status_code=200, content={"ok": True, "user": _auth_public_user((row[0], row[1], row[2], row[3], row[8])),
+                                                  "csrfToken": _auth_csrf_for(access), "expiresInSeconds": AUTH_ACCESS_TTL_S})
+    _auth_set_cookies(resp, access, refresh)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    token = _extract_bearer_token(request)
+    claims = _verify_platform_session(token)
+    if not claims:
+        resp = JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    with _auth_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, email, display_name, role, must_change_password FROM eemp.auth_users WHERE id = %s;", (claims["user_id"],))
+            row = cur.fetchone()
+    resp = JSONResponse(content={"user": _auth_public_user(row), "csrfToken": _auth_csrf_for(token or "")})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.post("/api/auth/refresh")
+def auth_refresh(request: Request):
+    if request.headers.get("x-requested-with", "").lower() != "eemp":
+        raise HTTPException(status_code=403, detail="Missing X-Requested-With header")
+    refresh = request.cookies.get(AUTH_COOKIE_REFRESH) or ""
+    if not refresh.startswith("eemp_r_") or len(refresh) > 200:
+        return JSONResponse(status_code=401, content={"detail": "No refresh session"})
+    _comms_rate_guard(f"auth-refresh:{_auth_client_ip(request)}", 60, 600)
+    rh = _auth_sha(refresh)
+    with _auth_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT s.id, s.user_id, s.refresh_hash, s.prev_refresh_hash, s.revoked_at, s.refresh_expires_at, u.status "
+                "FROM eemp.auth_sessions s JOIN eemp.auth_users u ON u.id = s.user_id "
+                "WHERE s.refresh_hash = %s OR s.prev_refresh_hash = %s;",
+                (rh, rh),
+            )
+            row = cur.fetchone()
+            if not row:
+                return JSONResponse(status_code=401, content={"detail": "Invalid refresh session"})
+            if row[3] == rh and row[2] != rh:
+                # rotated-out refresh token replayed -> theft signal: kill the whole session
+                cur.execute("UPDATE eemp.auth_sessions SET revoked_at = NOW(), revoked_reason = 'refresh_reuse' WHERE id = %s;", (row[0],))
+                _auth_audit(conn, "refresh.reuse_detected", request, row[1])
+                conn.commit()
+                return JSONResponse(status_code=401, content={"detail": "Session revoked"})
+            if row[4] or row[5].timestamp() < time.time() or row[6] != "active":
+                return JSONResponse(status_code=401, content={"detail": "Session expired"})
+            access = "eemp_a_" + secrets.token_urlsafe(40)
+            new_refresh = "eemp_r_" + secrets.token_urlsafe(40)
+            cur.execute(
+                "UPDATE eemp.auth_sessions SET token_hash = %s, refresh_hash = %s, prev_refresh_hash = %s, "
+                "expires_at = NOW() + %s * INTERVAL '1 second', last_seen_at = NOW() WHERE id = %s;",
+                (_auth_sha(access), _auth_sha(new_refresh), rh, AUTH_ACCESS_TTL_S, row[0]),
+            )
+        _auth_audit(conn, "refresh.success", request, row[1])
+        conn.commit()
+    resp = JSONResponse(content={"ok": True, "csrfToken": _auth_csrf_for(access), "expiresInSeconds": AUTH_ACCESS_TTL_S})
+    _auth_set_cookies(resp, access, new_refresh)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    token = _extract_bearer_token(request)
+    refresh = request.cookies.get(AUTH_COOKIE_REFRESH) or ""
+    with _auth_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE eemp.auth_sessions SET revoked_at = NOW(), revoked_reason = 'logout' "
+                "WHERE revoked_at IS NULL AND (token_hash = %s OR refresh_hash = %s) RETURNING user_id;",
+                (_auth_sha(token or "-"), _auth_sha(refresh or "-")),
+            )
+            r = cur.fetchone()
+        if r:
+            _auth_audit(conn, "logout", request, r[0])
+        conn.commit()
+    resp = JSONResponse(content={"ok": True})
+    _auth_clear_cookies(resp)
+    return resp
+
+
+@app.middleware("http")
+async def csrf_guard_middleware(request: Request, call_next):
+    """Cookie-authenticated, state-changing API calls need the HMAC double-submit CSRF token + same-origin Origin."""
+    if (
+        request.method in ("POST", "PUT", "PATCH", "DELETE")
+        and request.url.path.startswith("/api/")
+        and not request.headers.get("authorization")
+        and request.cookies.get(AUTH_COOKIE_SESSION)
+        and request.url.path not in ("/api/auth/login", "/api/auth/refresh")
+    ):
+        session_cookie = request.cookies.get(AUTH_COOKIE_SESSION, "")
+        hdr = request.headers.get("x-csrf-token") or ""
+        ck = request.cookies.get(AUTH_COOKIE_CSRF) or ""
+        expected = _auth_csrf_for(session_cookie)
+        origin = request.headers.get("origin")
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+        origin_ok = True
+        if origin:
+            origin_ok = (urlparse(origin).netloc or "").lower() == host
+        if not (hdr and hmac.compare_digest(hdr, expected) and hmac.compare_digest(ck, expected) and origin_ok):
+            return JSONResponse(status_code=403, content={"detail": "CSRF validation failed"})
+    return await call_next(request)
 
 
 def get_verified_admin_email(request: Request) -> str | None:
@@ -719,11 +919,11 @@ def get_verified_admin_email(request: Request) -> str | None:
     if not token:
         return None
 
-    jwt_payload = _verify_firebase_id_token(token)
+    jwt_payload = _verify_platform_session(token)
     if jwt_payload is None:
         return None
 
-    if jwt_payload.get("email_verified") is not True:
+    if jwt_payload.get("email_verified") is not True or jwt_payload.get("role") != "super_admin":
         return None
     raw_jwt_email = jwt_payload.get("email")
     jwt_email = raw_jwt_email.strip().lower() if isinstance(raw_jwt_email, str) else ""
@@ -742,29 +942,6 @@ def is_super_admin_scope(request: Request, scope: str | None = None) -> bool:
     h_scope = (request.headers.get("X-Eemp-Scope") or "").strip().lower()
     requested_super_admin = q_scope == "super_admin" or h_scope == "super_admin"
     return requested_super_admin and get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
-
-
-def _lookup_verified_firebase_workspace_user(slug: str, email: str) -> tuple[str, str] | None:
-    """Verifies that a cryptographically authenticated Firebase email belongs to an active
-    user in the target workspace DB and returns (role, status)."""
-    try:
-        with connect_tenant_db(slug) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT COALESCE(role, 'client'), COALESCE(status, 'active')
-                    FROM eemp.portal_users
-                    WHERE tenant_slug = %s AND LOWER(email) = %s
-                    LIMIT 1;
-                    """,
-                    (slug, email.strip().lower()),
-                )
-                row = cur.fetchone()
-                if not row:
-                    return None
-                return (str(row[0] or "client").strip().lower(), str(row[1] or "active").strip().lower())
-    except Exception:
-        return None
 
 
 def _extract_host_workspace_slug(request: Request) -> str | None:
@@ -861,8 +1038,8 @@ def require_authenticated_scope(
                 raise HTTPException(status_code=403, detail="Cross-workspace access denied")
         return auth_tenant_slug
 
-    # 2. Cryptographically verified Firebase RS256 JWT path (rejects unsigned/forged JWTs!)
-    jwt_payload = _verify_firebase_id_token(token)
+    # 2. PostgreSQL platform session path (opaque eemp_a_ token, header or HttpOnly cookie)
+    jwt_payload = _verify_platform_session(token)
     if jwt_payload is None:
         raise HTTPException(status_code=401, detail="Invalid or unverified authentication token")
 
@@ -871,14 +1048,22 @@ def require_authenticated_scope(
     if not jwt_email:
         raise HTTPException(status_code=401, detail="Authenticated email claim required")
 
-    # 2a. Super-admin path — strictly isolated from <slug> workspaces (aggregate platform scope only)
+    # 2a. Super-admin path — flagship `eemp` workspace allowed; all other <slug> workspaces strictly isolated (403)
     admin_email = get_verified_admin_email(request)
     if admin_email == PLATFORM_SUPER_ADMIN_EMAIL:
         if jwt_email != PLATFORM_SUPER_ADMIN_EMAIL:
             raise HTTPException(status_code=403, detail="Token email does not match super-admin identity")
         resolved = resolve_read_tenant_scope(request, tenant_slug, scope)
+        if resolved == PLATFORM_SLUG and host_slug == EEMP_TENANT_SLUG and not allow_all:
+            resolved = EEMP_TENANT_SLUG
+        if host_slug and host_slug != EEMP_TENANT_SLUG:
+            raise HTTPException(
+                status_code=403,
+                detail="Platform Super Admin cannot access isolated workspace data or secrets",
+            )
+        is_flagship_eemp = resolved == EEMP_TENANT_SLUG
         targeting_workspace = (not allow_all) or (resolved not in (PLATFORM_SLUG, "all"))
-        if targeting_workspace and not allow_super_admin_workspace:
+        if targeting_workspace and not allow_super_admin_workspace and not is_flagship_eemp:
             break_glass_reason = (request.headers.get("X-Break-Glass-Reason") or "").strip()
             if not (ALLOW_SUPER_ADMIN_WORKSPACE_BREAK_GLASS and break_glass_reason):
                 raise HTTPException(
@@ -892,38 +1077,9 @@ def require_authenticated_scope(
             )
         return resolved
 
-    # 2b. Firebase-bound workspace user path — verified against target workspace DB membership
-    raw_auth_slug = (request.headers.get("X-Tenant-Auth-Slug") or "").strip().lower()
-    client_email = (request.headers.get("X-Client-Email") or "").strip().lower()
-    if not raw_auth_slug or raw_auth_slug in ("all", PLATFORM_SLUG):
-        raise HTTPException(status_code=401, detail="Valid workspace or admin authentication required")
-    if client_email and jwt_email != client_email:
-        raise HTTPException(status_code=403, detail="Token email does not match user identity")
-
-    auth_tenant_slug = normalize_tenant_slug(raw_auth_slug)
-    if host_slug and host_slug != auth_tenant_slug:
-        raise HTTPException(status_code=403, detail="Cross-workspace host mismatch denied")
-    membership = _lookup_verified_firebase_workspace_user(auth_tenant_slug, jwt_email)
-    if not membership:
-        raise HTTPException(status_code=403, detail="User is not an active member of this workspace")
-    _, member_status = membership
-    if member_status in ("suspended", "pending_approval", "disabled"):
-        raise HTTPException(status_code=403, detail="Account is not active")
-
-    raw_requested = (
-        tenant_slug
-        if (tenant_slug is not None and tenant_slug.strip())
-        else (request.headers.get("X-Workspace-Slug") or request.headers.get("X-Tenant-Slug"))
-    )
-    if raw_requested is not None and raw_requested.strip():
-        cleaned_req = raw_requested.strip().lower()
-        if cleaned_req == "all":
-            raise HTTPException(status_code=403, detail="Cross-workspace access denied")
-        req_norm = normalize_tenant_slug(cleaned_req)
-        if req_norm != auth_tenant_slug:
-            raise HTTPException(status_code=403, detail="Cross-workspace access denied")
-
-    return auth_tenant_slug
+    # 2b. Non-super platform sessions (studio users) have NO workspace membership: tenant staff and clients
+    #     authenticate with their tenant portal session (`eemp_t_...`) handled above.
+    raise HTTPException(status_code=403, detail="Workspace access requires tenant portal sign-in")
 
 
 def resolve_read_tenant_scope(
@@ -1015,44 +1171,8 @@ def _get_authenticated_portal_actor(
             "status": status,
             "customer_id": str(row[27] or "").strip() if len(row) > 27 and row[27] else "",
         }
-    jwt_payload = _verify_firebase_id_token(token)
-    if not jwt_payload:
-        return None
-    jwt_email = str(jwt_payload.get("email") or "").strip().lower()
-    if not jwt_email:
-        return None
-    try:
-        with connect_tenant_db(norm_tenant) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT id, tenant_slug, email, full_name, COALESCE(role, 'client'),
-                           COALESCE(status, 'active'), COALESCE(customer_id, '')
-                    FROM eemp.portal_users
-                    WHERE tenant_slug = %s AND LOWER(email) = %s
-                    LIMIT 1;
-                    """,
-                    (norm_tenant, jwt_email),
-                )
-                row = cur.fetchone()
-        if not row:
-            return None
-        status = str(row[5] or "active").strip().lower()
-        if status in ("suspended", "pending_approval", "disabled"):
-            raise HTTPException(status_code=403, detail="Account is not active")
-        return {
-            "user_id": str(row[0] or ""),
-            "tenant_slug": normalize_tenant_slug(row[1] or norm_tenant),
-            "email": str(row[2] or jwt_email).strip().lower(),
-            "full_name": str(row[3] or ""),
-            "role": str(row[4] or "client").strip().lower(),
-            "status": status,
-            "customer_id": str(row[6] or "").strip(),
-        }
-    except HTTPException:
-        raise
-    except Exception:
-        return None
+    # Platform sessions (super admin / studio users) are never tenant actors.
+    return None
 
 
 def _is_portal_client_actor(actor: dict[str, Any] | None) -> bool:
@@ -3576,8 +3696,13 @@ async def platform_update_tenant_custom_domain(slug: str, request: Request):
 
 def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str]:
     """Enforces strict workspace isolation and workspace-admin RBAC.
-    Platform Super Admin receives 403 Forbidden unless explicit break-glass is enabled and audited."""
+    Platform Super Admin is allowed on the flagship `eemp` workspace only; all other tenants
+    receive 403 Forbidden unless explicit break-glass is enabled and audited."""
     if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+        host_slug = _extract_host_workspace_slug(request)
+        resolved_sa = normalize_tenant_slug(slug)
+        if resolved_sa == EEMP_TENANT_SLUG and (not host_slug or host_slug == EEMP_TENANT_SLUG):
+            return EEMP_TENANT_SLUG, PLATFORM_SUPER_ADMIN_EMAIL, "super_admin"
         break_glass_reason = (request.headers.get("X-Break-Glass-Reason") or "").strip()
         if not (ALLOW_SUPER_ADMIN_WORKSPACE_BREAK_GLASS and break_glass_reason):
             raise HTTPException(
@@ -3622,18 +3747,7 @@ def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Failed to verify workspace role: {exc}") from exc
     else:
-        jwt_payload = _verify_firebase_id_token(token)
-        if not jwt_payload:
-            raise HTTPException(status_code=401, detail="Invalid or unverified authentication token")
-        actor_email = str(jwt_payload.get("email") or "").strip().lower()
-        membership = _lookup_verified_firebase_workspace_user(resolved, actor_email)
-        if not membership:
-            raise HTTPException(status_code=403, detail="Workspace admin membership not found")
-        actor_role, member_status = membership
-        if member_status in ("suspended", "pending_approval", "disabled"):
-            raise HTTPException(status_code=403, detail="Account is not active")
-        if actor_role not in WORKSPACE_ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="Workspace admin role required for this action")
+        raise HTTPException(status_code=401, detail="Tenant portal sign-in required for workspace administration")
     return resolved, actor_email, actor_role
 
 
@@ -7888,8 +8002,8 @@ def comms_summary(
 
 # =============================================================================
 # STUDIO STATE (formerly Firestore: users / marketingPlans / customProductions)
-# Control-plane PostgreSQL (eemp_db). Firebase Auth remains the identity layer:
-# the caller's Firebase ID token is cryptographically verified; rows are owned by uid.
+# Control-plane PostgreSQL (eemp_db). Identity = PostgreSQL platform session (eemp.auth_users);
+# rows are owned by the session user's id (legacy Firebase uids are adopted by scripts/auth_bootstrap.py).
 # =============================================================================
 
 _studio_schema_ready = False
@@ -7970,12 +8084,12 @@ def _studio_conn() -> Iterator[psycopg.Connection[Any]]:
 
 
 def _studio_uid(request: Request) -> tuple[str, str, str]:
-    """Verified Firebase identity (uid, email, display name). Anonymous / unverified tokens -> 401."""
+    """Verified platform identity (uid, email, display name). Missing / invalid session -> 401."""
     token = _extract_bearer_token(request) or ""
-    payload = _verify_firebase_id_token(token) if token and not token.startswith("eemp_t_") else None
+    payload = _verify_platform_session(token) if token and not token.startswith("eemp_t_") else None
     uid = str((payload or {}).get("user_id") or (payload or {}).get("sub") or "").strip()
     if not payload or not uid or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", uid):
-        raise HTTPException(status_code=401, detail="Valid Firebase sign-in required")
+        raise HTTPException(status_code=401, detail="Platform sign-in required")
     return uid, str(payload.get("email") or "")[:254], str(payload.get("name") or payload.get("email") or "")[:120]
 
 
@@ -8194,7 +8308,7 @@ def admin_auth_status(request: Request):
     verified_email = get_verified_admin_email(request)
     return {
         "configured": True,
-        "source": "firebase_super_admin",
+        "source": "postgres_session",
         "requiredEmail": PLATFORM_SUPER_ADMIN_EMAIL,
         "authenticated": verified_email is not None,
         "authenticatedEmail": verified_email,
@@ -8238,7 +8352,7 @@ def _check_super_admin_portal_block(email: str) -> JSONResponse | None:
     if email.strip().lower() == PLATFORM_SUPER_ADMIN_EMAIL:
         return _portal_error(
             403,
-            "Platform Super-Admin (awadh.a.1987@gmail.com) must sign in using 'Continue with Google'. / يجب على مدير النظام تسجيل الدخول عبر زر المتابعة بحساب جوجل.",
+            "Invalid email or password. / البريد الإلكتروني أو كلمة المرور غير صحيحة.",
         )
     return None
 
@@ -9137,12 +9251,12 @@ def portal_auth_logout_all(request: Request):
 
 @app.get("/api/portal-auth/admin/users")
 def portal_auth_admin_list_users(request: Request, tenantSlug: str | None = None):
-    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+    resolved_slug = require_authenticated_scope(request, tenantSlug, allow_all=False)
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL and resolved_slug != EEMP_TENANT_SLUG:
         raise HTTPException(
             status_code=403,
             detail="Platform Super Admin cannot access isolated workspace portal users or end-client PII",
         )
-    resolved_slug = require_authenticated_scope(request, tenantSlug, allow_all=False)
     resolved_slug, _, _ = _require_workspace_admin(request, resolved_slug)
     users: list[dict[str, Any]] = []
     with connect_tenant_db(resolved_slug) as conn:
@@ -9163,15 +9277,15 @@ def portal_auth_admin_list_users(request: Request, tenantSlug: str | None = None
 
 @app.patch("/api/portal-auth/admin/users/{user_id}/status")
 async def portal_auth_admin_update_status(user_id: str, request: Request):
-    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
-        raise HTTPException(
-            status_code=403,
-            detail="Platform Super Admin cannot mutate isolated workspace portal users",
-        )
     body = await parse_optional_json(request)
     next_status = "suspended" if body.get("status") == "suspended" else "active"
     target_slug = _resolve_portal_request_tenant(request, body, require_explicit=False)
     resolved_slug = require_authenticated_scope(request, target_slug, allow_all=False)
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL and resolved_slug != EEMP_TENANT_SLUG:
+        raise HTTPException(
+            status_code=403,
+            detail="Platform Super Admin cannot mutate isolated workspace portal users",
+        )
     resolved_slug, _, _ = _require_workspace_admin(request, resolved_slug)
     with connect_tenant_db(resolved_slug) as conn:
         with conn.cursor() as cur:
@@ -9193,14 +9307,14 @@ async def portal_auth_admin_update_status(user_id: str, request: Request):
 
 @app.post("/api/portal-auth/admin/users/{user_id}/recovery-code")
 async def portal_auth_admin_recovery_code(user_id: str, request: Request):
-    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+    body = await parse_optional_json(request)
+    target_slug = _resolve_portal_request_tenant(request, body, require_explicit=False)
+    resolved_slug = require_authenticated_scope(request, target_slug, allow_all=False)
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL and resolved_slug != EEMP_TENANT_SLUG:
         raise HTTPException(
             status_code=403,
             detail="Platform Super Admin cannot issue recovery codes for isolated workspace users",
         )
-    body = await parse_optional_json(request)
-    target_slug = _resolve_portal_request_tenant(request, body, require_explicit=False)
-    resolved_slug = require_authenticated_scope(request, target_slug, allow_all=False)
     resolved_slug, _, _ = _require_workspace_admin(request, resolved_slug)
     raw_code = f"REC-{secrets.token_hex(3).upper()}"
     code_hash = _hash_salted_pair(raw_code)
@@ -10190,12 +10304,9 @@ def _load_eemp_aggregate_health() -> dict[str, int]:
         return {"activeAgencies": 0, "totalAgencies": 0}
 
 
-_EEMP_FIREBASE_VERIFIED_CACHE: dict[str, tuple[str, float]] = {}
-
-
-def _verify_eemp_firebase_super_admin(token: str) -> bool:
-    """Cryptographically verifies a Firebase RS256 ID token for Super Admin via Google JWKS."""
-    payload = _verify_firebase_id_token(token)
+def _verify_eemp_super_admin(token: str) -> bool:
+    """Verifies a PostgreSQL platform session belongs to the Super Admin."""
+    payload = _verify_platform_session(token)
     if not payload:
         return False
     if payload.get("email_verified") is not True:
@@ -10277,8 +10388,8 @@ def _resolve_eemp_context_envelope(
                         allowed_subagents = ["teacher_ai", "client_portal", "campaign_media"]
                         privacy_scope = "client_self_only"
 
-    # 2. Server-verified Super Admin via cryptographic Firebase ID token lookup (NEVER trust forged/unsigned JWTs or X-Admin-Email!)
-    elif token and _verify_eemp_firebase_super_admin(token):
+    # 2. Server-verified Super Admin via PostgreSQL session lookup (NEVER trust X-Admin-Email!)
+    elif token and _verify_eemp_super_admin(token):
         actor_type = "platform_super_admin"
         user_id = PLATFORM_SUPER_ADMIN_EMAIL
         display_name = "مشرف المنصة"

@@ -1,5 +1,4 @@
-import type { User } from 'firebase/auth';
-import { auth } from '../firebase';
+import type { PlatformUser } from '../platformAuth';
 import type {
   CampaignGoal,
   LiveSiteAudit,
@@ -12,8 +11,8 @@ import type {
 
 /**
  * Studio state (profiles, saved plans, custom productions) is persisted in PostgreSQL
- * (eemp_db) through /api/studio/*. Firebase Auth is used ONLY to identify the caller:
- * the Firebase ID token is verified server-side and every row is owned by that uid.
+ * (eemp_db) through /api/studio/*. The caller is identified by the HttpOnly platform
+ * session cookie; every row is owned by that session's user id.
  */
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -79,13 +78,11 @@ function generateSafeDocId(prefix: string): string {
 
 
 async function studioFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = await auth.currentUser?.getIdToken();
-  if (!token) throw new Error('Sign-in required.');
   const res = await fetch(`/api/studio${path}`, {
     ...init,
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
       ...(init.headers || {}),
     },
   });
@@ -99,7 +96,7 @@ async function studioFetch<T>(path: string, init: RequestInit = {}): Promise<T> 
 }
 
 export async function ensureUserProfile(
-  user: User,
+  user: PlatformUser,
   preferredViewMode: ViewLanguageMode = 'bilingual'
 ): Promise<ViewLanguageMode> {
   if (!ID_PATTERN.test(user.uid)) {

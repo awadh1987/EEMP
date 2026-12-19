@@ -28,8 +28,6 @@ import {
   User,
   UserPlus,
 } from 'lucide-react';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { auth, PLATFORM_SUPER_ADMIN_EMAIL } from '../firebase';
 import type { ProductionProfile } from '../types/marketing';
 import type {
   ClientAccountTier,
@@ -532,14 +530,6 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     setAuthInfo(null);
     onClearGoogleAuthError?.();
     const normalizedEmail = loginEmail.trim().toLowerCase();
-    if (normalizedEmail === PLATFORM_SUPER_ADMIN_EMAIL) {
-      setAuthError(
-        isAr
-          ? `حساب مدير النظام العام (${PLATFORM_SUPER_ADMIN_EMAIL}) يسجّل الدخول عبر زر «المتابعة بحساب جوجل» أدناه وليس بكلمة مرور محلية.`
-          : `Platform Super-Admin (${PLATFORM_SUPER_ADMIN_EMAIL}) signs in via "Continue with Google" below rather than a local client-portal password.`
-      );
-      return;
-    }
     setBusy(true);
     try {
       const targetLoginSlug = isTenantScopedContext ? scopedSlug : loginTenantSlug;
@@ -792,31 +782,15 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     }
   };
 
-  const handleFirebaseEmailReset = async () => {
-    if (!resetEmail.trim()) {
-      setAuthError(
-        isAr ? 'أدخل بريدك الإلكتروني أولاً.' : 'Please enter your email address first.'
-      );
-      return;
-    }
+  const handleAdminAssistedReset = async () => {
+    // Email reset links were Firebase-only. Portal accounts now reset via the security question above,
+    // or a workspace admin / platform operator rotates the password (scripts/auth_bootstrap.py).
     setAuthError(null);
-    setBusy(true);
-    try {
-      await sendPasswordResetEmail(auth, resetEmail.trim());
-      setAuthInfo(
-        isAr
-          ? 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني عبر Firebase.'
-          : 'Firebase password reset link sent to your email inbox.'
-      );
-    } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to send Firebase reset email (use Security Question self-reset above for EEMP portal accounts).'
-      );
-    } finally {
-      setBusy(false);
-    }
+    setAuthInfo(
+      isAr
+        ? 'استخدم الاسترداد عبر سؤال الأمان أعلاه، أو اطلب من مدير الوكالة/المنصة إعادة تعيين كلمة المرور.'
+        : 'Use the security-question reset above, or ask your agency/platform administrator to reset your password.'
+    );
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -2291,8 +2265,8 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                       </p>
                       <p className="mt-0.5 opacity-90">
                         {isAr
-                          ? `الحساب (${authGateNotice.unauthorizedEmail}) غير مرتبط بمساحة عمل منشأة أو بصلاحية مدير النظام. سجّل الخروج ثم ادخل بحساب مصرح به.`
-                          : `The signed-in Google account (${authGateNotice.unauthorizedEmail}) is not assigned to an EEMP organization workspace or super-admin role. Sign out and sign in with an authorized account.`}
+                          ? `الحساب (${authGateNotice.unauthorizedEmail}) غير مرتبط بمساحة عمل منشأة. سجّل الخروج ثم ادخل بحساب مصرح به.`
+                          : `The signed-in account (${authGateNotice.unauthorizedEmail}) is not assigned to an organization workspace. Sign out and sign in with an authorized account.`}
                       </p>
                     </div>
                   </div>
@@ -2319,11 +2293,11 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                     <p className="mt-0.5 opacity-90">
                       {authGateNotice.requestedTenantName
                         ? isAr
-                          ? `مساحة عمل «${authGateNotice.requestedTenantName}» محمية. يرجى تسجيل الدخول بحساب المنشأة أو حساب جوجل المصرح به للمتابعة.`
-                          : `The workspace for "${authGateNotice.requestedTenantName}" is protected. Sign in with your Workspace Portal credentials or authorized Google account to continue.`
+                          ? `مساحة عمل «${authGateNotice.requestedTenantName}» محمية. يرجى تسجيل الدخول بحساب المنشأة أو الحساب المصرح به للمتابعة.`
+                          : `The workspace for "${authGateNotice.requestedTenantName}" is protected. Please sign in with your authorized tenant or agency account to continue.`
                         : isAr
-                        ? 'يرجى تسجيل الدخول بحساب بوابة المنشأة أو حساب جوجل المصرح به لفتح لوحات التحكم.'
-                        : 'Please sign in with your Workspace Portal credentials or authorized Google account to open the control panels.'}
+                        ? 'يرجى تسجيل الدخول بحساب المنشأة أو الحساب المصرح به للمتابعة.'
+                        : 'Please sign in with your authorized tenant or agency account to continue.'}
                     </p>
                   </div>
                 </div>
@@ -2482,45 +2456,6 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/35 border border-teal-200/80 dark:border-teal-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <div className="flex items-start gap-2 text-teal-900 dark:text-teal-100">
-                  <Shield className="w-4 h-4 shrink-0 mt-0.5 text-teal-700 dark:text-teal-400" />
-                  <p className="leading-relaxed">
-                    {isAr
-                      ? `مدير النظام العام (${PLATFORM_SUPER_ADMIN_EMAIL}) يسجّل الدخول عبر Google فقط، وليس عبر كلمة مرور بوابة العملاء.`
-                      : `Platform Super-Admin (${PLATFORM_SUPER_ADMIN_EMAIL}) signs in via Google only — not with a local client-portal password.`}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy || authLoading}
-                  onClick={() => void handleGoogleSignInClick()}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>
-                    {busy || authLoading
-                      ? isAr
-                        ? 'جاري الفتح...'
-                        : 'Connecting...'
-                      : isAr
-                      ? 'دخول الإدارة بـ Google'
-                      : 'Admin Google Sign-In'}
-                  </span>
-                </button>
-              </div>
-
-              {loginEmail.trim().toLowerCase() === PLATFORM_SUPER_ADMIN_EMAIL && (
-                <div className="flex items-start gap-2 px-3.5 py-2.5 text-xs rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                  <span>
-                    {isAr
-                      ? `البريد ${PLATFORM_SUPER_ADMIN_EMAIL} مخصص لمدير النظام. اضغط «المتابعة بحساب جوجل» أدناه للدخول مباشرة.`
-                      : `${PLATFORM_SUPER_ADMIN_EMAIL} is the Platform Super-Admin account. Click "Continue with Google" below to sign in.`}
-                  </span>
-                </div>
-              )}
-
               <button
                 type="submit"
                 disabled={busy || authLoading}
@@ -2528,35 +2463,6 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               >
                 <LogIn className="w-4 h-4" />
                 <span>{busy ? (isAr ? 'جاري الدخول...' : 'Signing in...') : isAr ? 'تسجيل الدخول' : 'Sign In'}</span>
-              </button>
-
-              <div className="relative py-2">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200 dark:border-slate-800" />
-                </div>
-                <div className="relative flex justify-center text-[11px] uppercase">
-                  <span className="bg-white dark:bg-slate-900 px-2.5 text-slate-400">
-                    {isAr ? 'أو' : 'or'}
-                  </span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                disabled={busy || authLoading}
-                onClick={() => void handleGoogleSignInClick()}
-                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors disabled:opacity-60"
-              >
-                <LogIn className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
-                <span>
-                  {busy || authLoading
-                    ? isAr
-                      ? 'جاري تسجيل الدخول بحساب جوجل...'
-                      : 'Signing in with Google...'
-                    : isAr
-                    ? 'المتابعة بحساب جوجل (للمدير العام والمستخدمين المصرح لهم)'
-                    : 'Continue with Google Account (Super-Admin & Authorized Users)'}
-                </span>
               </button>
 
               <p className="text-center text-xs text-slate-500 pt-1">
@@ -3124,12 +3030,12 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleFirebaseEmailReset}
+                      onClick={handleAdminAssistedReset}
                       disabled={busy}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
                     >
                       <Mail className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'إرسال رابط عبر البريد (Firebase)' : 'Send Email Reset Link'}</span>
+                      <span>{isAr ? 'طلب إعادة تعيين عبر المسؤول' : 'Ask an admin to reset'}</span>
                     </button>
                   </div>
                 </form>
