@@ -11,8 +11,13 @@ import {
   AlertCircle,
   CheckCircle2,
   Headphones,
+  Languages,
+  Lock,
+  LogOut,
+  Moon,
   Shield,
   Sparkles,
+  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -83,6 +88,7 @@ import { EndToEndMarketingSuite } from './components/EndToEndMarketingSuite';
 import { DirectMarketingAgencyHub } from './components/DirectMarketingAgencyHub';
 import { UniversalIdControlPanel } from './components/UniversalIdControlPanel';
 import { WorkspaceLauncherNav, type WorkspaceViewId } from './components/WorkspaceLauncherNav';
+import { EempBrandMark } from './components/EempBrandMark';
 import { UserProfileDrawer } from './components/UserProfileDrawer';
 import { WorkspaceAiBillingGate } from './components/WorkspaceAiBillingGate';
 import { TenantOnboardingWizard } from './components/TenantOnboardingWizard';
@@ -189,6 +195,17 @@ const LEGACY_PORTFOLIO_SLUGS = new Set([
   'spareparts-ye',
   'trucker-ye',
   'trucker-os',
+]);
+
+const AGENCY_STAFF_ROLES = new Set([
+  'tenant_admin',
+  'agency_admin',
+  'workspace_admin',
+  'owner',
+  'sales_manager',
+  'strategist',
+  'designer',
+  'super_admin',
 ]);
 
 const DEFAULT_PORTAL_STATE: SalesClientPortalState = {
@@ -923,8 +940,8 @@ export default function App() {
   const [billingGateMessage, setBillingGateMessage] = useState<string | null>(null);
   const isDirectCustomerSession =
     !isSuperAdmin &&
-    Boolean(clientUser) &&
-    (!clientUser?.role || clientUser.role === 'client' || clientUser.role === 'client_viewer');
+    Boolean(clientUser && clientToken) &&
+    !AGENCY_STAFF_ROLES.has((clientUser?.role || '').trim().toLowerCase());
 
   const initialUrlTarget = useMemo(() => {
     if (typeof window === 'undefined') return null;
@@ -1448,11 +1465,37 @@ export default function App() {
     selectedProduction,
   ]);
 
-  // Strictly scoped client-portal state for isolated workspaces (ZERO EEMP clients on <slug> workspaces)
+  // Strictly scoped client-portal state for isolated workspaces (ZERO EEMP clients on <slug> workspaces;
+  // for portal clients, strictly own records only)
   const scopedPortalState = useMemo<SalesClientPortalState>(() => {
     if (isSuperAdmin) return portalState;
     const targetSlug = (lockedTenantSlug || selectedProduction?.slug || '').trim().toLowerCase();
     if (!targetSlug) return EMPTY_PORTAL_STATE;
+    if (isDirectCustomerSession && clientUser) {
+      const ownEmail = (clientUser.email || '').trim().toLowerCase();
+      const ownCustId = (clientUser.customerId || '').trim().toLowerCase();
+      const ownClients = portalState.clients.filter((c) => {
+        if ((c.tenantSlug || '').trim().toLowerCase() !== targetSlug) return false;
+        const cEmail = (c.email || '').trim().toLowerCase();
+        const cId = (c.id || '').trim().toLowerCase();
+        return cEmail === ownEmail || (Boolean(ownCustId) && cId === ownCustId);
+      });
+      const ownClientIds = new Set(ownClients.map((c) => c.id));
+      const matchesOwnClientId = (cid: string) =>
+        ownClientIds.has(cid) || (Boolean(ownCustId) && cid.trim().toLowerCase() === ownCustId);
+      return {
+        clients: ownClients,
+        deliverables: portalState.deliverables.filter(
+          (d) => (d.tenantSlug || '').trim().toLowerCase() === targetSlug && matchesOwnClientId(d.clientId)
+        ),
+        invoices: portalState.invoices.filter(
+          (i) => (i.tenantSlug || '').trim().toLowerCase() === targetSlug && matchesOwnClientId(i.clientId)
+        ),
+        tickets: portalState.tickets.filter(
+          (tk) => (tk.tenantSlug || '').trim().toLowerCase() === targetSlug && matchesOwnClientId(tk.clientId)
+        ),
+      };
+    }
     const localClients = portalState.clients.filter(
       (c) => (c.tenantSlug || '').trim().toLowerCase() === targetSlug
     );
@@ -1479,7 +1522,7 @@ export default function App() {
         (tk) => (tk.tenantSlug || '').trim().toLowerCase() === targetSlug
       ),
     };
-  }, [isSuperAdmin, lockedTenantSlug, selectedProduction?.slug, portalState, backendWorkspaceCustomers]);
+  }, [isSuperAdmin, isDirectCustomerSession, clientUser, lockedTenantSlug, selectedProduction?.slug, portalState, backendWorkspaceCustomers]);
 
   // Brief state for active production
   const [campaignGoal, setCampaignGoal] = useState<CampaignGoal>('lead_gen');
@@ -1549,18 +1592,18 @@ export default function App() {
     }
   }, [effectiveBrandSettings, uiLang]);
 
-  // Global Cmd/Ctrl + K shortcut for Multi-Tenant SaaS Command Palette (authenticated only)
+  // Global Cmd/Ctrl + K shortcut for Multi-Tenant SaaS Command Palette (authenticated staff/admin only)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (!isWorkspaceAuthenticated) return;
+        if (!isWorkspaceAuthenticated || isDirectCustomerSession) return;
         e.preventDefault();
         setCommandPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isWorkspaceAuthenticated]);
+  }, [isWorkspaceAuthenticated, isDirectCustomerSession]);
 
   // Auth listener & session hydration (block anonymous/guest bypass + handle redirect fallback)
   useEffect(() => {
@@ -1670,6 +1713,30 @@ export default function App() {
       targetView: WorkspaceViewId,
       opts?: { tenantSlug?: string; graphicSeed?: GraphicQuickSeed }
     ) => {
+      // STRICT CLIENT SELF-SERVICE PORTAL LOCK:
+      // Portal clients (role === 'client') cannot navigate to agency views, /admin, #agency-process, #contacts-map, or workspace tabs.
+      if (isDirectCustomerSession) {
+        if (typeof window !== 'undefined') {
+          if (window.location.hash || window.location.pathname !== '/client/portal') {
+            window.history.replaceState(null, '', '/client/portal');
+          }
+        }
+        setPendingAuthTarget(null);
+        setConciergeDrawerOpen(false);
+        setCommandPaletteOpen(false);
+        setOnboardingWizardOpen(false);
+        if (targetView !== 'clientAuth') {
+          showBanner(
+            'error',
+            uiLang === 'ar'
+              ? 'حساب العميل مقفل على بوابة العميل الذاتية فقط — لا يُسمح بالدخول إلى مساحة عمل الوكالة أو روابط الإدارة.'
+              : 'Client accounts are strictly locked to the Client Self-Service Portal — agency workspace and admin routes are restricted.'
+          );
+        }
+        setWorkspaceView('clientAuth');
+        return;
+      }
+
       if (targetView === 'home') {
         setIsTenantPortalScoped(false);
         setWorkspaceView('home');
@@ -1813,6 +1880,13 @@ export default function App() {
   // Sync direct URL / hash / hostname changes and enforce subdomain redirect when /<slug> is visited on marketing-ye.online
   useEffect(() => {
     const syncFromUrl = () => {
+      if (isDirectCustomerSession) {
+        if (window.location.hash || window.location.pathname !== '/client/portal') {
+          window.history.replaceState(null, '', '/client/portal');
+        }
+        setWorkspaceView('clientAuth');
+        return;
+      }
       const target = parseWorkspaceUrlTarget(
         window.location.pathname,
         window.location.hash,
@@ -1838,7 +1912,7 @@ export default function App() {
       window.removeEventListener('popstate', syncFromUrl);
       window.removeEventListener('hashchange', syncFromUrl);
     };
-  }, [allProductions, requestWorkspaceNavigation]);
+  }, [allProductions, isDirectCustomerSession, requestWorkspaceNavigation]);
 
   // Reset transient drafts, overlays & selections cleanly across tenant switches, logouts & error recovery
   const resetTransientWorkspaceState = useCallback(() => {
@@ -1857,6 +1931,21 @@ export default function App() {
   // Auto-enter requested workspace after valid authentication completes
   useEffect(() => {
     if (!isWorkspaceAuthenticated) return;
+    if (isDirectCustomerSession) {
+      if (lockedTenantSlug) {
+        setSelectedSlug(lockedTenantSlug);
+      }
+      if (pendingAuthTarget) {
+        setPendingAuthTarget(null);
+      }
+      if (workspaceView !== 'clientAuth') {
+        setWorkspaceView('clientAuth');
+      }
+      if (typeof window !== 'undefined' && (window.location.hash || window.location.pathname !== '/client/portal')) {
+        window.history.replaceState(null, '', '/client/portal');
+      }
+      return;
+    }
     if (pendingAuthTarget) {
       const targetView: WorkspaceViewId =
         pendingAuthTarget.view === 'admin' && !isSuperAdmin
@@ -1904,6 +1993,7 @@ export default function App() {
   }, [
     isWorkspaceAuthenticated,
     isSuperAdmin,
+    isDirectCustomerSession,
     lockedTenantSlug,
     pendingAuthTarget,
     workspaceView,
@@ -2638,8 +2728,8 @@ export default function App() {
         return next;
       });
 
-      // Mirror non-blockingly to PostgreSQL History & Records Vault ONLY when authenticated
-      if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) {
+      // Mirror non-blockingly to PostgreSQL History & Records Vault ONLY when authenticated agency/platform staff
+      if (!isWorkspaceAuthenticated || isDirectCustomerSession || Object.keys(workspaceAuthHeaders).length === 0) {
         return;
       }
       const actionVerb = action.split('.')[1] || action;
@@ -2680,6 +2770,7 @@ export default function App() {
       selectedSlug,
       lockedTenantSlug,
       isSuperAdmin,
+      isDirectCustomerSession,
       isWorkspaceAuthenticated,
       workspaceAuthHeaders,
     ]
@@ -2873,6 +2964,17 @@ export default function App() {
     (portalUser: PortalRegisteredUser, token: string, isNewRegistration?: boolean) => {
       setClientUser(portalUser);
       setClientToken(token);
+      const isClientRole = !AGENCY_STAFF_ROLES.has((portalUser.role || '').trim().toLowerCase());
+      if (isClientRole) {
+        setPendingAuthTarget(null);
+        setCommandPaletteOpen(false);
+        setConciergeDrawerOpen(false);
+        setOnboardingWizardOpen(false);
+        setWorkspaceView('clientAuth');
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', '/client/portal');
+        }
+      }
       const emailLower = portalUser.email.toLowerCase();
       const existingClient = portalState.clients.find(
         (c) => c.email.toLowerCase() === emailLower
@@ -3024,7 +3126,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) {
+    if (!isWorkspaceAuthenticated || isDirectCustomerSession || Object.keys(workspaceAuthHeaders).length === 0) {
+      if (isDirectCustomerSession) {
+        setBackendWorkspaceCustomers([]);
+      }
       return;
     }
     let cancelled = false;
@@ -3124,7 +3229,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
+  }, [activeTenantSlug, isWorkspaceAuthenticated, isDirectCustomerSession, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
 
   // Lightweight live UI Visitor / Viewer telemetry tracker per EEMP & per tenant
   useEffect(() => {
@@ -3550,6 +3655,198 @@ export default function App() {
       </div>
     );
   };
+
+  // STRICT CLIENT SELF-SERVICE PORTAL MODE:
+  // When authenticated as role === 'client', NEVER mount WorkspaceLauncherNav, agency stepper (مسار العمل),
+  // Apps launcher (الوحدات), Open Agency Home (فتح صفحة الوكالة), CRM directory, or agency builders.
+  if (isDirectCustomerSession && clientUser) {
+    const handleClientDeliverableDecision = (
+      deliverableId: string,
+      status: 'approved' | 'changes_requested',
+      comment?: string
+    ) => {
+      const ownDeliv = scopedPortalState.deliverables.find((d) => d.id === deliverableId);
+      if (!ownDeliv) {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? 'لا يمكنك تعديل مخرجات غير مرتبطة بحسابك.'
+            : 'You can only update deliverables assigned to your own account.'
+        );
+        return;
+      }
+      handleUpdatePortalState({
+        ...portalState,
+        deliverables: portalState.deliverables.map((d) =>
+          d.id === deliverableId
+            ? {
+                ...d,
+                status,
+                clientComment: comment ?? d.clientComment,
+                updatedAtMs: Date.now(),
+              }
+            : d
+        ),
+      });
+      showBanner(
+        'success',
+        status === 'approved'
+          ? uiLang === 'ar'
+            ? 'تم اعتماد المخرج بنجاح.'
+            : 'Deliverable approved.'
+          : uiLang === 'ar'
+          ? 'تم إرسال طلب التعديل إلى الوكالة.'
+          : 'Revision request submitted.'
+      );
+    };
+
+    return (
+      <div
+        data-eemp-client-portal-lock="true"
+        className="relative min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
+      >
+        <EempAuroraBackdrop
+          surfaceTheme={surfaceTheme}
+          auroraPalette={auroraPalette}
+          auroraMotion={auroraMotion}
+          glassEnabled={glassEnabled}
+        />
+        <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 no-print">
+          <div className="max-w-[1200px] mx-auto h-full flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <EempBrandMark brand={effectiveBrandSettings} uiLang={uiLang} size="sm" showTagline={false} />
+              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-full border bg-teal-50/90 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/80 truncate">
+                <Lock className="w-3 h-3 shrink-0 opacity-80" />
+                <span className="truncate">
+                  {uiLang === 'ar' ? 'بوابة العميل الذاتية' : 'Client Self-Service Portal'}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUiLang(uiLang === 'ar' ? 'en' : 'ar')}
+                aria-label={uiLang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+              >
+                <Languages className="w-3.5 h-3.5" />
+                <span>{uiLang === 'ar' ? 'EN' : 'عربي'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCycleNextGenTheme}
+                aria-label={uiLang === 'ar' ? 'تبديل المظهر' : 'Toggle theme'}
+                className="inline-flex items-center justify-center p-2 text-slate-700 dark:text-slate-100 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+              >
+                {surfaceTheme === 'light' ? (
+                  <Sun className="w-3.5 h-3.5 text-teal-700" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-teal-400" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleClientLogout}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 rounded-lg transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{uiLang === 'ar' ? 'خروج' : 'Sign Out'}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <ErrorBoundary onReset={resetTransientWorkspaceState}>
+          <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-6 pb-16 max-w-[1200px] w-full mx-auto space-y-6">
+            {bannerMessage && (
+              <div
+                role="status"
+                className={`flex items-start justify-between gap-3 px-4 py-3 text-sm rounded-lg border no-print ${
+                  bannerMessage.type === 'error'
+                    ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
+                    : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {bannerMessage.type === 'error' ? (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span dir="auto">{bannerMessage.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBannerMessage(null)}
+                  aria-label={t.common.close}
+                  className="text-current opacity-60 hover:opacity-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <ClientPortalAccess
+              brandSettings={effectiveBrandSettings}
+              productions={accessibleProductions}
+              portalState={scopedPortalState}
+              locations={[]}
+              activeTenant={selectedProduction}
+              isTenantScopedContext={true}
+              clientUser={clientUser}
+              clientToken={clientToken}
+              uiLang={uiLang}
+              onChangeUiLang={setUiLang}
+              onAuthSuccess={handleClientAuthSuccess}
+              onUserUpdated={(updatedUser, nextToken) => {
+                setClientUser(updatedUser);
+                if (nextToken) setClientToken(nextToken);
+              }}
+              onLogout={handleClientLogout}
+              onGoogleSignIn={handleSignIn}
+              onOpenHome={() => requestWorkspaceNavigation('clientAuth')}
+              onOpenSalesPortal={() => requestWorkspaceNavigation('clientAuth')}
+              onOpenClientPaymentModal={() => {
+                setBillingGateMessage(null);
+                setBillingModalInitialTab('client_invoices');
+                setBillingModalOpen(true);
+              }}
+              onUpdateDeliverableStatus={handleClientDeliverableDecision}
+              onNotify={showBanner}
+            />
+          </main>
+        </ErrorBoundary>
+
+        <BillingPaymentModal
+          isOpen={billingModalOpen}
+          tenantSlug={selectedProduction.slug}
+          tenantName={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
+          authHeaders={workspaceAuthHeaders}
+          clientUser={clientUser}
+          isSuperAdmin={false}
+          uiLang={uiLang}
+          initialTab="client_invoices"
+          gateMessage={billingGateMessage}
+          onClose={() => {
+            setBillingModalOpen(false);
+            setBillingGateMessage(null);
+            setBillingModalInitialTab(undefined);
+          }}
+          onNotify={showBanner}
+        />
+
+        <BrandedFeedbackOverlay
+          state={brandedFeedback}
+          uiLang={uiLang}
+          onDismiss={() => setBrandedFeedback(null)}
+        />
+      </div>
+    );
+  }
 
   if (workspaceView === 'home') {
     return (

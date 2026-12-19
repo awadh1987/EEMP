@@ -253,11 +253,15 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
     try {
       const headers = { ...authHeaders, 'X-Tenant-Slug': tenantSlug };
       const [billingRes, creditsRes, clientPayRes] = await Promise.all([
-        fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/billing`, { headers }),
-        fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/credits`, { headers }),
+        isClientOnly
+          ? Promise.resolve(null)
+          : fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/billing`, { headers }),
+        isClientOnly
+          ? Promise.resolve(null)
+          : fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/credits`, { headers }),
         fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/client-payments`, { headers }),
       ]);
-      if (billingRes.ok) {
+      if (billingRes && billingRes.ok) {
         const data = await billingRes.json();
         if (data?.billing) {
           setBilling(data.billing);
@@ -276,7 +280,7 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
         }
         if (Array.isArray(data?.payments)) setSubPayments(data.payments);
       }
-      if (creditsRes.ok) {
+      if (creditsRes && creditsRes.ok) {
         const crData = await creditsRes.json();
         if (crData?.billing) {
           setBilling(crData.billing);
@@ -302,7 +306,7 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isOpen, tenantSlug, authHeaders, isAr, onNotify]);
+  }, [isOpen, isClientOnly, tenantSlug, authHeaders, isAr, onNotify]);
 
   useEffect(() => {
     if (isOpen) {

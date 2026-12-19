@@ -20,7 +20,9 @@ import {
   LogIn,
   LogOut,
   Mail,
+  MessageSquare,
   Receipt,
+  Send,
   Shield,
   Trash2,
   User,
@@ -70,11 +72,28 @@ interface ClientPortalAccessProps {
   onOpenHome: () => void;
   onOpenSalesPortal: () => void;
   onOpenProposalsHub?: () => void;
+  onOpenClientPaymentModal?: () => void;
+  onUpdateDeliverableStatus?: (
+    deliverableId: string,
+    status: 'approved' | 'changes_requested',
+    comment?: string
+  ) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
 type AuthTab = 'login' | 'register' | 'register_tenant' | 'reset';
-type ProfileTab = 'profile' | 'security' | 'workspace';
+type ProfileTab = 'profile' | 'security' | 'deliverables' | 'invoices' | 'rfp' | 'workspace';
+
+const CLIENT_STAFF_ROLES = new Set([
+  'tenant_admin',
+  'agency_admin',
+  'workspace_admin',
+  'owner',
+  'sales_manager',
+  'strategist',
+  'designer',
+  'super_admin',
+]);
 
 const SECURITY_QUESTIONS = [
   {
@@ -155,11 +174,16 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   onOpenHome,
   onOpenSalesPortal,
   onOpenProposalsHub,
+  onOpenClientPaymentModal,
+  onUpdateDeliverableStatus,
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
   const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
   const scopedSlug = activeTenant?.slug || productions[0]?.slug || 'eemp';
+  const isPortalClientOnly = Boolean(
+    clientUser && !CLIENT_STAFF_ROLES.has((clientUser.role || '').trim().toLowerCase())
+  );
 
   // Unauthenticated state
   const [authTab, setAuthTab] = useState<AuthTab>(initialAuthTab);
@@ -237,6 +261,50 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
     clientUser?.preferredCurrency || 'USD'
   );
   const [activeSessionsCount, setActiveSessionsCount] = useState<number>(1);
+  const [activeSessionsList, setActiveSessionsList] = useState<
+    Array<{ id: string; tenantSlug: string; isCurrent: boolean; createdAt: string | null; expiresAt: string | null }>
+  >([]);
+  const [ownClientPayments, setOwnClientPayments] = useState<
+    Array<{
+      id: number;
+      paymentCode: string;
+      invoiceRef: string;
+      amountUsd: number;
+      currency: string;
+      amountLocal: number;
+      paymentMethod: string;
+      referenceCode: string;
+      status: string;
+      createdAt: string | null;
+    }>
+  >([]);
+  const [ownRfpRequests, setOwnRfpRequests] = useState<
+    Array<{
+      id: number;
+      requestId: string;
+      customerId: string;
+      projectTitle: string;
+      budgetRange: string;
+      estimatedUsd: number;
+      currency: string;
+      status: string;
+      requirementsBrief: string;
+      createdAt: string;
+    }>
+  >([]);
+  const [ownRfpMessages, setOwnRfpMessages] = useState<
+    Array<{
+      id: number;
+      requestId: string;
+      senderRole: string;
+      senderName: string;
+      body: string;
+      createdAt: string;
+    }>
+  >([]);
+  const [selectedRfpRequestId, setSelectedRfpRequestId] = useState<string>('');
+  const [rfpReplyDraft, setRfpReplyDraft] = useState<string>('');
+  const [delivCommentById, setDelivCommentById] = useState<Record<string, string>>({});
   const [resetRequestedCode, setResetRequestedCode] = useState<string | null>(null);
   const [editNotifs, setEditNotifs] = useState(
     clientUser?.notifications || {
@@ -285,17 +353,60 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       setEditNotifs(clientUser.notifications);
       setUpdateSecQuestion(clientUser.securityQuestion || SECURITY_QUESTIONS[0].en);
       if (clientToken) {
+        const authHdrs = {
+          Authorization: `Bearer ${clientToken}`,
+          'X-Tenant-Slug': clientUser.tenantSlug,
+          'X-Tenant-Auth-Slug': clientUser.tenantSlug,
+          'X-Client-Email': clientUser.email,
+        };
         fetch('/api/portal-auth/sessions', {
-          headers: {
-            Authorization: `Bearer ${clientToken}`,
-            'X-Tenant-Slug': clientUser.tenantSlug,
-          },
+          headers: authHdrs,
         })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => {
             if (d && typeof d.activeCount === 'number') setActiveSessionsCount(d.activeCount);
+            if (d && Array.isArray(d.sessions)) setActiveSessionsList(d.sessions);
           })
           .catch(() => {});
+
+        fetch(`/api/tenants/${encodeURIComponent(clientUser.tenantSlug)}/client-payments`, {
+          headers: authHdrs,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && Array.isArray(d.payments)) setOwnClientPayments(d.payments);
+          })
+          .catch(() => {});
+
+        const lookupQuery = clientUser.customerId || clientUser.email;
+        if (lookupQuery) {
+          fetch(
+            `/api/direct/lookup?query=${encodeURIComponent(lookupQuery)}&tenantSlug=${encodeURIComponent(clientUser.tenantSlug)}`,
+            { headers: authHdrs }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d && Array.isArray(d.requests)) {
+                setOwnRfpRequests(d.requests);
+                if (d.requests.length > 0) {
+                  setSelectedRfpRequestId((prev) => prev || d.requests[0].requestId);
+                }
+              }
+              const resolvedCid = d?.customer?.customerId || clientUser.customerId || '';
+              if (resolvedCid) {
+                fetch(
+                  `/api/direct/chat?customerId=${encodeURIComponent(resolvedCid)}&tenantSlug=${encodeURIComponent(clientUser.tenantSlug)}`,
+                  { headers: authHdrs }
+                )
+                  .then((r2) => (r2.ok ? r2.json() : null))
+                  .then((d2) => {
+                    if (d2 && Array.isArray(d2.messages)) setOwnRfpMessages(d2.messages);
+                  })
+                  .catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
       }
     }
   }, [clientUser, clientToken]);
@@ -859,12 +970,110 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   if (clientUser) {
     const linkedTenant =
       productions.find((p) => p.slug === clientUser.tenantSlug) || productions[0];
-    const tenantDeliverables = portalState.deliverables.filter(
-      (d) => d.tenantSlug === clientUser.tenantSlug
+    const ownEmailLower = clientUser.email.trim().toLowerCase();
+    const ownCustomerId = (clientUser.customerId || '').trim().toLowerCase();
+    const ownClientIds = new Set(
+      portalState.clients
+        .filter((c) => {
+          if ((c.tenantSlug || '').trim().toLowerCase() !== clientUser.tenantSlug.trim().toLowerCase()) {
+            return false;
+          }
+          const cEmail = (c.email || '').trim().toLowerCase();
+          const cId = (c.id || '').trim().toLowerCase();
+          return cEmail === ownEmailLower || (Boolean(ownCustomerId) && cId === ownCustomerId);
+        })
+        .map((c) => c.id)
     );
-    const tenantInvoices = portalState.invoices.filter(
-      (i) => i.tenantSlug === clientUser.tenantSlug
-    );
+    const scopedDeliverables = portalState.deliverables.filter((d) => {
+      if (d.tenantSlug !== clientUser.tenantSlug) return false;
+      if (!isPortalClientOnly) return true;
+      return ownClientIds.has(d.clientId) || (Boolean(ownCustomerId) && d.clientId.toLowerCase() === ownCustomerId);
+    });
+    const scopedInvoices = portalState.invoices.filter((i) => {
+      if (i.tenantSlug !== clientUser.tenantSlug) return false;
+      if (!isPortalClientOnly) return true;
+      return ownClientIds.has(i.clientId) || (Boolean(ownCustomerId) && i.clientId.toLowerCase() === ownCustomerId);
+    });
+
+    const handleClientRfpStatus = async (reqId: string, nextStatus: 'accepted' | 'revision_requested') => {
+      if (!clientToken) return;
+      setBusy(true);
+      try {
+        const res = await fetch(`/api/direct/requests/${encodeURIComponent(reqId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${clientToken}`,
+            'X-Tenant-Slug': clientUser.tenantSlug,
+            'X-Tenant-Auth-Slug': clientUser.tenantSlug,
+          },
+          body: JSON.stringify({ tenantSlug: clientUser.tenantSlug, status: nextStatus }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || data.detail || 'Update failed.');
+        if (data.request) {
+          setOwnRfpRequests((prev) =>
+            prev.map((r) => (r.requestId === reqId ? { ...r, status: data.request.status } : r))
+          );
+        }
+        onNotify(
+          'success',
+          nextStatus === 'accepted'
+            ? isAr
+              ? 'تم اعتماد العرض بنجاح.'
+              : 'Proposal approved successfully.'
+            : isAr
+            ? 'تم إرسال طلب التعديل إلى الوكالة.'
+            : 'Revision request sent to the agency.'
+        );
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Unable to update request.');
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const handleSendOwnRfpMessage = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!clientToken || !rfpReplyDraft.trim()) return;
+      const cid = clientUser.customerId || ownRfpRequests[0]?.customerId || '';
+      if (!cid) {
+        onNotify(
+          'error',
+          isAr ? 'لا يوجد معرّف عميل مرتبط بالمحادثة بعد.' : 'No customer ID linked to this thread yet.'
+        );
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await fetch('/api/direct/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${clientToken}`,
+            'X-Tenant-Slug': clientUser.tenantSlug,
+            'X-Tenant-Auth-Slug': clientUser.tenantSlug,
+          },
+          body: JSON.stringify({
+            tenantSlug: clientUser.tenantSlug,
+            customerId: cid,
+            requestId: selectedRfpRequestId,
+            body: rfpReplyDraft.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || data.detail || 'Message send failed.');
+        if (data.message) {
+          setOwnRfpMessages((prev) => [...prev, data.message]);
+        }
+        setRfpReplyDraft('');
+        onNotify('success', isAr ? 'تم إرسال رسالتك إلى فريق الوكالة.' : 'Message sent to your agency team.');
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Failed to send message.');
+      } finally {
+        setBusy(false);
+      }
+    };
 
     return (
       <div className="space-y-6">
@@ -907,23 +1116,31 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
 
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span>{isAr ? 'حساب بوابة العميل الموثّق' : 'Verified Client Portal Account'}</span>
+                  <span>{isAr ? 'بوابة العميل الذاتية المعزولة' : 'Isolated Client Self-Service Portal'}</span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono-tabular uppercase text-teal-700 dark:text-teal-300 font-semibold">
                     {clientUser.tier}
                   </span>
+                  {clientUser.customerId && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span dir="ltr" className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+                        {clientUser.customerId}
+                      </span>
+                    </>
+                  )}
                 </div>
-                <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
+                <h1 dir="auto" className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
                   {clientUser.fullName}
                 </h1>
-                <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                  {clientUser.jobTitle} · {clientUser.companyName} · {clientUser.email}
+                <p dir="auto" className="text-xs text-slate-600 dark:text-slate-400 truncate">
+                  {[clientUser.jobTitle, clientUser.companyName, clientUser.email].filter(Boolean).join(' · ')}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenProposalsHub && (
+              {!isPortalClientOnly && onOpenProposalsHub && (
                 <button
                   type="button"
                   onClick={onOpenProposalsHub}
@@ -933,14 +1150,26 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                   <span>{isAr ? 'العروض ومحادثة RFP والعقود' : 'Proposals, RFP Chat & E-Sign'}</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={onOpenSalesPortal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
-              >
-                <Briefcase className="w-3.5 h-3.5" />
-                <span>{isAr ? 'فتح بوابة المخرجات والفواتير' : 'Open Client Deliverables'}</span>
-              </button>
+              {!isPortalClientOnly && (
+                <button
+                  type="button"
+                  onClick={onOpenSalesPortal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'فتح بوابة المخرجات والفواتير' : 'Open Client Deliverables'}</span>
+                </button>
+              )}
+              {isPortalClientOnly && onOpenClientPaymentModal && (
+                <button
+                  type="button"
+                  onClick={onOpenClientPaymentModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'دفع فاتورة / رفع إيصال' : 'Pay Invoice / Upload Receipt'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleLogoutClick}
@@ -967,22 +1196,49 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
 
           {/* Profile Sub-Tabs */}
           <div className="flex flex-wrap items-center gap-1.5 pt-5 mt-5 border-t border-slate-100 dark:border-slate-800">
-            {(
-              [
-                { id: 'profile', icon: User, en: 'Profile & Picture', ar: 'الملف الشخصي والصورة' },
-                {
-                  id: 'security',
-                  icon: KeyRound,
-                  en: 'Password & Self-Reset Security',
-                  ar: 'كلمة المرور والاسترداد الذاتي',
-                },
-                {
-                  id: 'workspace',
-                  icon: FileCheck2,
-                  en: `My Tenant Snapshot (${linkedTenant ? (isAr ? linkedTenant.nameAr : linkedTenant.nameEn) : clientUser.tenantSlug})`,
-                  ar: `ملخص منصتي (${linkedTenant ? linkedTenant.nameAr : clientUser.tenantSlug})`,
-                },
-              ] as const
+            {(isPortalClientOnly
+              ? ([
+                  { id: 'profile', icon: User, en: 'Profile & Company', ar: 'الملف والشركة' },
+                  {
+                    id: 'security',
+                    icon: KeyRound,
+                    en: 'Password & Sessions',
+                    ar: 'كلمة المرور والجلسات',
+                  },
+                  {
+                    id: 'deliverables',
+                    icon: FileCheck2,
+                    en: `My Deliverables (${scopedDeliverables.length})`,
+                    ar: `مخرجاتي (${scopedDeliverables.length})`,
+                  },
+                  {
+                    id: 'invoices',
+                    icon: Receipt,
+                    en: `Invoices & Receipts (${scopedInvoices.length + ownClientPayments.length})`,
+                    ar: `الفواتير والإيصالات (${scopedInvoices.length + ownClientPayments.length})`,
+                  },
+                  {
+                    id: 'rfp',
+                    icon: MessageSquare,
+                    en: `RFP & Contracts (${ownRfpRequests.length})`,
+                    ar: `طلبات العروض والعقود (${ownRfpRequests.length})`,
+                  },
+                ] as const)
+              : ([
+                  { id: 'profile', icon: User, en: 'Profile & Picture', ar: 'الملف الشخصي والصورة' },
+                  {
+                    id: 'security',
+                    icon: KeyRound,
+                    en: 'Password & Self-Reset Security',
+                    ar: 'كلمة المرور والاسترداد الذاتي',
+                  },
+                  {
+                    id: 'workspace',
+                    icon: FileCheck2,
+                    en: `My Tenant Snapshot (${linkedTenant ? (isAr ? linkedTenant.nameAr : linkedTenant.nameEn) : clientUser.tenantSlug})`,
+                    ar: `ملخص منصتي (${linkedTenant ? linkedTenant.nameAr : clientUser.tenantSlug})`,
+                  },
+                ] as const)
             ).map((tab) => {
               const Icon = tab.icon;
               const active = profileTab === tab.id;
@@ -1388,11 +1644,361 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 <span>{isAr ? 'تحديث سؤال الاسترداد' : 'Save Recovery Question'}</span>
               </button>
             </form>
+
+            {/* Active Sessions Panel */}
+            <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {isAr ? `الجلسات النشطة (${activeSessionsCount})` : `Active Sessions (${activeSessionsCount})`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => void handleLogoutAllSessions()}
+                  disabled={busy}
+                  className="px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg hover:bg-rose-100"
+                >
+                  {isAr ? 'إنهاء جميع الجلسات' : 'Revoke All Sessions'}
+                </button>
+              </div>
+              {activeSessionsList.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {isAr ? 'الجلسة الحالية نشطة ومشفرة.' : 'Current encrypted session is active.'}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {activeSessionsList.map((s) => (
+                    <div
+                      key={s.id}
+                      className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                          {s.id} {s.isCurrent ? (isAr ? '· الحالية' : '· Current') : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {s.createdAt ? new Date(s.createdAt).toLocaleString() : ''}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono-tabular uppercase px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300">
+                        {s.tenantSlug}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
-        {/* TENANT WORKSPACE SNAPSHOT TAB */}
-        {profileTab === 'workspace' && (
+        {/* CLIENT SELF-SERVICE DELIVERABLES TAB */}
+        {profileTab === 'deliverables' && isPortalClientOnly && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {isAr ? 'مخرجاتي والاعتمادات' : 'My Deliverables & Approvals'}
+              </h2>
+              <span className="text-xs font-mono-tabular text-slate-500">
+                {scopedDeliverables.length}
+              </span>
+            </div>
+            {scopedDeliverables.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                {isAr
+                  ? 'لا توجد مخرجات مسجلة لحسابك حالياً. عند نشر أي خطة أو تصميم لحسابك سيظهر هنا للاعتماد.'
+                  : 'No deliverables are assigned to your account yet. Deliverables published for your account will appear here for approval.'}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {scopedDeliverables.map((d) => (
+                  <div
+                    key={d.id}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div dir="auto" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {isAr ? d.titleAr : d.titleEn}
+                        </div>
+                        <p dir="auto" className="text-xs text-slate-500 mt-0.5">
+                          {d.summary}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono-tabular uppercase px-2.5 py-1 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-semibold shrink-0">
+                        {d.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    {onUpdateDeliverableStatus && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <input
+                          type="text"
+                          dir="auto"
+                          value={delivCommentById[d.id] ?? d.clientComment ?? ''}
+                          onChange={(e) =>
+                            setDelivCommentById((prev) => ({ ...prev, [d.id]: e.target.value }))
+                          }
+                          placeholder={isAr ? 'ملاحظات الاعتماد أو التعديل...' : 'Approval or revision note...'}
+                          className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateDeliverableStatus(d.id, 'approved', delivCommentById[d.id] || '')
+                          }
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                        >
+                          {isAr ? 'اعتماد المخرج' : 'Approve'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateDeliverableStatus(d.id, 'changes_requested', delivCommentById[d.id] || '')
+                          }
+                          className="px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg"
+                        >
+                          {isAr ? 'طلب تعديل' : 'Request Revision'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* CLIENT SELF-SERVICE INVOICES & RECEIPTS TAB */}
+        {profileTab === 'invoices' && isPortalClientOnly && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {isAr ? 'فواتيري' : 'My Invoices'}
+                </h2>
+                {onOpenClientPaymentModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenClientPaymentModal}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                  >
+                    {isAr ? 'سداد / رفع إيصال' : 'Pay / Upload Receipt'}
+                  </button>
+                )}
+              </div>
+              {scopedInvoices.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {isAr ? 'لا توجد فواتير مسجلة لحسابك بعد.' : 'No invoices issued for your account yet.'}
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {scopedInvoices.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div dir="auto" className="font-semibold text-slate-900 dark:text-slate-100">
+                          {inv.invoiceNumber} · {inv.title}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono-tabular">
+                          Due {inv.dueDate}
+                        </div>
+                      </div>
+                      <div className="text-end font-mono-tabular">
+                        <div className="font-bold text-slate-900 dark:text-slate-100">
+                          ${inv.amountUsd.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] uppercase text-teal-700 dark:text-teal-300">
+                          {inv.status}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {isAr ? 'إيصالات الدفع المرسلة' : 'My Payment Receipts'}
+                </h2>
+                <Receipt className="w-4 h-4 text-slate-400" />
+              </div>
+              {ownClientPayments.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {isAr ? 'لم يتم رفع أي إيصالات دفع بعد.' : 'No payment receipts submitted yet.'}
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {ownClientPayments.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                          {p.paymentCode} · {p.invoiceRef}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {p.paymentMethod} {p.referenceCode ? `· Ref: ${p.referenceCode}` : ''}
+                        </div>
+                      </div>
+                      <div className="text-end font-mono-tabular shrink-0">
+                        <div className="font-bold text-slate-900 dark:text-slate-100">
+                          ${p.amountUsd.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] uppercase text-teal-700 dark:text-teal-300">
+                          {p.status.replace('_', ' ')}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* CLIENT SELF-SERVICE RFP & CONTRACT THREADS TAB */}
+        {profileTab === 'rfp' && isPortalClientOnly && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {isAr ? 'طلبات العروض والعقود الخاصة بي' : 'My RFP Requests & Proposals'}
+                </h2>
+                <span className="text-xs font-mono-tabular text-slate-500">{ownRfpRequests.length}</span>
+              </div>
+              {ownRfpRequests.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {isAr
+                    ? 'لا توجد طلبات عروض أو عقود مسجلة لحسابك حتى الآن.'
+                    : 'No RFP requests or contracts are linked to your account yet.'}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {ownRfpRequests.map((req) => (
+                    <div
+                      key={req.requestId}
+                      onClick={() => setSelectedRfpRequestId(req.requestId)}
+                      className={`p-3.5 rounded-xl border cursor-pointer space-y-2 transition-colors ${
+                        selectedRfpRequestId === req.requestId
+                          ? 'border-teal-600 bg-teal-50/40 dark:bg-teal-950/30'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-tabular text-[11px] text-teal-700 dark:text-teal-300 font-semibold">
+                          {req.requestId}
+                        </span>
+                        <span className="text-[11px] font-mono-tabular uppercase text-slate-500">
+                          {req.status}
+                        </span>
+                      </div>
+                      <div dir="auto" className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {req.projectTitle}
+                      </div>
+                      {req.requirementsBrief && (
+                        <p dir="auto" className="text-[11px] text-slate-500 line-clamp-2">
+                          {req.requirementsBrief}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleClientRfpStatus(req.requestId, 'accepted');
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
+                        >
+                          {isAr ? 'اعتماد العرض' : 'Approve Proposal'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleClientRfpStatus(req.requestId, 'revision_requested');
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg"
+                        >
+                          {isAr ? 'طلب تعديل' : 'Request Revision'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {isAr ? 'محادثة RFP والعقود' : 'RFP & Contract Thread'}
+                  </h2>
+                  {selectedRfpRequestId && (
+                    <span className="font-mono-tabular text-[11px] text-slate-500">
+                      {selectedRfpRequestId}
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-2 max-h-72 overflow-y-auto">
+                  {ownRfpMessages.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      {isAr ? 'لا توجد رسائل في محادثتك بعد.' : 'No messages in your thread yet.'}
+                    </p>
+                  ) : (
+                    ownRfpMessages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`p-3 rounded-xl text-xs space-y-1 ${
+                          m.senderRole === 'customer'
+                            ? 'bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800'
+                            : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span dir="auto" className="font-semibold text-slate-800 dark:text-slate-200">
+                            {m.senderName}
+                          </span>
+                          <span>{m.createdAt ? new Date(m.createdAt).toLocaleString() : ''}</span>
+                        </div>
+                        <p dir="auto" className="text-slate-800 dark:text-slate-100 whitespace-pre-wrap">
+                          {m.body}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={handleSendOwnRfpMessage} className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <input
+                  type="text"
+                  dir="auto"
+                  value={rfpReplyDraft}
+                  onChange={(e) => setRfpReplyDraft(e.target.value)}
+                  placeholder={isAr ? 'اكتب رسالتك لفريق الوكالة...' : 'Write a message to your agency team...'}
+                  className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !rfpReplyDraft.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'إرسال' : 'Send'}</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* TENANT WORKSPACE SNAPSHOT TAB (Agency Staff only) */}
+        {profileTab === 'workspace' && !isPortalClientOnly && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
               <div className="flex items-center justify-between">
@@ -1400,10 +2006,10 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                   {isAr ? 'المخرجات والاعتمادات المرتبطة بمنصتك' : 'Deliverables & Approvals'}
                 </h2>
                 <span className="text-xs font-mono-tabular text-slate-500">
-                  {tenantDeliverables.length}
+                  {scopedDeliverables.length}
                 </span>
               </div>
-              {tenantDeliverables.length === 0 ? (
+              {scopedDeliverables.length === 0 ? (
                 <p className="text-xs text-slate-500">
                   {isAr
                     ? 'لا توجد مخرجات بانتظار الاعتماد حالياً. افتح بوابة المبيعات والعملاء للاطلاع الكامل.'
@@ -1411,7 +2017,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {tenantDeliverables.map((d) => (
+                  {scopedDeliverables.map((d) => (
                     <div
                       key={d.id}
                       className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
@@ -1438,13 +2044,13 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 </h2>
                 <Receipt className="w-4 h-4 text-slate-400" />
               </div>
-              {tenantInvoices.length === 0 ? (
+              {scopedInvoices.length === 0 ? (
                 <p className="text-xs text-slate-500">
                   {isAr ? 'لا توجد فواتير مسجلة لهذه المنشأة بعد.' : 'No invoices issued for this workspace yet.'}
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {tenantInvoices.map((inv) => (
+                  {scopedInvoices.map((inv) => (
                     <div
                       key={inv.id}
                       className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
@@ -1473,7 +2079,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           </div>
         )}
 
-        {locations.length > 0 && (
+        {!isPortalClientOnly && locations.length > 0 && (
           <GoogleMapsContactsSection
             locations={locations}
             productions={productions}

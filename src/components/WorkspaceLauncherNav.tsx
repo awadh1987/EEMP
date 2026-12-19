@@ -110,6 +110,7 @@ interface WorkspaceLauncherNavProps {
   isSessionActive: boolean;
   canSwitchTenants?: boolean;
   isSuperAdmin?: boolean;
+  isClientSelfService?: boolean;
   authLoading: boolean;
   isGenerating: boolean;
   activeAdminProfile: AdminUserProfile;
@@ -156,6 +157,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   isSessionActive,
   canSwitchTenants = false,
   isSuperAdmin = false,
+  isClientSelfService = false,
   authLoading,
   isGenerating,
   activeAdminProfile,
@@ -208,6 +210,21 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   void authLoading;
   void isGenerating;
   const isAr = uiLang === 'ar';
+  const isPortalClient = Boolean(
+    isClientSelfService ||
+      (!isSuperAdmin &&
+        clientUser &&
+        ![
+          'tenant_admin',
+          'agency_admin',
+          'workspace_admin',
+          'owner',
+          'sales_manager',
+          'strategist',
+          'designer',
+          'super_admin',
+        ].includes((clientUser.role || '').trim().toLowerCase()))
+  );
   const isIsolatedAgency = !isSuperAdmin && Boolean(selectedProduction?.slug && selectedProduction.slug !== 'eemp');
   const [launcherOpen, setLauncherOpen] = useState(false);
   const navRef = useRef<HTMLDivElement | null>(null);
@@ -240,7 +257,9 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
     titleEn: string;
     titleAr: string;
     items: Array<{ id: WorkspaceViewId; label: string; icon: typeof Sparkles }>;
-  }> = isSuperAdmin
+  }> = isPortalClient
+      ? []
+      : isSuperAdmin
       ? [
         {
           titleEn: 'Platform Governance (Aggregate-Only)',
@@ -320,7 +339,9 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
       ];
 
   // Clean single-row core nav links inspired by trucker-ye / trading-ye (zero wrapping pills)
-  const topLinks: Array<{ id: WorkspaceViewId; en: string; ar: string }> = isSuperAdmin
+  const topLinks: Array<{ id: WorkspaceViewId; en: string; ar: string }> = isPortalClient
+    ? []
+    : isSuperAdmin
     ? [
       { id: 'admin', en: 'Governance', ar: 'حوكمة المنصة' },
       { id: 'domains', en: 'Domains Health', ar: 'صحة النطاقات' },
@@ -348,9 +369,11 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
             <button
               type="button"
-              onClick={() => jumpTo(isSuperAdmin ? 'admin' : isIsolatedAgency ? 'tenantHome' : 'home')}
+              onClick={() =>
+                jumpTo(isPortalClient ? 'clientAuth' : isSuperAdmin ? 'admin' : isIsolatedAgency ? 'tenantHome' : 'home')
+              }
               className="shrink-0 text-start"
-              title={isAr ? 'العودة للصفحة الرئيسية' : 'Back to Home'}
+              title={isPortalClient ? (isAr ? 'بوابة العميل الذاتية' : 'Client Self-Service Portal') : isAr ? 'العودة للصفحة الرئيسية' : 'Back to Home'}
             >
               <EempBrandMark brand={brandSettings} uiLang={uiLang} size="sm" showTagline={false} />
             </button>
@@ -362,7 +385,11 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
             {/* Single Active Scope Pill */}
             <div
               title={
-                isSuperAdmin
+                isPortalClient
+                  ? isAr
+                    ? `بوابة العميل المعزولة · ${selectedProduction.slug}`
+                    : `Isolated Client Self-Service Portal · ${selectedProduction.slug}`
+                  : isSuperAdmin
                   ? isAr
                     ? 'حوكمة المنصة التجميعية فقط — بدون دخول لمساحات الوكالات'
                     : 'Aggregate Platform Governance — zero workspace entry'
@@ -380,8 +407,12 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
               ) : (
                 <Lock className="w-3 h-3 shrink-0 opacity-80" />
               )}
-              <span dir={isIsolatedAgency ? 'ltr' : undefined} className="truncate">
-                {isSuperAdmin
+              <span dir={isIsolatedAgency && !isPortalClient ? 'ltr' : 'auto'} className="truncate">
+                {isPortalClient
+                  ? isAr
+                    ? 'بوابة العميل'
+                    : 'Client Portal'
+                  : isSuperAdmin
                   ? isAr
                     ? 'حوكمة المنصة'
                     : 'Platform Governance'
@@ -393,57 +424,63 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
               </span>
             </div>
 
-            {/* Apps Mega-Menu Launcher */}
-            <button
-              type="button"
-              onClick={() => setLauncherOpen((v) => !v)}
-              aria-expanded={launcherOpen}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${launcherOpen
-                  ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                  : 'text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{isAr ? 'الوحدات' : 'Apps'}</span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
+            {/* Apps Mega-Menu Launcher (NEVER rendered for portal client role) */}
+            {!isPortalClient && (
+              <button
+                type="button"
+                onClick={() => setLauncherOpen((v) => !v)}
+                aria-expanded={launcherOpen}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${launcherOpen
+                    ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                    : 'text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{isAr ? 'الوحدات' : 'Apps'}</span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
+              </button>
+            )}
           </div>
 
-          {/* Zone 2: Clean Single-Line Core Navigation (flex-1 + overflow-x-auto prevents overlap with ⌘K on any desktop width) */}
-          <nav
-            aria-label="Primary workspace navigation"
-            className="hidden xl:flex items-center justify-center gap-3 2xl:gap-5 text-xs font-medium min-w-0 flex-1 overflow-x-auto px-2"
-          >
-            {topLinks.map((link) => {
-              const active = workspaceView === link.id;
-              return (
-                <button
-                  key={link.id}
-                  type="button"
-                  onClick={() => jumpTo(link.id)}
-                  className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors ${active
-                      ? 'border-teal-600 text-slate-950 dark:text-white font-semibold'
-                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700'
-                    }`}
-                >
-                  {isAr ? link.ar : link.en}
-                </button>
-              );
-            })}
-          </nav>
+          {/* Zone 2: Clean Single-Line Core Navigation (NEVER rendered for portal client role) */}
+          {!isPortalClient && (
+            <nav
+              aria-label="Primary workspace navigation"
+              className="hidden xl:flex items-center justify-center gap-3 2xl:gap-5 text-xs font-medium min-w-0 flex-1 overflow-x-auto px-2"
+            >
+              {topLinks.map((link) => {
+                const active = workspaceView === link.id;
+                return (
+                  <button
+                    key={link.id}
+                    type="button"
+                    onClick={() => jumpTo(link.id)}
+                    className={`whitespace-nowrap shrink-0 py-1.5 border-b-2 transition-colors ${active
+                        ? 'border-teal-600 text-slate-950 dark:text-white font-semibold'
+                        : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                  >
+                    {isAr ? link.ar : link.en}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
 
           {/* Zone 3: Quick Search + Locale + Theme + Single AI Launcher + User Profile Trigger */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenCommandPalette}
-              title={isAr ? 'بحث سريع (⌘K)' : 'Quick Search (⌘K)'}
-              aria-label={isAr ? 'بحث سريع' : 'Quick Search'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100/90 dark:bg-slate-800/90 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Search className="w-3.5 h-3.5 shrink-0" />
-              <kbd className="hidden 2xl:inline font-mono-tabular text-[10px]">⌘K</kbd>
-            </button>
+            {!isPortalClient && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                title={isAr ? 'بحث سريع (⌘K)' : 'Quick Search (⌘K)'}
+                aria-label={isAr ? 'بحث سريع' : 'Quick Search'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100/90 dark:bg-slate-800/90 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <kbd className="hidden 2xl:inline font-mono-tabular text-[10px]">⌘K</kbd>
+              </button>
+            )}
 
             <button
               type="button"
@@ -477,21 +514,23 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
               )}
             </button>
 
-            {/* Single AI Assistant & Teacher Launcher */}
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenAiAssistant) {
-                  onOpenAiAssistant();
-                } else {
-                  jumpTo('concierge');
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{isAr ? 'المساعد AI' : 'AI Guide'}</span>
-            </button>
+            {/* Single AI Assistant & Teacher Launcher (hidden in client self-service mode) */}
+            {!isPortalClient && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenAiAssistant) {
+                    onOpenAiAssistant();
+                  } else {
+                    jumpTo('concierge');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{isAr ? 'المساعد AI' : 'AI Guide'}</span>
+              </button>
+            )}
 
             {/* Standardized User Profile Drawer Trigger */}
             <button
@@ -521,7 +560,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
       </header>
 
       {/* Clean Glanceable Studio Apps Mega-Menu Overlay */}
-      {launcherOpen && (
+      {!isPortalClient && launcherOpen && (
         <div className="border-b border-slate-200 dark:border-slate-800 bg-white/98 dark:bg-slate-950/98 backdrop-blur-lg shadow-2xl">
           <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-5">
             <div className={`grid grid-cols-1 ${launcherGroups.length > 1 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'max-w-sm'} gap-6`}>

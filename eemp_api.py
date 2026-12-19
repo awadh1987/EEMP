@@ -973,6 +973,132 @@ def resolve_write_tenant_scope(
     return normalize_tenant_slug(cleaned)
 
 
+WORKSPACE_ADMIN_ROLES = {
+    "tenant_admin",
+    "agency_admin",
+    "workspace_admin",
+    "owner",
+    "sales_manager",
+    "strategist",
+    "designer",
+}
+
+
+def _get_authenticated_portal_actor(
+    request: Request,
+    resolved_tenant: str,
+) -> dict[str, Any] | None:
+    """Resolve authenticated non-super-admin workspace actor (id, tenant_slug, email, full_name, role, status, customer_id)."""
+    if get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL:
+        return None
+    token = _extract_bearer_token(request) or ""
+    if not token:
+        return None
+    norm_tenant = normalize_tenant_slug(resolved_tenant)
+    if norm_tenant in ("all", PLATFORM_SLUG):
+        return None
+    if token.startswith("eemp_t_"):
+        with connect_tenant_db(norm_tenant) as conn:
+            found = _lookup_portal_session_user(conn, request)
+        if not found:
+            raise HTTPException(status_code=401, detail="Invalid or expired session token")
+        row, _ = found
+        status = str(row[20] or "active").strip().lower()
+        if status in ("suspended", "pending_approval", "disabled"):
+            raise HTTPException(status_code=403, detail="Account is not active")
+        return {
+            "user_id": str(row[0] or ""),
+            "tenant_slug": normalize_tenant_slug(row[1] or norm_tenant),
+            "email": str(row[2] or "").strip().lower(),
+            "full_name": str(row[3] or ""),
+            "role": str(row[19] or "client").strip().lower(),
+            "status": status,
+            "customer_id": str(row[27] or "").strip() if len(row) > 27 and row[27] else "",
+        }
+    jwt_payload = _verify_firebase_id_token(token)
+    if not jwt_payload:
+        return None
+    jwt_email = str(jwt_payload.get("email") or "").strip().lower()
+    if not jwt_email:
+        return None
+    try:
+        with connect_tenant_db(norm_tenant) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tenant_slug, email, full_name, COALESCE(role, 'client'),
+                           COALESCE(status, 'active'), COALESCE(customer_id, '')
+                    FROM eemp.portal_users
+                    WHERE tenant_slug = %s AND LOWER(email) = %s
+                    LIMIT 1;
+                    """,
+                    (norm_tenant, jwt_email),
+                )
+                row = cur.fetchone()
+        if not row:
+            return None
+        status = str(row[5] or "active").strip().lower()
+        if status in ("suspended", "pending_approval", "disabled"):
+            raise HTTPException(status_code=403, detail="Account is not active")
+        return {
+            "user_id": str(row[0] or ""),
+            "tenant_slug": normalize_tenant_slug(row[1] or norm_tenant),
+            "email": str(row[2] or jwt_email).strip().lower(),
+            "full_name": str(row[3] or ""),
+            "role": str(row[4] or "client").strip().lower(),
+            "status": status,
+            "customer_id": str(row[6] or "").strip(),
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        return None
+
+
+def _is_portal_client_actor(actor: dict[str, Any] | None) -> bool:
+    if not actor:
+        return False
+    return str(actor.get("role") or "client").strip().lower() not in WORKSPACE_ADMIN_ROLES
+
+
+def _reject_portal_client(
+    request: Request,
+    resolved_tenant: str,
+    detail: str = "Forbidden: portal client accounts cannot access agency workspace endpoints",
+) -> None:
+    actor = _get_authenticated_portal_actor(request, resolved_tenant)
+    if _is_portal_client_actor(actor):
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def _client_owns_customer(
+    conn: psycopg.Connection[Any],
+    resolved_tenant: str,
+    actor: dict[str, Any],
+    customer_id: str,
+) -> bool:
+    cid = (customer_id or "").strip()
+    if not cid:
+        return False
+    actor_cid = (actor.get("customer_id") or "").strip()
+    actor_email = (actor.get("email") or "").strip().lower()
+    if actor_cid and cid.lower() == actor_cid.lower():
+        return True
+    if not actor_email:
+        return False
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT 1
+            FROM eemp.direct_customers
+            WHERE tenant_slug = %s AND LOWER(customer_id) = LOWER(%s) AND LOWER(email) = %s
+            LIMIT 1;
+            """,
+            (resolved_tenant, cid, actor_email),
+        )
+        return cur.fetchone() is not None
+
+
 def ensure_tenant_tables(conn: psycopg.Connection[Any]) -> None:
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(88421002);")
@@ -2046,6 +2172,7 @@ def list_offers(
     resolved_tenant = require_authenticated_scope(
         request, tenant_slug or tenantSlug, scope, allow_all=False
     )
+    _reject_portal_client(request, resolved_tenant)
     safe_limit = max(1, min(limit, 100))
     try:
         with connect_tenant_db(resolved_tenant) as conn:
@@ -2071,6 +2198,7 @@ def list_offers(
 @app.post("/api/eemp/offers", status_code=201)
 def create_offer(request: Request, payload: PriceOfferIn):
     resolved_tenant = resolve_write_tenant_scope(request, payload.tenant_slug)
+    _reject_portal_client(request, resolved_tenant)
     try:
         with connect_tenant_db(resolved_tenant) as conn:
             with conn.cursor() as cur:
@@ -2116,6 +2244,7 @@ def get_offer(
     resolved_tenant = require_authenticated_scope(
         request, tenant_slug or tenantSlug, scope, allow_all=False
     )
+    _reject_portal_client(request, resolved_tenant)
     try:
         with connect_tenant_db(resolved_tenant) as conn:
             with conn.cursor() as cur:
@@ -2149,6 +2278,7 @@ def delete_offer(
     resolved_tenant = require_authenticated_scope(
         request, tenant_slug or tenantSlug, scope, allow_all=False
     )
+    _reject_portal_client(request, resolved_tenant)
     try:
         with connect_tenant_db(resolved_tenant) as conn:
             with conn.cursor() as cur:
@@ -2248,6 +2378,8 @@ def ops_overview(
         scope,
         allow_all=is_super,
     )
+    if not is_super:
+        _reject_portal_client(request, resolved_tenant)
     safe_days = max(0, min(365, rangeDays))
     try:
         # Strict PII isolation: Platform Super Admin receives strictly aggregate telemetry counts (zero individual events/history/PII)
@@ -2501,6 +2633,7 @@ def list_ops_history(
     resolved_tenant = require_authenticated_scope(
         request, tenantSlug or tenant_slug, scope, allow_all=False
     )
+    _reject_portal_client(request, resolved_tenant)
     safe_limit = max(1, min(200, limit))
     try:
         slugs_to_query = [resolved_tenant]
@@ -2544,6 +2677,7 @@ async def create_ops_history(request: Request):
         raw_slug if isinstance(raw_slug, str) else None,
         allow_all=False,
     )
+    _reject_portal_client(request, tenant_slug)
     module = _clean_str(body.get("module"), "workspace", 80)
     raw_action = _clean_str(body.get("actionType") or body.get("action_type"), "update", 40)
     action_type = raw_action if raw_action in VALID_HISTORY_ACTIONS else "update"
@@ -2604,6 +2738,7 @@ def commerce_snapshot(
     scope: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
     return {
         "tenantSlug": resolved_tenant,
         "rootDomain": get_production_domain(),
@@ -3405,7 +3540,7 @@ async def platform_create_tenant(request: Request):
 
 @app.patch("/api/platform/tenants/{slug}/custom-domain")
 async def platform_update_tenant_custom_domain(slug: str, request: Request):
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    resolved = _require_tenant_admin_or_super_admin(request, slug)
     _enforce_tenant_billing_gate(request, resolved, "custom_domain")
     body = await parse_optional_json(request)
     custom_domain = _normalize_custom_domain(body.get("customDomain") or body.get("domain"))
@@ -3480,7 +3615,7 @@ def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str
             row, _ = found
             actor_email = str(row[2] or actor_email).strip().lower()
             actor_role = str(row[19] or "client").strip().lower()
-            if actor_role not in ("tenant_admin", "workspace_admin", "owner", "sales_manager", "strategist", "designer"):
+            if actor_role not in WORKSPACE_ADMIN_ROLES:
                 raise HTTPException(status_code=403, detail="Workspace admin role required for this action")
         except HTTPException:
             raise
@@ -3497,7 +3632,7 @@ def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str
         actor_role, member_status = membership
         if member_status in ("suspended", "pending_approval", "disabled"):
             raise HTTPException(status_code=403, detail="Account is not active")
-        if actor_role not in ("tenant_admin", "workspace_admin", "owner", "sales_manager", "strategist", "designer"):
+        if actor_role not in WORKSPACE_ADMIN_ROLES:
             raise HTTPException(status_code=403, detail="Workspace admin role required for this action")
     return resolved, actor_email, actor_role
 
@@ -3942,7 +4077,7 @@ def delete_tenant_user(slug: str, user_id: str, request: Request):
 
 @app.get("/api/tenants/{slug}/customers")
 def list_tenant_customers(slug: str, request: Request):
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    resolved = _require_tenant_admin_or_super_admin(request, slug)
     try:
         with connect_tenant_db(resolved) as conn:
             with conn.cursor() as cur:
@@ -4648,7 +4783,7 @@ def _enforce_tenant_billing_gate(request: Request, slug: str, action: str) -> No
 
 @app.get("/api/tenants/{slug}/settings")
 def get_tenant_settings(slug: str, request: Request):
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    resolved = _require_tenant_admin_or_super_admin(request, slug)
     state = _compute_tenant_billing_state(resolved)
     return {
         "ok": True,
@@ -4697,7 +4832,7 @@ def get_billing_plans():
 
 @app.get("/api/tenants/{slug}/credits")
 def get_tenant_ai_credits(slug: str, request: Request):
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    resolved = _require_tenant_admin_or_super_admin(request, slug)
     state = _compute_tenant_billing_state(resolved)
     recent_ledger: list[dict[str, Any]] = []
     by_client: list[dict[str, Any]] = []
@@ -4777,7 +4912,7 @@ def get_tenant_ai_credits(slug: str, request: Request):
 
 @app.post("/api/tenants/{slug}/credits/consume")
 async def consume_tenant_ai_credits(slug: str, request: Request):
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    resolved = _require_tenant_admin_or_super_admin(request, slug)
     body = await parse_optional_json(request)
     action_type = _clean_str(body.get("actionType") or body.get("action"), "copy_or_proposal", 64).lower()
     customer_id = _clean_str(body.get("customerId"), "", 80)
@@ -4943,7 +5078,7 @@ def _serialize_subscription_payment(row: tuple[Any, ...]) -> dict[str, Any]:
 
 @app.get("/api/tenants/{slug}/billing")
 def get_tenant_billing(slug: str, request: Request):
-    resolved = require_authenticated_scope(request, slug, allow_all=False)
+    resolved = _require_tenant_admin_or_super_admin(request, slug)
     state = _compute_tenant_billing_state(resolved)
     payments: list[dict[str, Any]] = []
     try:
@@ -5169,29 +5304,31 @@ def _serialize_client_payment(row: tuple[Any, ...]) -> dict[str, Any]:
 @app.get("/api/tenants/{slug}/client-payments")
 def list_tenant_client_payments(slug: str, request: Request):
     resolved = require_authenticated_scope(request, slug, allow_all=False)
-    is_super = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
-    client_email = (request.headers.get("X-Client-Email") or "").strip().lower()
+    actor = _get_authenticated_portal_actor(request, resolved)
+    is_client = _is_portal_client_actor(actor)
     try:
         with connect_tenant_db(resolved) as conn:
-            restrict_to_email = False
-            if not is_super:
-                found = _lookup_portal_session_user(conn, request)
-                if found and (found[0][19] or "client") in ("client", "client_viewer"):
-                    restrict_to_email = True
-                    client_email = (found[0][2] or client_email).lower()
             with conn.cursor() as cur:
-                if restrict_to_email and client_email:
+                if is_client:
+                    actor_email = (actor or {}).get("email", "").strip().lower()
+                    actor_cid = (actor or {}).get("customer_id", "").strip()
+                    if not actor_email and not actor_cid:
+                        return {"ok": True, "tenantSlug": resolved, "payments": []}
                     cur.execute(
                         """
                         SELECT id, payment_code, tenant_slug, customer_id, customer_email,
                                invoice_ref, amount_usd, currency, amount_local, payment_method,
                                reference_code, receipt_data_url, notes, status, created_at, verified_at
                         FROM eemp.client_payments
-                        WHERE tenant_slug = %s AND LOWER(customer_email) = %s
+                        WHERE tenant_slug = %s
+                          AND (
+                              (%s <> '' AND LOWER(customer_email) = %s)
+                              OR (%s <> '' AND LOWER(customer_id) = LOWER(%s))
+                          )
                         ORDER BY created_at DESC
                         LIMIT 100;
                         """,
-                        (resolved, client_email),
+                        (resolved, actor_email, actor_email, actor_cid, actor_cid),
                     )
                 else:
                     cur.execute(
@@ -5208,6 +5345,8 @@ def list_tenant_client_payments(slug: str, request: Request):
                     )
                 rows = cur.fetchall()
         return {"ok": True, "tenantSlug": resolved, "payments": [_serialize_client_payment(r) for r in rows]}
+    except HTTPException:
+        raise
     except Exception as exc:
         return _portal_error(500, f"Failed to load client payments: {exc}")
 
@@ -5215,9 +5354,20 @@ def list_tenant_client_payments(slug: str, request: Request):
 @app.post("/api/tenants/{slug}/client-payments", status_code=201)
 async def create_tenant_client_payment(slug: str, request: Request):
     resolved = require_authenticated_scope(request, slug, allow_all=False)
+    actor = _get_authenticated_portal_actor(request, resolved)
+    is_client = _is_portal_client_actor(actor)
     body = await parse_optional_json(request)
     customer_id = _clean_str(body.get("customerId"), "", 64)
     customer_email = _clean_str(body.get("customerEmail") or request.headers.get("X-Client-Email"), "", 160).lower()
+    if is_client and actor:
+        actor_cid = (actor.get("customer_id") or "").strip()
+        actor_email = (actor.get("email") or "").strip().lower()
+        if customer_id and actor_cid and customer_id.lower() != actor_cid.lower():
+            raise HTTPException(status_code=403, detail="Cannot submit payment for another client account")
+        if customer_email and actor_email and customer_email != actor_email:
+            raise HTTPException(status_code=403, detail="Cannot submit payment for another client email")
+        customer_id = actor_cid
+        customer_email = actor_email
     invoice_ref = _clean_str(body.get("invoiceRef"), f"INV-{resolved[:4].upper()}", 80)
     try:
         amount_usd = max(0.0, float(body.get("amountUsd") or 0))
@@ -5315,6 +5465,7 @@ def platform_overview(
     scope: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    _reject_portal_client(request, resolved_tenant)
     include_all = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
     db_url = get_db_url()
     try:
@@ -5335,6 +5486,7 @@ def list_platform_channels(
     scope: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    _reject_portal_client(request, resolved_tenant)
     include_all = (
         get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
         and not (tenantSlug or tenant_slug)
@@ -5363,6 +5515,7 @@ async def _upsert_platform_channel(request: Request, status_code: int = 200):
         raw_slug if isinstance(raw_slug, str) else None,
         allow_all=False,
     )
+    _reject_portal_client(request, tenant_slug)
     raw_type = _clean_str(body.get("channelType") or body.get("channel_type"), "", 32).lower()
     if raw_type not in VALID_COMM_CHANNEL_TYPES:
         return _portal_error(
@@ -5465,6 +5618,7 @@ async def patch_platform_channel(channel_id: int, request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") if isinstance(body.get("tenantSlug"), str) else body.get("tenant_slug")
     resolved_tenant = require_authenticated_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    _reject_portal_client(request, resolved_tenant)
     is_admin = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
     db_url = get_db_url()
     try:
@@ -5562,6 +5716,7 @@ def delete_platform_channel(
     scope: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope)
+    _reject_portal_client(request, resolved_tenant)
     is_admin = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
     db_url = get_db_url()
     try:
@@ -5604,6 +5759,7 @@ async def send_platform_channel_message(request: Request):
         raw_slug if isinstance(raw_slug, str) else None,
         allow_all=False,
     )
+    _reject_portal_client(request, tenant_slug)
     raw_type = _clean_str(body.get("channelType") or body.get("channel_type"), "", 32).lower()
     if raw_type not in VALID_COMM_CHANNEL_TYPES:
         return _portal_error(400, "channelType must be one of: email, whatsapp, sms, phone.")
@@ -5668,6 +5824,7 @@ def deals_overview(
     scope: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
     return {
         "tenantSlug": resolved_tenant,
         "proposals": [],
@@ -5686,6 +5843,7 @@ def e2e_overview(
     scope: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
     return {
         "tenantSlug": resolved_tenant,
         "calendar": [],
@@ -5789,6 +5947,7 @@ def direct_overview(
     resolved_tenant = require_authenticated_scope(
         request, tenantSlug or tenant_slug, scope, allow_all=False
     )
+    _reject_portal_client(request, resolved_tenant)
     slugs = [resolved_tenant]
     customers: list[dict[str, Any]] = []
     requests_list: list[dict[str, Any]] = []
@@ -5848,11 +6007,23 @@ async def create_direct_request(request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
     tenant_slug = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    actor = _get_authenticated_portal_actor(request, tenant_slug)
 
     company_name = _clean_str(body.get("companyName"), "", 160)
     contact_name = _clean_str(body.get("contactName"), company_name, 140)
     email = _clean_str(body.get("email"), "", 160).lower()
     existing_cid = _clean_str(body.get("customerId") or body.get("existingCustomerId"), "", 64)
+    if _is_portal_client_actor(actor) and actor:
+        actor_cid = (actor.get("customer_id") or "").strip()
+        actor_email = (actor.get("email") or "").strip().lower()
+        if existing_cid and actor_cid and existing_cid.lower() != actor_cid.lower():
+            raise HTTPException(status_code=403, detail="Cannot create a request for another client account")
+        if email and actor_email and email != actor_email:
+            raise HTTPException(status_code=403, detail="Cannot create a request for another client email")
+        existing_cid = actor_cid
+        email = actor_email
+        if not contact_name:
+            contact_name = actor.get("full_name") or email
     project_title = _clean_str(body.get("projectTitle"), f"Marketing Campaign · {company_name or 'Client'}", 200)
 
     if not existing_cid and (not company_name or not email):
@@ -5981,10 +6152,14 @@ def direct_customer_lookup(
     tenantSlug: str | None = None,
     tenant_slug: str | None = None,
 ):
+    resolved_tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    actor = _get_authenticated_portal_actor(request, resolved_tenant)
+    is_client = _is_portal_client_actor(actor)
     q = (query or "").strip()
+    if is_client and actor and not q:
+        q = actor.get("customer_id") or actor.get("email") or ""
     if not q:
         return _portal_error(400, "Please enter a Customer ID, Request ID, or email. / يرجى إدخال رقم العميل أو البريد الإلكتروني.")
-    resolved_tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
     try:
         with connect_tenant_db(resolved_tenant) as conn:
             with conn.cursor() as cur:
@@ -6013,6 +6188,21 @@ def direct_customer_lookup(
                         (resolved_tenant, q),
                     )
                     cust_row = cur.fetchone()
+                if is_client and actor:
+                    actor_cid = (actor.get("customer_id") or "").strip().lower()
+                    actor_email = (actor.get("email") or "").strip().lower()
+                    if not cust_row:
+                        q_low = q.lower()
+                        if q_low not in (actor_cid, actor_email):
+                            raise HTTPException(status_code=403, detail="Cannot look up another client's records")
+                        return _portal_error(
+                            404,
+                            f"No customer record found in tenant '{resolved_tenant}'. / لم يتم العثور على حساب عميل ضمن هذه المنشأة.",
+                        )
+                    row_cid = str(cust_row[1] or "").strip().lower()
+                    row_email = str(cust_row[5] or "").strip().lower()
+                    if (not actor_cid or row_cid != actor_cid) and (not actor_email or row_email != actor_email):
+                        raise HTTPException(status_code=403, detail="Cannot access another client's records")
                 if not cust_row:
                     return _portal_error(
                         404,
@@ -6036,6 +6226,8 @@ def direct_customer_lookup(
             "customer": _serialize_direct_customer(cust_row),
             "requests": [_serialize_direct_request(r) for r in req_rows],
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         return _portal_error(500, f"Lookup failed: {exc}")
 
@@ -6045,11 +6237,33 @@ async def update_direct_request(req_id: str, request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
     tenant_slug = require_authenticated_scope(request, raw_slug if isinstance(raw_slug, str) else None, allow_all=False)
-    status_val = _clean_str(body.get("status"), "", 40)
+    actor = _get_authenticated_portal_actor(request, tenant_slug)
+    is_client = _is_portal_client_actor(actor)
+    status_val = _clean_str(body.get("status"), "", 40).lower()
     proposal = body.get("proposal") if isinstance(body.get("proposal"), dict) else None
+    if is_client:
+        if proposal is not None:
+            raise HTTPException(status_code=403, detail="Portal clients cannot edit agency proposal terms")
+        if status_val and status_val not in ("accepted", "approved", "revision_requested", "cancelled"):
+            raise HTTPException(status_code=403, detail="Portal clients may only approve, request revisions, or cancel their own request")
     try:
         with connect_tenant_db(tenant_slug) as conn:
             with conn.cursor() as cur:
+                if is_client and actor:
+                    cur.execute(
+                        """
+                        SELECT customer_id
+                        FROM eemp.direct_requests
+                        WHERE tenant_slug = %s AND (request_id = %s OR id::text = %s)
+                        LIMIT 1;
+                        """,
+                        (tenant_slug, req_id, req_id),
+                    )
+                    owner_row = cur.fetchone()
+                    if not owner_row:
+                        return _portal_error(404, "Request not found in tenant scope.")
+                    if not _client_owns_customer(conn, tenant_slug, actor, str(owner_row[0] or "")):
+                        raise HTTPException(status_code=403, detail="Cannot modify another client's request")
                 cur.execute(
                     """
                     UPDATE eemp.direct_requests
@@ -6076,6 +6290,8 @@ async def update_direct_request(req_id: str, request: Request):
         if not row:
             return _portal_error(404, "Request not found in tenant scope.")
         return {"ok": True, "request": _serialize_direct_request(row)}
+    except HTTPException:
+        raise
     except Exception as exc:
         return _portal_error(500, f"Failed to update request: {exc}")
 
@@ -6088,6 +6304,7 @@ def delete_direct_request(
     tenant_slug: str | None = None,
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
     try:
         with connect_tenant_db(resolved_tenant) as conn:
             with conn.cursor() as cur:
@@ -6116,12 +6333,18 @@ def list_direct_chat(
     tenantSlug: str | None = None,
     tenant_slug: str | None = None,
 ):
+    resolved_tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    actor = _get_authenticated_portal_actor(request, resolved_tenant)
+    is_client = _is_portal_client_actor(actor)
     cid = (customerId or "").strip()
+    if is_client and actor and not cid:
+        cid = (actor.get("customer_id") or "").strip()
     if not cid:
         return {"messages": []}
-    resolved_tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
     try:
         with connect_tenant_db(resolved_tenant) as conn:
+            if is_client and actor and not _client_owns_customer(conn, resolved_tenant, actor, cid):
+                raise HTTPException(status_code=403, detail="Cannot read another client's RFP chat thread")
             with conn.cursor() as cur:
                 if requestId.strip():
                     cur.execute(
@@ -6149,6 +6372,8 @@ def list_direct_chat(
                     )
                 rows = cur.fetchall()
         return {"tenantSlug": resolved_tenant, "messages": [_serialize_direct_chat(r) for r in rows]}
+    except HTTPException:
+        raise
     except Exception as exc:
         return _portal_error(500, f"Failed to load chat messages: {exc}")
 
@@ -6158,7 +6383,11 @@ async def post_direct_chat(request: Request):
     body = await parse_optional_json(request)
     raw_slug = body.get("tenantSlug") or body.get("tenant_slug")
     tenant_slug = resolve_write_tenant_scope(request, raw_slug if isinstance(raw_slug, str) else None)
+    actor = _get_authenticated_portal_actor(request, tenant_slug)
+    is_client = _is_portal_client_actor(actor)
     cid = _clean_str(body.get("customerId"), "", 64)
+    if is_client and actor and not cid:
+        cid = (actor.get("customer_id") or "").strip()
     rid = _clean_str(body.get("requestId"), "", 64)
     msg_body = _clean_str(body.get("body") or body.get("message") or body.get("messageText"), "", 4000)
     attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
@@ -6166,8 +6395,13 @@ async def post_direct_chat(request: Request):
         return _portal_error(400, "customerId and message body or attachment are required.")
     sender_role = _clean_str(body.get("senderRole"), "customer", 32)
     sender_name = _clean_str(body.get("senderName"), "Customer", 120)
+    if is_client and actor:
+        sender_role = "customer"
+        sender_name = actor.get("full_name") or actor.get("email") or "Customer"
     try:
         with connect_tenant_db(tenant_slug) as conn:
+            if is_client and actor and not _client_owns_customer(conn, tenant_slug, actor, cid):
+                raise HTTPException(status_code=403, detail="Cannot post to another client's RFP chat thread")
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -6183,6 +6417,8 @@ async def post_direct_chat(request: Request):
                 row = cur.fetchone()
             conn.commit()
         return JSONResponse(status_code=201, content={"ok": True, "message": _serialize_direct_chat(row)})
+    except HTTPException:
+        raise
     except Exception as exc:
         return _portal_error(500, f"Failed to send chat message: {exc}")
 
@@ -6198,6 +6434,7 @@ def id_engine_registry(
     search: str = "",
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
     return {
         "tenantSlug": resolved_tenant,
         "sequences": [],
@@ -6912,8 +7149,10 @@ def portal_auth_me(request: Request):
         if not found:
             return _portal_error(401, "Invalid or expired portal session. / الجلسة غير صالحة أو منتهية.")
         row, _ = found
-        if row[20] == "suspended":
-            return _portal_error(403, "This portal account is suspended. / هذا الحساب معلّق.")
+        if normalize_tenant_slug(row[1]) != normalize_tenant_slug(tenant_slug):
+            return _portal_error(403, "Cross-workspace session mismatch denied.")
+        if (row[20] or "active").strip().lower() in ("suspended", "pending_approval", "disabled"):
+            return _portal_error(403, "This portal account is not active. / هذا الحساب غير نشط.")
         return {"user": _serialize_portal_user(row)}
     except HTTPException:
         raise
@@ -6931,8 +7170,10 @@ async def portal_auth_update_profile(request: Request):
             if not found:
                 return _portal_error(401, "Authentication required. / يلزم تسجيل الدخول.")
             row, _ = found
-            if row[20] == "suspended":
-                return _portal_error(403, "This portal account is suspended. / هذا الحساب معلّق.")
+            if normalize_tenant_slug(row[1]) != normalize_tenant_slug(tenant_slug):
+                return _portal_error(403, "Cross-workspace session mismatch denied.")
+            if (row[20] or "active").strip().lower() in ("suspended", "pending_approval", "disabled"):
+                return _portal_error(403, "This portal account is not active. / هذا الحساب غير نشط.")
 
             full_name = _clean_str(body.get("fullName"), row[3], 120) if "fullName" in body else row[3]
             full_name_ar = _clean_str(body.get("fullNameAr"), "", 120) if "fullNameAr" in body else (row[24] if len(row) > 24 else "")
@@ -7045,6 +7286,10 @@ async def portal_auth_change_password(request: Request):
             if not found:
                 return _portal_error(401, "Authentication required. / يلزم تسجيل الدخول.")
             row, _ = found
+            if normalize_tenant_slug(row[1]) != normalize_tenant_slug(tenant_slug):
+                return _portal_error(403, "Cross-workspace session mismatch denied.")
+            if (row[20] or "active").strip().lower() in ("suspended", "pending_approval", "disabled"):
+                return _portal_error(403, "This portal account is not active. / هذا الحساب غير نشط.")
             if not _verify_pbkdf2(current_password, row[14], row[13]):
                 return _portal_error(
                     401,
@@ -7357,6 +7602,7 @@ async def inspect_site(request: Request):
         raw_slug if isinstance(raw_slug, str) else None,
         allow_all=False,
     )
+    _reject_portal_client(request, resolved_slug)
     raw_url = body.get("url") if isinstance(body.get("url"), str) else ""
     url = _validate_public_http_url(raw_url)
     actor_email = (
@@ -7650,6 +7896,7 @@ async def portfolio_synergy(request: Request):
         raw_slug if isinstance(raw_slug, str) else None,
         allow_all=False,
     )
+    _reject_portal_client(request, resolved_tenant)
     actor_email = (
         get_verified_admin_email(request)
         or (request.headers.get("X-Client-Email") or "").strip().lower()
@@ -9061,6 +9308,7 @@ async def ai_concierge_tts(request: Request):
                 str(hint_slug) if isinstance(hint_slug, str) else None,
                 allow_all=False,
             )
+            _reject_portal_client(request, tts_agency_slug)
     elif host_slug and host_slug not in (PLATFORM_SLUG, "all", EEMP_TENANT_SLUG, "eemp_direct_provider", "platform", "default"):
         tts_agency_slug = normalize_tenant_slug(host_slug)
 
@@ -9193,6 +9441,7 @@ async def generate_plan(request: Request):
         str(raw_req_slug) if isinstance(raw_req_slug, str) else None,
         allow_all=False,
     )
+    _reject_portal_client(request, resolved_slug)
     actor_email = (
         get_verified_admin_email(request)
         or (request.headers.get("X-Client-Email") or "").strip().lower()

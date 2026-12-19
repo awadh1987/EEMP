@@ -103,7 +103,7 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
 
   if (!open) return null;
 
-  const staffRoles = new Set(['tenant_admin', 'workspace_admin', 'owner', 'strategist', 'designer', 'sales_manager']);
+  const staffRoles = new Set(['tenant_admin', 'agency_admin', 'workspace_admin', 'owner', 'strategist', 'designer', 'sales_manager']);
   const identityKind: ProfileIdentityKind = isSuperAdmin
     ? 'super_admin'
     : !isSessionActive
@@ -478,22 +478,14 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
                         </p>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => jump('portal')}
-                          className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
-                        >
-                          <Briefcase className="w-3.5 h-3.5 text-teal-600" />
-                          <span>{isAr ? 'طلباتي وحملاتي' : 'Orders & Campaigns'}</span>
-                        </button>
+                      <div className="grid grid-cols-1 gap-2">
                         <button
                           type="button"
                           onClick={() => jump('clientAuth')}
                           className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100"
                         >
                           <KeyRound className="w-3.5 h-3.5 text-teal-600" />
-                          <span>{isAr ? 'حساب البوابة' : 'Portal Account'}</span>
+                          <span>{isAr ? 'بوابة العميل الذاتية (حسابي، مخرجاتي، فواتيري)' : 'Client Self-Service Portal (Profile, Deliverables, Invoices)'}</span>
                         </button>
                       </div>
 
