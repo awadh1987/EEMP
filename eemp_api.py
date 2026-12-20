@@ -2969,6 +2969,7 @@ def _money_float(d: Decimal) -> float:
 
 
 def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
+    key = f"{tenant_db_name(tenant)}::{tenant}::p1"
     key = f"{tenant_db_name(tenant)}::{tenant}::p2"
     if key in _commerce_schema_done:
         return
@@ -3479,6 +3480,8 @@ def _insert_journal_entry(
         cur.execute(
             """
             INSERT INTO eemp.accounting_journal_entries (
+                id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s);
                 id, tenant_slug, entry_number, date, description, source_type, source_ref, lines,
                 created_at_ms, created_by, approved_by, status, reversed_entry_id
             ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s);
@@ -3499,6 +3502,15 @@ def _insert_journal_entry(
                 reversed_entry_id[:80],
             ),
         )
+        for idx, (code, name, dr, cr) in enumerate(norm_lines, start=1):
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_journal_lines (
+                    journal_entry_id, tenant_slug, account_code, account_name, debit_usd, credit_usd, line_no
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s);
+                """,
+                (je_id, tenant, code, name, dr, cr, idx),
+            )
         if status == "posted":
             for idx, (code, name, dr, cr) in enumerate(norm_lines, start=1):
                 cur.execute(
@@ -3518,6 +3530,7 @@ def _compute_sql_financial_reports(
     to_date: str | None = None,
 ) -> dict[str, Any]:
     _ensure_commerce_accounting_schema(conn, tenant)
+    date_clauses: list[str] = ["je.tenant_slug = %s"]
     date_clauses: list[str] = ["je.tenant_slug = %s", "je.status = 'posted'"]
     agg_params: list[Any] = [tenant]
     if from_date:
@@ -3732,6 +3745,7 @@ def _load_commerce_snapshot(conn: psycopg.Connection[Any], tenant: str) -> dict[
         cur.execute(
             """
             SELECT id, entry_number, date, description, source_type, source_ref, tenant_slug,
+                   lines, created_at_ms
                    lines, created_at_ms, created_by, approved_by, status, reversed_entry_id
             FROM eemp.accounting_journal_entries
             WHERE tenant_slug = %s
@@ -3918,10 +3932,13 @@ async def commerce_create_invoice(request: Request):
     pay_method = str(body.get("paymentMethod") or "bank_transfer")
     now_dt = datetime.now(timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
+    issued_date = now_dt.strftime("%Y-%m-%d")
+    due_date = (now_dt + timedelta(days=15)).strftime("%Y-%m-%d")
     issued_date = _normalize_iso_date(body.get("issuedDate") or body.get("date"), now_dt)
     due_date = _normalize_iso_date(body.get("dueDate"), now_dt + timedelta(days=15))
     inv_id = f"inv_{uuid.uuid4().hex[:14]}"
     je_id = f"je_{uuid.uuid4().hex[:14]}"
+    rev_code = "4010" if model == "saas" else "4020"
     rev_code = "2200" if defer_revenue else ("4010" if model == "saas" else "4020")
     recognized_init = _ZERO if defer_revenue else subtotal
 
@@ -3948,6 +3965,8 @@ async def commerce_create_invoice(request: Request):
                 INSERT INTO eemp.accounting_invoices (
                     id, tenant_slug, invoice_number, engagement_model, client_name, company_name, email,
                     currency, subtotal_usd, tax_rate_percent, tax_amount_usd, total_usd, paid_usd, status,
+                    payment_method, payment_reference, issued_date, due_date, paid_at_ms, line_items, notes, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,'issued',%s,'',%s,%s,NULL,%s::jsonb,%s,%s);
                     payment_method, payment_reference, issued_date, due_date, paid_at_ms, line_items, notes,
                     created_at_ms, created_by, deferred_months, recognized_usd
                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,'issued',%s,'',%s,%s,NULL,%s::jsonb,%s,%s,%s,%s,%s);
@@ -3966,6 +3985,7 @@ async def commerce_create_invoice(request: Request):
             je_num,
             issued_date,
             f"Invoice {inv_num} issued to {company}",
+            "saas_checkout" if model == "saas" else "one_time_project",
             "saas_deferred" if defer_revenue else ("saas_checkout" if model == "saas" else "one_time_project"),
             inv_num,
             je_lines,
@@ -4003,6 +4023,7 @@ async def commerce_record_invoice_payment(invoice_id: str, request: Request):
     pay_ref = _clean_str(body.get("paymentReference"), f"SET-{int(time.time()) % 1000000}", 80)
     now_dt = datetime.now(timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
+    today = now_dt.strftime("%Y-%m-%d")
     today = _normalize_iso_date(body.get("date"), now_dt)
     cash_code = "1020" if pay_method in ("card_gateway", "mada_apple_pay", "usdt_trc20") else "1010"
 
@@ -4098,6 +4119,7 @@ async def commerce_create_expense(request: Request):
     notes = _clean_str(body.get("notes"), "", 400)
     now_dt = datetime.now(timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
+    today = now_dt.strftime("%Y-%m-%d")
     today = _normalize_iso_date(body.get("date"), now_dt)
     exp_id = f"exp_{uuid.uuid4().hex[:14]}"
     je_id = f"je_{uuid.uuid4().hex[:14]}"
@@ -4120,9 +4142,12 @@ async def commerce_create_expense(request: Request):
                 """
                 INSERT INTO eemp.accounting_expenses (
                     id, tenant_slug, date, vendor, category, account_code, amount_usd,
+                    payment_method, reference, notes, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s);
                     payment_method, reference, notes, created_at_ms, created_by
                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s);
                 """,
+                (exp_id, tenant, today, vendor, category, acc_code, amount, pay_method, ref, notes, now_ms),
                 (exp_id, tenant, today, vendor, category, acc_code, amount, pay_method, ref, notes, now_ms, actor_email),
             )
         _insert_journal_entry(
@@ -4166,6 +4191,7 @@ async def commerce_create_journal_entry(request: Request):
     je_status = "pending_approval" if require_approval else "posted"
     now_dt = datetime.now(timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
+    today = now_dt.strftime("%Y-%m-%d")
     today = _normalize_iso_date(body.get("date"), now_dt)
     je_id = f"je_{uuid.uuid4().hex[:14]}"
 
@@ -4197,6 +4223,7 @@ async def commerce_create_journal_entry(request: Request):
         if len(cleaned_lines) < 2 or tot_d != tot_c or tot_d <= _ZERO:
             return JSONResponse(status_code=400, content={"error": "Journal entry must be balanced (total debits == total credits > 0)."})
         je_num = _next_doc_number(conn, tenant, "JE", now_dt)
+        _insert_journal_entry(conn, tenant, je_id, je_num, today, desc, "manual", je_num, cleaned_lines, now_ms)
         _insert_journal_entry(
             conn,
             tenant,
@@ -7430,6 +7457,7 @@ async def super_admin_verify_subscription_payment(payment_id: int, request: Requ
                             (pay_row[3], pay_row[4], period_end, next_inc_credits, pay_row[2]),
                         )
             conn.commit()
+        return {"ok": True, "payment": _serialize_subscription_payment(pay_row)}
         gl_sync = None
         if next_status == "paid":
             gl_sync = _sync_subscription_payment_to_gl(pay_row, admin_email, "super_admin", request)
@@ -7622,6 +7650,7 @@ async def update_tenant_client_payment(slug: str, payment_id: int, request: Requ
             return _portal_error(404, "Client payment not found.")
         if next_status == "paid" and row[3]:
             _comms_hook_notify_admins(resolved, "payment.confirmed", "invoice", str(row[1]), str(row[3]), str(row[5] or ""))
+        return {"ok": True, "payment": _serialize_client_payment(row)}
         return {"ok": True, "payment": _serialize_client_payment(row), "glSync": gl_sync}
     except HTTPException:
         raise

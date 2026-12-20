@@ -299,6 +299,26 @@ export interface ServerBalanceSheetReport {
   asOfDate?: string | null;
 }
 
+export interface ServerCashFlowActivity {
+  inflowsUsd: number;
+  outflowsUsd: number;
+  netUsd: number;
+}
+
+export interface ServerCashFlowReport {
+  standard: string;
+  method: string;
+  fromDate?: string | null;
+  toDate?: string | null;
+  operating: ServerCashFlowActivity;
+  investing: ServerCashFlowActivity;
+  financing: ServerCashFlowActivity;
+  netCashChangeUsd: number;
+  endingCashUsd: number;
+  endingCashByAccount: Record<string, number>;
+  computedOnServer?: boolean;
+}
+
 export interface CommerceAndAccountingSnapshot {
   rootDomain: string;
   defaultTaxRatePercent: number;
@@ -313,4 +333,5 @@ export interface CommerceAndAccountingSnapshot {
   trialBalance?: ServerTrialBalanceReport;
   profitAndLoss?: ServerProfitAndLossReport;
   balanceSheet?: ServerBalanceSheetReport;
+  cashFlow?: ServerCashFlowReport;
 }
