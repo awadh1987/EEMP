@@ -2,6 +2,7 @@ import base64
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import hmac
 from html.parser import HTMLParser
@@ -2944,10 +2945,28 @@ _EXPENSE_CATEGORY_ACCOUNT_MAP: dict[str, str] = {
 }
 
 _commerce_schema_done: set[str] = set()
+_ZERO = Decimal("0.00")
+_CENT = Decimal("0.01")
+
+
+def _money(val: Any, default: str = "0.00") -> Decimal:
+    if val is None or val == "":
+        return Decimal(default)
+    try:
+        d = val if isinstance(val, Decimal) else Decimal(str(val).strip())
+        if not d.is_finite():
+            return Decimal(default)
+        return d.quantize(_CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal(default)
+
+
+def _money_float(d: Decimal) -> float:
+    return float(d.quantize(_CENT, rounding=ROUND_HALF_UP))
 
 
 def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
-    key = f"{tenant_db_name(tenant)}::{tenant}"
+    key = f"{tenant_db_name(tenant)}::{tenant}::p1"
     if key in _commerce_schema_done:
         return
     with conn.cursor() as cur:
@@ -3028,6 +3047,46 @@ def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: st
             """
         )
         cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_journal_lines (
+                id BIGSERIAL PRIMARY KEY,
+                journal_entry_id TEXT NOT NULL REFERENCES eemp.accounting_journal_entries(id) ON DELETE CASCADE,
+                tenant_slug TEXT NOT NULL,
+                account_code TEXT NOT NULL,
+                account_name TEXT NOT NULL DEFAULT '',
+                debit_usd NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (debit_usd >= 0),
+                credit_usd NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (credit_usd >= 0),
+                line_no INTEGER NOT NULL DEFAULT 1,
+                CHECK ((debit_usd > 0 AND credit_usd = 0) OR (credit_usd > 0 AND debit_usd = 0)),
+                FOREIGN KEY (tenant_slug, account_code) REFERENCES eemp.accounting_accounts(tenant_slug, code)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_idempotency (
+                tenant_slug TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                status_code INTEGER NOT NULL DEFAULT 201,
+                response_json JSONB NOT NULL,
+                created_at_ms BIGINT NOT NULL,
+                PRIMARY KEY (tenant_slug, idempotency_key)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_doc_sequences (
+                tenant_slug TEXT NOT NULL,
+                doc_type TEXT NOT NULL,
+                period_ym TEXT NOT NULL,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tenant_slug, doc_type, period_ym)
+            );
+            """
+        )
+        cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_acc_inv_tenant ON eemp.accounting_invoices (tenant_slug, created_at_ms DESC);"
         )
         cur.execute(
@@ -3035,6 +3094,62 @@ def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: st
         )
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_acc_je_tenant ON eemp.accounting_journal_entries (tenant_slug, created_at_ms DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_acc_jl_tenant_acc ON eemp.accounting_journal_lines (tenant_slug, account_code);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_acc_jl_entry ON eemp.accounting_journal_lines (journal_entry_id);"
+        )
+        cur.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_acc_inv_tenant_num ON eemp.accounting_invoices (tenant_slug, invoice_number);"
+        )
+        cur.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_acc_je_tenant_num ON eemp.accounting_journal_entries (tenant_slug, entry_number);"
+        )
+        cur.execute(
+            """
+            CREATE OR REPLACE FUNCTION eemp.fn_check_journal_entry_balanced()
+            RETURNS TRIGGER AS $$
+            DECLARE
+                v_je_id TEXT;
+                v_cnt INTEGER;
+                v_dr NUMERIC(18, 2);
+                v_cr NUMERIC(18, 2);
+            BEGIN
+                v_je_id := COALESCE(NEW.journal_entry_id, OLD.journal_entry_id);
+                IF NOT EXISTS (SELECT 1 FROM eemp.accounting_journal_entries WHERE id = v_je_id) THEN
+                    RETURN NULL;
+                END IF;
+                SELECT COUNT(*), COALESCE(SUM(debit_usd), 0), COALESCE(SUM(credit_usd), 0)
+                  INTO v_cnt, v_dr, v_cr
+                  FROM eemp.accounting_journal_lines
+                 WHERE journal_entry_id = v_je_id;
+                IF v_cnt < 2 OR v_dr <> v_cr OR v_dr <= 0 THEN
+                    RAISE EXCEPTION 'Unbalanced journal entry %: count=%, debits=%, credits=%', v_je_id, v_cnt, v_dr, v_cr;
+                END IF;
+                RETURN NULL;
+            END;
+            $$ LANGUAGE plpgsql;
+            """
+        )
+        cur.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_trigger
+                    WHERE tgname = 'trg_acc_jl_balanced'
+                      AND tgrelid = 'eemp.accounting_journal_lines'::regclass
+                ) THEN
+                    CREATE CONSTRAINT TRIGGER trg_acc_jl_balanced
+                    AFTER INSERT OR UPDATE OR DELETE ON eemp.accounting_journal_lines
+                    DEFERRABLE INITIALLY DEFERRED
+                    FOR EACH ROW
+                    EXECUTE FUNCTION eemp.fn_check_journal_entry_balanced();
+                END IF;
+            END $$;
+            """
         )
         for acc in DEFAULT_CHART_OF_ACCOUNTS:
             cur.execute(
@@ -3045,6 +3160,50 @@ def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: st
                 """,
                 (tenant, acc["code"], acc["nameEn"], acc["nameAr"], acc["type"], acc["normalSide"]),
             )
+        # Idempotent backfill of any legacy JSONB journal entries into normalized accounting_journal_lines
+        cur.execute(
+            """
+            SELECT je.id, je.lines
+            FROM eemp.accounting_journal_entries je
+            WHERE je.tenant_slug = %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM eemp.accounting_journal_lines jl WHERE jl.journal_entry_id = je.id
+              );
+            """,
+            (tenant,),
+        )
+        legacy_entries = cur.fetchall()
+        if legacy_entries:
+            cur.execute("SELECT code FROM eemp.accounting_accounts WHERE tenant_slug = %s;", (tenant,))
+            valid_codes = {str(r[0]) for r in cur.fetchall()}
+            for je_id, raw_lines in legacy_entries:
+                if not isinstance(raw_lines, list):
+                    continue
+                parsed: list[tuple[str, str, Decimal, Decimal]] = []
+                dr_sum = _ZERO
+                cr_sum = _ZERO
+                for ln in raw_lines:
+                    if not isinstance(ln, dict):
+                        continue
+                    code = str(ln.get("accountCode") or "").strip()
+                    if code not in valid_codes:
+                        continue
+                    dr = _money(ln.get("debitUsd"))
+                    cr = _money(ln.get("creditUsd"))
+                    if (dr > _ZERO and cr == _ZERO) or (cr > _ZERO and dr == _ZERO):
+                        dr_sum += dr
+                        cr_sum += cr
+                        parsed.append((code, str(ln.get("accountName") or ""), dr, cr))
+                if len(parsed) >= 2 and dr_sum == cr_sum and dr_sum > _ZERO:
+                    for idx, (code, acc_name, dr, cr) in enumerate(parsed, start=1):
+                        cur.execute(
+                            """
+                            INSERT INTO eemp.accounting_journal_lines (
+                                journal_entry_id, tenant_slug, account_code, account_name, debit_usd, credit_usd, line_no
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s);
+                            """,
+                            (je_id, tenant, code, acc_name, dr, cr, idx),
+                        )
     conn.commit()
     _commerce_schema_done.add(key)
 
@@ -3058,8 +3217,281 @@ def _acc_name_lookup(conn: psycopg.Connection[Any], tenant: str) -> dict[str, st
         return {str(r[0]): str(r[1]) for r in cur.fetchall()}
 
 
+def _next_doc_number(conn: psycopg.Connection[Any], tenant: str, prefix: str, now_dt: datetime) -> str:
+    ym = now_dt.strftime("%Y%m")
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.accounting_doc_sequences (tenant_slug, doc_type, period_ym, last_seq)
+            VALUES (%s, %s, %s, 1)
+            ON CONFLICT (tenant_slug, doc_type, period_ym)
+            DO UPDATE SET last_seq = eemp.accounting_doc_sequences.last_seq + 1
+            RETURNING last_seq;
+            """,
+            (tenant, prefix, ym),
+        )
+        seq = int(cur.fetchone()[0])
+    return f"{prefix}-{ym}-{seq:04d}"
+
+
+def _get_idempotency_key(request: Request, body: dict[str, Any] | None = None) -> str:
+    raw = (
+        request.headers.get("Idempotency-Key")
+        or request.headers.get("X-Idempotency-Key")
+        or (body.get("idempotencyKey") if isinstance(body, dict) else "")
+        or ""
+    )
+    return _clean_str(raw, "", 128)
+
+
+def _check_idempotency(
+    conn: psycopg.Connection[Any], tenant: str, idem_key: str, endpoint: str
+) -> tuple[int, dict[str, Any]] | None:
+    if not idem_key:
+        return None
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s));", (f"idem:{tenant}:{idem_key}",))
+        cur.execute(
+            """
+            SELECT status_code, response_json
+            FROM eemp.accounting_idempotency
+            WHERE tenant_slug = %s AND idempotency_key = %s
+            LIMIT 1;
+            """,
+            (tenant, idem_key),
+        )
+        row = cur.fetchone()
+    if row and isinstance(row[1], dict):
+        return int(row[0]), row[1]
+    return None
+
+
+def _save_idempotency(
+    conn: psycopg.Connection[Any],
+    tenant: str,
+    idem_key: str,
+    endpoint: str,
+    status_code: int,
+    payload: dict[str, Any],
+    now_ms: int,
+) -> None:
+    if not idem_key:
+        return
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.accounting_idempotency (
+                tenant_slug, idempotency_key, endpoint, status_code, response_json, created_at_ms
+            ) VALUES (%s, %s, %s, %s, %s::jsonb, %s)
+            ON CONFLICT (tenant_slug, idempotency_key) DO NOTHING;
+            """,
+            (tenant, idem_key, endpoint, status_code, json.dumps(payload, ensure_ascii=False), now_ms),
+        )
+
+
+def _insert_journal_entry(
+    conn: psycopg.Connection[Any],
+    tenant: str,
+    je_id: str,
+    je_num: str,
+    date_str: str,
+    description: str,
+    source_type: str,
+    source_ref: str,
+    lines: list[dict[str, Any]],
+    now_ms: int,
+) -> None:
+    norm_lines: list[tuple[str, str, Decimal, Decimal]] = []
+    tot_dr = _ZERO
+    tot_cr = _ZERO
+    json_lines: list[dict[str, Any]] = []
+    for ln in lines:
+        code = str(ln["accountCode"]).strip()
+        name = str(ln.get("accountName") or "")
+        dr = _money(ln.get("debitUsd"))
+        cr = _money(ln.get("creditUsd"))
+        if dr < _ZERO or cr < _ZERO or (dr > _ZERO and cr > _ZERO) or (dr == _ZERO and cr == _ZERO):
+            raise ValueError(f"Invalid journal line amounts for account {code}")
+        tot_dr += dr
+        tot_cr += cr
+        norm_lines.append((code, name, dr, cr))
+        json_lines.append(
+            {
+                "accountCode": code,
+                "accountName": name,
+                "debitUsd": _money_float(dr),
+                "creditUsd": _money_float(cr),
+            }
+        )
+    if len(norm_lines) < 2 or tot_dr != tot_cr or tot_dr <= _ZERO:
+        raise ValueError("Journal entry must be strictly balanced (total debits == total credits > 0).")
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eemp.accounting_journal_entries (
+                id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s);
+            """,
+            (
+                je_id,
+                tenant,
+                je_num,
+                date_str,
+                description,
+                source_type,
+                source_ref,
+                json.dumps(json_lines, ensure_ascii=False),
+                now_ms,
+            ),
+        )
+        for idx, (code, name, dr, cr) in enumerate(norm_lines, start=1):
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_journal_lines (
+                    journal_entry_id, tenant_slug, account_code, account_name, debit_usd, credit_usd, line_no
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s);
+                """,
+                (je_id, tenant, code, name, dr, cr, idx),
+            )
+
+
+def _compute_sql_financial_reports(
+    conn: psycopg.Connection[Any],
+    tenant: str,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
+    _ensure_commerce_accounting_schema(conn, tenant)
+    date_clauses: list[str] = ["je.tenant_slug = %s"]
+    agg_params: list[Any] = [tenant]
+    if from_date:
+        date_clauses.append("je.date >= %s")
+        agg_params.append(from_date)
+    if to_date:
+        date_clauses.append("je.date <= %s")
+        agg_params.append(to_date)
+    where_sql = " AND ".join(date_clauses)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT a.code, a.name_en, a.name_ar, a.account_type, a.normal_side,
+                   COALESCE(agg.total_debit, 0) AS total_debit,
+                   COALESCE(agg.total_credit, 0) AS total_credit
+            FROM eemp.accounting_accounts a
+            LEFT JOIN (
+                SELECT jl.account_code,
+                       SUM(jl.debit_usd) AS total_debit,
+                       SUM(jl.credit_usd) AS total_credit
+                FROM eemp.accounting_journal_lines jl
+                JOIN eemp.accounting_journal_entries je ON je.id = jl.journal_entry_id
+                WHERE jl.tenant_slug = %s AND {where_sql}
+                GROUP BY jl.account_code
+            ) agg ON agg.account_code = a.code
+            WHERE a.tenant_slug = %s
+            ORDER BY a.code ASC;
+            """,
+            [tenant, *agg_params, tenant],
+        )
+        acc_rows = cur.fetchall()
+        cur.execute(
+            f"SELECT COUNT(*) FROM eemp.accounting_journal_entries je WHERE {where_sql};",
+            agg_params,
+        )
+        entry_count = int(cur.fetchone()[0] or 0)
+
+    tb_rows: list[dict[str, Any]] = []
+    grand_dr = _ZERO
+    grand_cr = _ZERO
+    bal_by_code: dict[str, Decimal] = {}
+    assets: list[dict[str, Any]] = []
+    liabilities: list[dict[str, Any]] = []
+    equity_rows: list[dict[str, Any]] = []
+    expenses_rows: list[dict[str, Any]] = []
+    total_assets = _ZERO
+    total_liabilities = _ZERO
+    total_equity_base = _ZERO
+    total_expenses = _ZERO
+    total_revenue = _ZERO
+
+    for r in acc_rows:
+        code, name_en, name_ar, acc_type, normal_side = r[0], r[1], r[2], r[3], r[4]
+        dr = _money(r[5])
+        cr = _money(r[6])
+        bal = (dr - cr) if normal_side == "debit" else (cr - dr)
+        grand_dr += dr
+        grand_cr += cr
+        bal_by_code[code] = bal
+        row_obj = {
+            "code": code,
+            "nameEn": name_en,
+            "nameAr": name_ar,
+            "type": acc_type,
+            "normalSide": normal_side,
+            "totalDebit": _money_float(dr),
+            "totalCredit": _money_float(cr),
+            "balanceUsd": _money_float(bal),
+        }
+        tb_rows.append(row_obj)
+        if acc_type == "asset":
+            assets.append(row_obj)
+            total_assets += bal
+        elif acc_type == "liability":
+            liabilities.append(row_obj)
+            total_liabilities += bal
+        elif acc_type == "equity":
+            equity_rows.append(row_obj)
+            total_equity_base += bal
+        elif acc_type == "revenue":
+            total_revenue += bal
+        elif acc_type == "expense":
+            expenses_rows.append(row_obj)
+            total_expenses += bal
+
+    saas_rev = bal_by_code.get("4010", _ZERO)
+    one_time_rev = bal_by_code.get("4020", _ZERO)
+    net_profit = total_revenue - total_expenses
+    total_equity = total_equity_base + net_profit
+
+    return {
+        "trialBalance": {
+            "rows": tb_rows,
+            "grandDebits": _money_float(grand_dr),
+            "grandCredits": _money_float(grand_cr),
+            "isBalanced": grand_dr == grand_cr,
+            "entryCount": entry_count,
+            "computedOnServer": True,
+            "fromDate": from_date,
+            "toDate": to_date,
+        },
+        "profitAndLoss": {
+            "saasRevenueUsd": _money_float(saas_rev),
+            "oneTimeRevenueUsd": _money_float(one_time_rev),
+            "totalRevenueUsd": _money_float(total_revenue),
+            "expenses": expenses_rows,
+            "totalExpensesUsd": _money_float(total_expenses),
+            "netProfitUsd": _money_float(net_profit),
+            "fromDate": from_date,
+            "toDate": to_date,
+        },
+        "balanceSheet": {
+            "assets": assets,
+            "liabilities": liabilities,
+            "equity": equity_rows,
+            "totalAssetsUsd": _money_float(total_assets),
+            "totalLiabilitiesUsd": _money_float(total_liabilities),
+            "currentPeriodNetIncomeUsd": _money_float(net_profit),
+            "totalEquityUsd": _money_float(total_equity),
+            "liabilitiesAndEquityUsd": _money_float(total_liabilities + total_equity),
+            "isBalanced": total_assets == (total_liabilities + total_equity),
+            "asOfDate": to_date,
+        },
+    }
+
+
 def _load_commerce_snapshot(conn: psycopg.Connection[Any], tenant: str) -> dict[str, Any]:
     _ensure_commerce_accounting_schema(conn, tenant)
+    reports = _compute_sql_financial_reports(conn, tenant)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -3177,6 +3609,9 @@ def _load_commerce_snapshot(conn: psycopg.Connection[Any], tenant: str) -> dict[
         "invoices": invoices,
         "journalEntries": journals,
         "expenses": expenses,
+        "trialBalance": reports["trialBalance"],
+        "profitAndLoss": reports["profitAndLoss"],
+        "balanceSheet": reports["balanceSheet"],
         "updatedAtMs": int(time.time() * 1000),
     }
 
@@ -3210,30 +3645,84 @@ def commerce_snapshot(
         return _load_commerce_snapshot(conn, resolved_tenant)
 
 
+@app.get("/api/commerce/reports/trial-balance")
+def commerce_report_trial_balance(
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    fromDate: str | None = None,
+    toDate: str | None = None,
+):
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
+    with connect_tenant_db(resolved_tenant) as conn:
+        rep = _compute_sql_financial_reports(conn, resolved_tenant, from_date=fromDate, to_date=toDate)
+    return {"tenantSlug": resolved_tenant, **rep["trialBalance"]}
+
+
+@app.get("/api/commerce/reports/pnl")
+def commerce_report_pnl(
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    fromDate: str | None = None,
+    toDate: str | None = None,
+):
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
+    with connect_tenant_db(resolved_tenant) as conn:
+        rep = _compute_sql_financial_reports(conn, resolved_tenant, from_date=fromDate, to_date=toDate)
+    return {"tenantSlug": resolved_tenant, **rep["profitAndLoss"]}
+
+
+@app.get("/api/commerce/reports/balance-sheet")
+def commerce_report_balance_sheet(
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    asOfDate: str | None = None,
+):
+    resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, allow_all=False)
+    _reject_portal_client(request, resolved_tenant)
+    with connect_tenant_db(resolved_tenant) as conn:
+        rep = _compute_sql_financial_reports(conn, resolved_tenant, from_date=None, to_date=asOfDate)
+    return {"tenantSlug": resolved_tenant, **rep["balanceSheet"]}
+
+
 @app.post("/api/commerce/invoices", status_code=201)
 async def commerce_create_invoice(request: Request):
     body = await parse_optional_json(request)
     tenant = _resolve_commerce_tenant(request, body)
+    idem_key = _get_idempotency_key(request, body)
     company = _clean_str(body.get("companyName") or body.get("clientName"), "", 160)
     client_name = _clean_str(body.get("clientName") or company, company, 160)
     if not company:
         return JSONResponse(status_code=400, content={"error": "companyName is required."})
     raw_items = body.get("lineItems") if isinstance(body.get("lineItems"), list) else []
     line_items: list[dict[str, Any]] = []
-    subtotal = 0.0
+    subtotal = _ZERO
     for it in raw_items:
         if not isinstance(it, dict):
             continue
         desc = _clean_str(it.get("description"), "Service", 240)
-        qty = max(1, int(float(it.get("qty") or 1)))
-        unit = max(0.0, round(float(it.get("unitPriceUsd") or 0), 2))
-        line_items.append({"description": desc, "qty": qty, "unitPriceUsd": unit})
-        subtotal = round(subtotal + qty * unit, 2)
-    if not line_items or subtotal <= 0:
+        try:
+            qty_int = max(1, int(Decimal(str(it.get("qty") or 1))))
+        except (InvalidOperation, ValueError, TypeError):
+            qty_int = 1
+        unit = max(_ZERO, _money(it.get("unitPriceUsd")))
+        line_total = (unit * Decimal(qty_int)).quantize(_CENT, rounding=ROUND_HALF_UP)
+        line_items.append({"description": desc, "qty": qty_int, "unitPriceUsd": _money_float(unit)})
+        subtotal = (subtotal + line_total).quantize(_CENT, rounding=ROUND_HALF_UP)
+    if not line_items or subtotal <= _ZERO:
         return JSONResponse(status_code=400, content={"error": "At least one positive line item is required."})
-    tax_rate = max(0.0, min(50.0, round(float(body.get("taxRatePercent") if body.get("taxRatePercent") is not None else 15), 2)))
-    tax_amount = round(subtotal * (tax_rate / 100.0), 2)
-    total = round(subtotal + tax_amount, 2)
+    raw_tax = body.get("taxRatePercent")
+    tax_rate = _money(raw_tax if raw_tax is not None else "15.00", "15.00")
+    if tax_rate < _ZERO:
+        tax_rate = _ZERO
+    elif tax_rate > Decimal("50.00"):
+        tax_rate = Decimal("50.00")
+    tax_amount = (subtotal * tax_rate / Decimal("100")).quantize(_CENT, rounding=ROUND_HALF_UP)
+    total = (subtotal + tax_amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     model = "saas" if str(body.get("engagementModel") or "").lower() == "saas" else "one_time"
     currency = str(body.get("currency") or "USD").upper()
     if currency not in ("USD", "SAR", "AED", "YER"):
@@ -3244,21 +3733,24 @@ async def commerce_create_invoice(request: Request):
     issued_date = now_dt.strftime("%Y-%m-%d")
     due_date = (now_dt + timedelta(days=15)).strftime("%Y-%m-%d")
     inv_id = f"inv_{uuid.uuid4().hex[:14]}"
-    inv_num = f"INV-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
     je_id = f"je_{uuid.uuid4().hex[:14]}"
-    je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
     rev_code = "4010" if model == "saas" else "4020"
 
     with connect_tenant_db(tenant) as conn:
         _ensure_commerce_accounting_schema(conn, tenant)
+        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/invoices")
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
+        inv_num = _next_doc_number(conn, tenant, "INV", now_dt)
+        je_num = _next_doc_number(conn, tenant, "JE", now_dt)
         names = _acc_name_lookup(conn, tenant)
-        je_lines = [
-            {"accountCode": "1100", "accountName": names.get("1100", "Accounts Receivable"), "debitUsd": total, "creditUsd": 0},
-            {"accountCode": rev_code, "accountName": names.get(rev_code, "Revenue"), "debitUsd": 0, "creditUsd": subtotal},
+        je_lines: list[dict[str, Any]] = [
+            {"accountCode": "1100", "accountName": names.get("1100", "Accounts Receivable"), "debitUsd": total, "creditUsd": _ZERO},
+            {"accountCode": rev_code, "accountName": names.get(rev_code, "Revenue"), "debitUsd": _ZERO, "creditUsd": subtotal},
         ]
-        if tax_amount > 0:
+        if tax_amount > _ZERO:
             je_lines.append(
-                {"accountCode": "2100", "accountName": names.get("2100", "VAT / Sales Tax Payable"), "debitUsd": 0, "creditUsd": tax_amount}
+                {"accountCode": "2100", "accountName": names.get("2100", "VAT / Sales Tax Payable"), "debitUsd": _ZERO, "creditUsd": tax_amount}
             )
         with conn.cursor() as cur:
             cur.execute(
@@ -3275,31 +3767,33 @@ async def commerce_create_invoice(request: Request):
                     json.dumps(line_items, ensure_ascii=False), _clean_str(body.get("notes"), "", 400), now_ms,
                 ),
             )
-            cur.execute(
-                """
-                INSERT INTO eemp.accounting_journal_entries (
-                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s);
-                """,
-                (
-                    je_id, tenant, je_num, issued_date,
-                    f"Invoice {inv_num} issued to {company}",
-                    "saas_checkout" if model == "saas" else "one_time_project",
-                    inv_num, json.dumps(je_lines, ensure_ascii=False), now_ms,
-                ),
-            )
-        conn.commit()
+        _insert_journal_entry(
+            conn,
+            tenant,
+            je_id,
+            je_num,
+            issued_date,
+            f"Invoice {inv_num} issued to {company}",
+            "saas_checkout" if model == "saas" else "one_time_project",
+            inv_num,
+            je_lines,
+            now_ms,
+        )
         snap = _load_commerce_snapshot(conn, tenant)
-    inv_obj = next((i for i in snap["invoices"] if i["id"] == inv_id), None)
-    return JSONResponse(status_code=201, content={"ok": True, "invoice": inv_obj, "snapshot": snap})
+        inv_obj = next((i for i in snap["invoices"] if i["id"] == inv_id), None)
+        resp_body = {"ok": True, "invoice": inv_obj, "snapshot": snap}
+        _save_idempotency(conn, tenant, idem_key, "/api/commerce/invoices", 201, resp_body, now_ms)
+        conn.commit()
+    return JSONResponse(status_code=201, content=resp_body)
 
 
 @app.post("/api/commerce/invoices/{invoice_id}/record-payment")
 async def commerce_record_invoice_payment(invoice_id: str, request: Request):
     body = await parse_optional_json(request)
     tenant = _resolve_commerce_tenant(request, body)
-    amount = round(float(body.get("amountUsd") or 0), 2)
-    if amount <= 0:
+    idem_key = _get_idempotency_key(request, body)
+    amount = _money(body.get("amountUsd"))
+    if amount <= _ZERO:
         return JSONResponse(status_code=400, content={"error": "amountUsd must be greater than 0."})
     pay_method = str(body.get("paymentMethod") or "bank_transfer")
     pay_ref = _clean_str(body.get("paymentReference"), f"SET-{int(time.time()) % 1000000}", 80)
@@ -3310,24 +3804,30 @@ async def commerce_record_invoice_payment(invoice_id: str, request: Request):
 
     with connect_tenant_db(tenant) as conn:
         _ensure_commerce_accounting_schema(conn, tenant)
+        cached = _check_idempotency(conn, tenant, idem_key, f"/api/commerce/invoices/{invoice_id}/record-payment")
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT invoice_number, company_name, total_usd, paid_usd
                 FROM eemp.accounting_invoices
-                WHERE tenant_slug = %s AND id = %s LIMIT 1;
+                WHERE tenant_slug = %s AND id = %s
+                FOR UPDATE;
                 """,
                 (tenant, invoice_id),
             )
             row = cur.fetchone()
             if not row:
                 return JSONResponse(status_code=404, content={"error": "Invoice not found in this tenant."})
-            inv_num, company, total_usd, prev_paid = row[0], row[1], float(row[2] or 0), float(row[3] or 0)
-            new_paid = min(total_usd, round(prev_paid + amount, 2))
-            applied = round(new_paid - prev_paid, 2)
-            if applied <= 0:
+            inv_num, company = row[0], row[1]
+            total_usd = _money(row[2])
+            prev_paid = _money(row[3])
+            new_paid = min(total_usd, (prev_paid + amount).quantize(_CENT, rounding=ROUND_HALF_UP))
+            applied = (new_paid - prev_paid).quantize(_CENT, rounding=ROUND_HALF_UP)
+            if applied <= _ZERO:
                 return JSONResponse(status_code=400, content={"error": "Invoice is already paid in full."})
-            next_status = "paid" if new_paid >= total_usd - 0.01 else "partial"
+            next_status = "paid" if new_paid >= total_usd else "partial"
             paid_at = now_ms if next_status == "paid" else None
             cur.execute(
                 """
@@ -3338,38 +3838,43 @@ async def commerce_record_invoice_payment(invoice_id: str, request: Request):
                 """,
                 (new_paid, next_status, pay_method, pay_ref, paid_at, tenant, invoice_id),
             )
-            names = _acc_name_lookup(conn, tenant)
-            je_id = f"je_{uuid.uuid4().hex[:14]}"
-            je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
-            je_lines = [
-                {"accountCode": cash_code, "accountName": names.get(cash_code, "Cash / Clearing"), "debitUsd": applied, "creditUsd": 0},
-                {"accountCode": "1100", "accountName": names.get("1100", "Accounts Receivable"), "debitUsd": 0, "creditUsd": applied},
-            ]
-            cur.execute(
-                """
-                INSERT INTO eemp.accounting_journal_entries (
-                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
-                ) VALUES (%s,%s,%s,%s,%s,'invoice_payment',%s,%s::jsonb,%s);
-                """,
-                (
-                    je_id, tenant, je_num, today,
-                    f"Payment received for {inv_num} ({company}) · Ref {pay_ref}",
-                    inv_num, json.dumps(je_lines, ensure_ascii=False), now_ms,
-                ),
-            )
-        conn.commit()
+        names = _acc_name_lookup(conn, tenant)
+        je_id = f"je_{uuid.uuid4().hex[:14]}"
+        je_num = _next_doc_number(conn, tenant, "JE", now_dt)
+        je_lines = [
+            {"accountCode": cash_code, "accountName": names.get(cash_code, "Cash / Clearing"), "debitUsd": applied, "creditUsd": _ZERO},
+            {"accountCode": "1100", "accountName": names.get("1100", "Accounts Receivable"), "debitUsd": _ZERO, "creditUsd": applied},
+        ]
+        _insert_journal_entry(
+            conn,
+            tenant,
+            je_id,
+            je_num,
+            today,
+            f"Payment received for {inv_num} ({company}) · Ref {pay_ref}",
+            "invoice_payment",
+            inv_num,
+            je_lines,
+            now_ms,
+        )
         snap = _load_commerce_snapshot(conn, tenant)
-    inv_obj = next((i for i in snap["invoices"] if i["id"] == invoice_id), None)
-    return {"ok": True, "invoice": inv_obj, "snapshot": snap}
+        inv_obj = next((i for i in snap["invoices"] if i["id"] == invoice_id), None)
+        resp_body = {"ok": True, "invoice": inv_obj, "snapshot": snap}
+        _save_idempotency(
+            conn, tenant, idem_key, f"/api/commerce/invoices/{invoice_id}/record-payment", 200, resp_body, now_ms
+        )
+        conn.commit()
+    return resp_body
 
 
 @app.post("/api/commerce/expenses", status_code=201)
 async def commerce_create_expense(request: Request):
     body = await parse_optional_json(request)
     tenant = _resolve_commerce_tenant(request, body)
+    idem_key = _get_idempotency_key(request, body)
     vendor = _clean_str(body.get("vendor"), "", 160)
-    amount = round(float(body.get("amountUsd") or 0), 2)
-    if not vendor or amount <= 0:
+    amount = _money(body.get("amountUsd"))
+    if not vendor or amount <= _ZERO:
         return JSONResponse(status_code=400, content={"error": "vendor and positive amountUsd are required."})
     category = str(body.get("category") or "operations")
     if category not in _EXPENSE_CATEGORY_ACCOUNT_MAP:
@@ -3382,16 +3887,19 @@ async def commerce_create_expense(request: Request):
     now_ms = int(now_dt.timestamp() * 1000)
     today = now_dt.strftime("%Y-%m-%d")
     exp_id = f"exp_{uuid.uuid4().hex[:14]}"
-    ref = f"EXP-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
     je_id = f"je_{uuid.uuid4().hex[:14]}"
-    je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
 
     with connect_tenant_db(tenant) as conn:
         _ensure_commerce_accounting_schema(conn, tenant)
+        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/expenses")
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
+        ref = _next_doc_number(conn, tenant, "EXP", now_dt)
+        je_num = _next_doc_number(conn, tenant, "JE", now_dt)
         names = _acc_name_lookup(conn, tenant)
         je_lines = [
-            {"accountCode": acc_code, "accountName": names.get(acc_code, "Operating Expense"), "debitUsd": amount, "creditUsd": 0},
-            {"accountCode": cash_code, "accountName": names.get(cash_code, "Cash"), "debitUsd": 0, "creditUsd": amount},
+            {"accountCode": acc_code, "accountName": names.get(acc_code, "Operating Expense"), "debitUsd": amount, "creditUsd": _ZERO},
+            {"accountCode": cash_code, "accountName": names.get(cash_code, "Cash"), "debitUsd": _ZERO, "creditUsd": amount},
         ]
         with conn.cursor() as cur:
             cur.execute(
@@ -3403,28 +3911,31 @@ async def commerce_create_expense(request: Request):
                 """,
                 (exp_id, tenant, today, vendor, category, acc_code, amount, pay_method, ref, notes, now_ms),
             )
-            cur.execute(
-                """
-                INSERT INTO eemp.accounting_journal_entries (
-                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
-                ) VALUES (%s,%s,%s,%s,%s,'expense',%s,%s::jsonb,%s);
-                """,
-                (
-                    je_id, tenant, je_num, today,
-                    f"Expense: {vendor} ({category})",
-                    ref, json.dumps(je_lines, ensure_ascii=False), now_ms,
-                ),
-            )
-        conn.commit()
+        _insert_journal_entry(
+            conn,
+            tenant,
+            je_id,
+            je_num,
+            today,
+            f"Expense: {vendor} ({category})",
+            "expense",
+            ref,
+            je_lines,
+            now_ms,
+        )
         snap = _load_commerce_snapshot(conn, tenant)
-    exp_obj = next((e for e in snap["expenses"] if e["id"] == exp_id), None)
-    return JSONResponse(status_code=201, content={"ok": True, "expense": exp_obj, "snapshot": snap})
+        exp_obj = next((e for e in snap["expenses"] if e["id"] == exp_id), None)
+        resp_body = {"ok": True, "expense": exp_obj, "snapshot": snap}
+        _save_idempotency(conn, tenant, idem_key, "/api/commerce/expenses", 201, resp_body, now_ms)
+        conn.commit()
+    return JSONResponse(status_code=201, content=resp_body)
 
 
 @app.post("/api/commerce/journal-entries", status_code=201)
 async def commerce_create_journal_entry(request: Request):
     body = await parse_optional_json(request)
     tenant = _resolve_commerce_tenant(request, body)
+    idem_key = _get_idempotency_key(request, body)
     desc = _clean_str(body.get("description"), "", 240)
     raw_lines = body.get("lines") if isinstance(body.get("lines"), list) else []
     if not desc or len(raw_lines) < 2:
@@ -3433,42 +3944,41 @@ async def commerce_create_journal_entry(request: Request):
     now_ms = int(now_dt.timestamp() * 1000)
     today = now_dt.strftime("%Y-%m-%d")
     je_id = f"je_{uuid.uuid4().hex[:14]}"
-    je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
 
     with connect_tenant_db(tenant) as conn:
         _ensure_commerce_accounting_schema(conn, tenant)
+        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/journal-entries")
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
         names = _acc_name_lookup(conn, tenant)
         cleaned_lines: list[dict[str, Any]] = []
-        tot_d = 0.0
-        tot_c = 0.0
+        tot_d = _ZERO
+        tot_c = _ZERO
         for ln in raw_lines:
             if not isinstance(ln, dict):
                 continue
             code = str(ln.get("accountCode") or "").strip()
             if code not in names:
                 return JSONResponse(status_code=400, content={"error": f"Unknown account code: {code}"})
-            d = max(0.0, round(float(ln.get("debitUsd") or 0), 2))
-            c = max(0.0, round(float(ln.get("creditUsd") or 0), 2))
-            if d == 0 and c == 0:
+            d = _money(ln.get("debitUsd"))
+            c = _money(ln.get("creditUsd"))
+            if d < _ZERO or c < _ZERO or (d > _ZERO and c > _ZERO):
+                return JSONResponse(status_code=400, content={"error": f"Invalid debit/credit line for account {code}."})
+            if d == _ZERO and c == _ZERO:
                 continue
-            tot_d = round(tot_d + d, 2)
-            tot_c = round(tot_c + c, 2)
+            tot_d += d
+            tot_c += c
             cleaned_lines.append({"accountCode": code, "accountName": names[code], "debitUsd": d, "creditUsd": c})
-        if len(cleaned_lines) < 2 or abs(tot_d - tot_c) >= 0.01 or tot_d <= 0:
+        if len(cleaned_lines) < 2 or tot_d != tot_c or tot_d <= _ZERO:
             return JSONResponse(status_code=400, content={"error": "Journal entry must be balanced (total debits == total credits > 0)."})
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO eemp.accounting_journal_entries (
-                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
-                ) VALUES (%s,%s,%s,%s,%s,'manual',%s,%s::jsonb,%s);
-                """,
-                (je_id, tenant, je_num, today, desc, je_num, json.dumps(cleaned_lines, ensure_ascii=False), now_ms),
-            )
-        conn.commit()
+        je_num = _next_doc_number(conn, tenant, "JE", now_dt)
+        _insert_journal_entry(conn, tenant, je_id, je_num, today, desc, "manual", je_num, cleaned_lines, now_ms)
         snap = _load_commerce_snapshot(conn, tenant)
-    entry_obj = next((j for j in snap["journalEntries"] if j["id"] == je_id), None)
-    return JSONResponse(status_code=201, content={"ok": True, "entry": entry_obj, "snapshot": snap})
+        entry_obj = next((j for j in snap["journalEntries"] if j["id"] == je_id), None)
+        resp_body = {"ok": True, "entry": entry_obj, "snapshot": snap}
+        _save_idempotency(conn, tenant, idem_key, "/api/commerce/journal-entries", 201, resp_body, now_ms)
+        conn.commit()
+    return JSONResponse(status_code=201, content=resp_body)
 
 
 VALID_COMM_CHANNEL_TYPES = {"email", "whatsapp", "sms", "phone"}

@@ -34,6 +34,14 @@ function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+function makeIdempotencyKey(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  return `${prefix}-${rand}`;
+}
+
 export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
   uiLang,
   snapshot,
@@ -97,8 +105,16 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     })}`;
   };
 
-  // Compute Trial Balance & Account Balances from Double-Entry General Ledger
+  // Prefer server-side SQL Trial Balance (unbounded, exact Decimal) when present; fallback to client calc for legacy snapshots
   const trialBalance = useMemo(() => {
+    if (snapshot.trialBalance && Array.isArray(snapshot.trialBalance.rows) && snapshot.trialBalance.rows.length > 0) {
+      return {
+        rows: snapshot.trialBalance.rows,
+        grandDebits: snapshot.trialBalance.grandDebits,
+        grandCredits: snapshot.trialBalance.grandCredits,
+        isBalanced: snapshot.trialBalance.isBalanced,
+      };
+    }
     const debitMap = new Map<string, number>();
     const creditMap = new Map<string, number>();
 
@@ -130,7 +146,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     const grandDebits = round2(rows.reduce((s, r) => s + r.totalDebit, 0));
     const grandCredits = round2(rows.reduce((s, r) => s + r.totalCredit, 0));
     return { rows, grandDebits, grandCredits, isBalanced: Math.abs(grandDebits - grandCredits) < 0.01 };
-  }, [snapshot.chartOfAccounts, snapshot.journalEntries]);
+  }, [snapshot.trialBalance, snapshot.chartOfAccounts, snapshot.journalEntries]);
 
   const balanceOf = (code: string) =>
     trialBalance.rows.find((r) => r.code === code)?.balanceUsd || 0;
@@ -156,7 +172,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch('/api/commerce/invoices', {
         method: 'POST',
-        headers: reqHeaders,
+        headers: { ...reqHeaders, 'Idempotency-Key': makeIdempotencyKey('inv') },
         body: JSON.stringify({
           tenantSlug,
           companyName: invCompany.trim(),
@@ -194,7 +210,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch(`/api/commerce/invoices/${invoice.id}/record-payment`, {
         method: 'POST',
-        headers: reqHeaders,
+        headers: { ...reqHeaders, 'Idempotency-Key': makeIdempotencyKey(`pay-${invoice.id}`) },
         body: JSON.stringify({
           tenantSlug,
           amountUsd: round2(invoice.totalUsd - invoice.paidUsd),
@@ -226,7 +242,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch('/api/commerce/expenses', {
         method: 'POST',
-        headers: reqHeaders,
+        headers: { ...reqHeaders, 'Idempotency-Key': makeIdempotencyKey('exp') },
         body: JSON.stringify({
           tenantSlug,
           vendor: expVendor.trim(),
@@ -262,7 +278,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch('/api/commerce/journal-entries', {
         method: 'POST',
-        headers: reqHeaders,
+        headers: { ...reqHeaders, 'Idempotency-Key': makeIdempotencyKey('je') },
         body: JSON.stringify({
           tenantSlug,
           description: jeDesc.trim(),

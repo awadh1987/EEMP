@@ -258,6 +258,47 @@ export interface AccountingExpenseRecord {
   createdAtMs: number;
 }
 
+export interface ServerTrialBalanceRow extends ChartOfAccountItem {
+  totalDebit: number;
+  totalCredit: number;
+  balanceUsd: number;
+}
+
+export interface ServerTrialBalanceReport {
+  rows: ServerTrialBalanceRow[];
+  grandDebits: number;
+  grandCredits: number;
+  isBalanced: boolean;
+  entryCount?: number;
+  computedOnServer?: boolean;
+  fromDate?: string | null;
+  toDate?: string | null;
+}
+
+export interface ServerProfitAndLossReport {
+  saasRevenueUsd: number;
+  oneTimeRevenueUsd: number;
+  totalRevenueUsd: number;
+  expenses: ServerTrialBalanceRow[];
+  totalExpensesUsd: number;
+  netProfitUsd: number;
+  fromDate?: string | null;
+  toDate?: string | null;
+}
+
+export interface ServerBalanceSheetReport {
+  assets: ServerTrialBalanceRow[];
+  liabilities: ServerTrialBalanceRow[];
+  equity: ServerTrialBalanceRow[];
+  totalAssetsUsd: number;
+  totalLiabilitiesUsd: number;
+  currentPeriodNetIncomeUsd: number;
+  totalEquityUsd: number;
+  liabilitiesAndEquityUsd: number;
+  isBalanced: boolean;
+  asOfDate?: string | null;
+}
+
 export interface CommerceAndAccountingSnapshot {
   rootDomain: string;
   defaultTaxRatePercent: number;
@@ -269,4 +310,7 @@ export interface CommerceAndAccountingSnapshot {
   journalEntries: AccountingJournalEntry[];
   expenses: AccountingExpenseRecord[];
   chartOfAccounts: ChartOfAccountItem[];
+  trialBalance?: ServerTrialBalanceReport;
+  profitAndLoss?: ServerProfitAndLossReport;
+  balanceSheet?: ServerBalanceSheetReport;
 }
