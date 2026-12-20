@@ -69,9 +69,9 @@ function safeCsvCell(value: string | number): string {
   const trimmed = raw.trimStart();
   const neutralized =
     trimmed.startsWith('=') ||
-    trimmed.startsWith('+') ||
-    trimmed.startsWith('-') ||
-    trimmed.startsWith('@')
+      trimmed.startsWith('+') ||
+      trimmed.startsWith('-') ||
+      trimmed.startsWith('@')
       ? `'${raw}`
       : raw;
   return `"${neutralized.replace(/"/g, '""')}"`;
@@ -275,6 +275,14 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     }
   };
 
+  const extractApiError = (res: Response, data: Record<string, unknown>, fallback: string): string => {
+    const rawMsg =
+      (typeof data?.error === 'string' && data.error.trim()) ||
+      (typeof data?.detail === 'string' && data.detail.trim()) ||
+      '';
+    return rawMsg ? `${rawMsg} (HTTP ${res.status})` : `${fallback} (HTTP ${res.status})`;
+  };
+
   const handleGenerateCardImage = async (key: string, prompt: string, aspectRatio = '16:9') => {
     setLoadingAssetKey(`img:${key}`);
     try {
@@ -283,8 +291,8 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
         headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({ tenantSlug: production.slug, clientId: production.clientId, prompt, aspectRatio, quality: 'standard' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI image generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(res, data, 'AI image generation failed'));
       setAiImages((prev) => ({ ...prev, [key]: data.imageDataUrl }));
       onNotify('success', 'AI campaign visual generated.');
     } catch (err) {
@@ -299,11 +307,17 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-video', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, aspectRatio, durationSec: 6 }),
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
+          prompt,
+          aspectRatio,
+          durationSec: 6,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI video generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(res, data, 'AI video generation failed'));
       setAiVideos((prev) => ({ ...prev, [key]: data.videoDataUrl }));
       onNotify('success', 'AI 6-second promo video generated.');
     } catch (err) {
@@ -319,8 +333,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-voice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           mode: 'single',
           language: lang,
           voice: lang === 'ar' ? 'Charon' : 'Kore',
@@ -328,8 +344,8 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
           text,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI voiceover generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(res, data, 'AI voiceover generation failed'));
       setAiVoices((prev) => ({ ...prev, [voiceKey]: data.audioDataUrl }));
       onNotify('success', `${lang === 'ar' ? 'Arabic' : 'English'} AI voiceover ready.`);
     } catch (err) {
@@ -491,11 +507,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => onChangeViewMode(opt.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    viewMode === opt.id
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${viewMode === opt.id
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
+                    }`}
                 >
                   {opt.label}
                 </button>
@@ -509,11 +524,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('multi')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'multi'
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${activeTab === 'multi'
                 ? 'bg-slate-900 dark:bg-teal-700 text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+              }`}
           >
             <Layers className="w-3.5 h-3.5" />
             <span>
@@ -525,11 +539,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('ads')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'ads'
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${activeTab === 'ads'
                 ? 'bg-slate-900 dark:bg-teal-700 text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+              }`}
           >
             <Megaphone className="w-3.5 h-3.5" />
             <span>
@@ -571,11 +584,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
                     return (
                       <label
                         key={prod.slug}
-                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
-                          checked
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${checked
                             ? 'bg-teal-50/80 dark:bg-teal-950/50 border-teal-300 dark:border-teal-800 text-teal-950 dark:text-teal-100 font-medium'
                             : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
+                          }`}
                       >
                         <input
                           type="checkbox"
@@ -1036,11 +1048,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => toggleAdPlatform(opt.id)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                        active
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${active
                           ? 'bg-teal-700 text-white border-teal-700'
                           : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
+                        }`}
                     >
                       {opt.label}
                     </button>

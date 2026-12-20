@@ -12581,7 +12581,11 @@ def _call_gemini_image(prompt: str, aspect_ratio: str = "1:1", image_data_url: s
             parts.append({"inlineData": {"mimeType": mime_in, "data": b64_data}})
     parts.append({"text": f"{prompt}\nAspect ratio: {aspect_ratio}. Clean commercial art, no embedded text or watermarks."})
 
-    for model_id in ("gemini-2.5-flash-image-preview", "gemini-2.0-flash-exp-image-generation"):
+    for model_id in (
+        "gemini-2.5-flash-image",
+        "gemini-3.1-flash-image-preview",
+        "gemini-3.1-flash-lite-image",
+    ):
         endpoint = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_id}:generateContent?key={api_key}"
@@ -12991,6 +12995,240 @@ async def ai_edit_graphic(request: Request):
         "aspectRatio": aspect_ratio,
         "resolution": res_label,
     }
+
+
+def _render_promo_mp4_from_image(
+    img_bytes: bytes | None,
+    img_ext: str,
+    aspect_ratio: str,
+    duration_sec: int,
+    primary_hex: str,
+) -> bytes:
+    """Synthesizes a browser-playable H.264 MP4 promo reel using ffmpeg with smooth Ken Burns zoom & fades."""
+    import subprocess as _sp
+    import tempfile as _tf
+
+    w, h = (720, 1280) if aspect_ratio == "9:16" else (1280, 720)
+    fps = 24
+    total_frames = max(48, duration_sec * fps)
+    fade_out_start = max(0.5, float(duration_sec) - 0.6)
+    hex_clean = primary_hex.lstrip("#") if _HEX_RE.fullmatch(primary_hex or "") else "0F766E"
+
+    with _tf.TemporaryDirectory(prefix="eemp_vid_") as tmpdir:
+        out_path = os.path.join(tmpdir, "promo.mp4")
+        if img_bytes:
+            in_path = os.path.join(tmpdir, f"keyframe.{img_ext}")
+            with open(in_path, "wb") as fh:
+                fh.write(img_bytes)
+            vf = (
+                f"scale={w*2}:{h*2}:force_original_aspect_ratio=increase,"
+                f"crop={w*2}:{h*2},"
+                f"zoompan=z='min(zoom+0.0012,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={w}x{h}:fps={fps},"
+                f"fade=t=in:st=0:d=0.5,fade=t=out:st={fade_out_start:.2f}:d=0.5"
+            )
+            cmd = [
+                "/usr/bin/ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-loop",
+                "1",
+                "-i",
+                in_path,
+                "-t",
+                str(duration_sec),
+                "-vf",
+                vf,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ]
+        else:
+            vf = f"fade=t=in:st=0:d=0.5,fade=t=out:st={fade_out_start:.2f}:d=0.5"
+            cmd = [
+                "/usr/bin/ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c=0x{hex_clean}:s={w}x{h}:d={duration_sec}:r={fps}",
+                "-vf",
+                vf,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "24",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ]
+        _sp.run(cmd, check=True, timeout=28, capture_output=True)
+        with open(out_path, "rb") as fh:
+            return fh.read()
+
+
+@app.post("/api/ai/generate-video")
+async def ai_generate_video(request: Request):
+    import asyncio as _asyncio
+
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    _resolve_generator_tenant(request, b)
+    prompt = _clean_str(b.get("prompt"), "", 1400)
+    if len(prompt) < 6:
+        return JSONResponse(status_code=400, content={"error": "A descriptive video prompt is required."})
+    aspect_ratio = "9:16" if str(b.get("aspectRatio") or "16:9") == "9:16" else "16:9"
+    try:
+        dur = max(4, min(10, int(round(float(b.get("durationSec") or 6)))))
+    except Exception:
+        dur = 6
+    primary_hex = _extract_hex(prompt, "#0F766E")
+
+    def _build_video() -> tuple[bytes, str]:
+        img_bytes: bytes | None = None
+        img_ext = "png"
+        model_label = "ffmpeg-brand-motion"
+        ai_img = _call_gemini_image(
+            f"Cinematic commercial keyframe still for promo video: {prompt}",
+            aspect_ratio,
+        )
+        if ai_img:
+            data_url, mime, img_model = ai_img
+            if "," in data_url:
+                try:
+                    img_bytes = base64.b64decode(data_url.split(",", 1)[1])
+                    img_ext = "jpg" if "jpeg" in mime or "jpg" in mime else ("webp" if "webp" in mime else "png")
+                    model_label = f"{img_model}+ffmpeg-mp4"
+                except Exception:
+                    img_bytes = None
+        mp4_bytes = _render_promo_mp4_from_image(img_bytes, img_ext, aspect_ratio, dur, primary_hex)
+        return mp4_bytes, model_label
+
+    try:
+        mp4_bytes, model_label = await _asyncio.to_thread(_build_video)
+    except Exception as exc:
+        return JSONResponse(
+            status_code=502,
+            content={"error": f"AI video rendering failed: {exc}"},
+        )
+
+    b64_mp4 = base64.b64encode(mp4_bytes).decode("ascii")
+    return {
+        "videoDataUrl": f"data:video/mp4;base64,{b64_mp4}",
+        "mimeType": "video/mp4",
+        "durationSec": dur,
+        "aspectRatio": aspect_ratio,
+        "model": model_label,
+    }
+
+
+def _pcm_bytes_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1, bits_per_sample: int = 16) -> bytes:
+    import struct as _struct
+
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    data_size = len(pcm_bytes)
+    header = _struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        data_size,
+    )
+    return header + pcm_bytes
+
+
+@app.post("/api/ai/generate-voice")
+async def ai_generate_voice(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    _resolve_generator_tenant(request, b)
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return JSONResponse(status_code=503, content={"error": "GEMINI_API_KEY is not configured on the server."})
+
+    mode = "dialogue" if str(b.get("mode") or "") == "dialogue" else "single"
+    voice = _clean_str(b.get("voice"), "Kore", 32)
+    style = _clean_str(b.get("style"), "Clear, authoritative, warm commercial voiceover", 180)
+    if mode == "dialogue" and isinstance(b.get("turns"), list):
+        lines = []
+        for t in b["turns"][:10]:
+            if isinstance(t, dict) and t.get("text"):
+                lines.append(f"{t.get('speaker') or 'Speaker'}: {str(t['text']).strip()}")
+        script = "\n".join(lines)[:2000]
+    else:
+        script = _clean_str(b.get("text"), "", 2000)
+
+    if len(script) < 4:
+        return JSONResponse(status_code=400, content={"error": "Voiceover text is required."})
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    payload = json.dumps(
+        {
+            "contents": [{"parts": [{"text": f"Speak in this style: {style}\n\n{script}"}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": voice},
+                    }
+                },
+            },
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(endpoint, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=28) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
+        if not inline or not inline.get("data"):
+            return JSONResponse(status_code=502, content={"error": "Neural TTS returned empty audio."})
+        mime = str(inline.get("mimeType") or "audio/L16;codec=pcm;rate=24000")
+        raw_audio = base64.b64decode(inline["data"])
+        if "l16" in mime.lower() or "pcm" in mime.lower():
+            rate_m = re.search(r"rate=(\d+)", mime)
+            rate = int(rate_m.group(1)) if rate_m else 24000
+            wav_bytes = _pcm_bytes_to_wav(raw_audio, sample_rate=rate)
+            b64_out = base64.b64encode(wav_bytes).decode("ascii")
+            return {
+                "audioDataUrl": f"data:audio/wav;base64,{b64_out}",
+                "mimeType": "audio/wav",
+                "model": "gemini-2.5-flash-preview-tts",
+            }
+        return {
+            "audioDataUrl": f"data:{mime};base64,{inline['data']}",
+            "mimeType": mime,
+            "model": "gemini-2.5-flash-preview-tts",
+        }
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"error": f"Voiceover synthesis failed: {exc}"})
 
 
 @app.post("/api/generate-multi-campaign")

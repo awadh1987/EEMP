@@ -324,15 +324,23 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-video', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           prompt,
           aspectRatio: videoRatio,
           durationSec: aiVideoDuration,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI video generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          (typeof data?.error === 'string' && data.error) ||
+          (typeof data?.detail === 'string' && data.detail) ||
+          'AI video generation failed';
+        throw new Error(`${msg} (HTTP ${res.status})`);
+      }
       const filename = `${mediaPackage.productionSlug}-ai-promo-${videoRatio.replace(':', 'x')}-${aiVideoDuration}s.mp4`;
       setAiVideos((prev) => [
         {
@@ -364,8 +372,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-voice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           mode: 'single',
           language: lang,
           voice: lang === 'ar' ? 'Charon' : 'Kore',
@@ -373,8 +383,14 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
           text: script,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI voiceover generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          (typeof data?.error === 'string' && data.error) ||
+          (typeof data?.detail === 'string' && data.detail) ||
+          'AI voiceover generation failed';
+        throw new Error(`${msg} (HTTP ${res.status})`);
+      }
       const filename = `${mediaPackage.productionSlug}-promo-voiceover-${lang}.wav`;
       setAiVoices((prev) => [
         { lang, dataUrl: data.audioDataUrl, filename },
@@ -649,11 +665,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => onChangeViewMode(opt.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    viewMode === opt.id
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${viewMode === opt.id
                       ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
+                    }`}
                 >
                   {opt.label}
                 </button>
@@ -675,8 +690,8 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                 {isGeneratingSpec
                   ? 'Building Kit...'
                   : mediaPackage
-                  ? 'Regenerate Package'
-                  : 'Generate Media Package'}
+                    ? 'Regenerate Package'
+                    : 'Generate Media Package'}
               </span>
             </button>
 
@@ -727,11 +742,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                    active
+                  className={`px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${active
                       ? 'bg-slate-900 dark:bg-teal-700 text-white'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
+                    }`}
                 >
                   {tab.labelEn}{' '}
                   <span className={`font-arabic ${active ? 'text-slate-300' : 'text-slate-400'}`}>
@@ -1008,11 +1022,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                       key={q.id}
                       type="button"
                       onClick={() => setAiImageQuality(q.id)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        aiImageQuality === q.id
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${aiImageQuality === q.id
                           ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
+                        }`}
                     >
                       {q.label}
                     </button>
@@ -1167,11 +1180,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                           type="button"
                           onClick={() => setVideoRatio(r.id)}
                           disabled={isRenderingVideo || isGeneratingAiVideo}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
-                            videoRatio === r.id
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${videoRatio === r.id
                               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                          }`}
+                            }`}
                         >
                           {r.label}
                         </button>
@@ -1444,11 +1456,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                         key={opt.id}
                         type="button"
                         onClick={() => setPublishLang(opt.id)}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
-                          publishLang === opt.id
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${publishLang === opt.id
                             ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                        }`}
+                          }`}
                       >
                         {opt.label}
                       </button>
@@ -1497,14 +1508,12 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                           <button
                             type="button"
                             onClick={() => handleTogglePublished(post.platform)}
-                            className={`inline-flex items-center gap-1 text-xs font-medium ${
-                              publishedAt ? 'text-emerald-700' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
-                            }`}
+                            className={`inline-flex items-center gap-1 text-xs font-medium ${publishedAt ? 'text-emerald-700' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800'
+                              }`}
                           >
                             <CheckCircle2
-                              className={`w-4 h-4 ${
-                                publishedAt ? 'text-emerald-600' : 'text-slate-300'
-                              }`}
+                              className={`w-4 h-4 ${publishedAt ? 'text-emerald-600' : 'text-slate-300'
+                                }`}
                             />
                             <span>{publishedAt ? 'Published' : 'Mark Published'}</span>
                           </button>
