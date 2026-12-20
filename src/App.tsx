@@ -112,6 +112,7 @@ import { syncEempBrowserBrand } from './utils/imageUpload';
 import {
   buildWorkspaceAuthHeaders,
   buildWorkspaceUrls,
+  extractApiErrorMessage,
   parseWorkspaceUrlTarget,
   PUBLIC_WORKSPACE_VIEWS,
   ROOT_PLATFORM_HOSTS,
@@ -2136,11 +2137,17 @@ export default function App() {
       const res = await fetch('/api/inspect-site', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...inspectHeaders },
-        body: JSON.stringify({ url: prod.url }),
+        body: JSON.stringify({ tenantSlug: prod.slug, url: prod.url }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || data.detail || 'Site inspection failed.');
+        const msg = extractApiErrorMessage(data, 'Site inspection failed.', uiLang === 'ar');
+        if (res.status === 402) {
+          setBillingGateMessage(msg);
+          setBillingModalInitialTab('credits');
+          setBillingModalOpen(true);
+        }
+        throw new Error(msg);
       }
       const audit: LiveSiteAudit = data.audit;
       setAuditBySlug((prev) => ({ ...prev, [(prod as WorkProduction).auditKey || prod.slug]: audit }));
@@ -2156,12 +2163,20 @@ export default function App() {
         });
       }
       if (!silent) {
-        showBanner(
-          'success',
-          audit.reachable
-            ? `Live inspection completed for ${prod.nameEn} (HTTP ${audit.httpStatus ?? 200}, ${audit.responseTimeMs ?? 0}ms).`
-            : `Inspection finished: ${prod.url} did not return an HTTP 200 response. Audit findings will highlight accessibility and indexing fixes.`
-        );
+        if (audit.reachable) {
+          showBanner(
+            'success',
+            `Live inspection completed for ${prod.nameEn} (HTTP ${audit.httpStatus ?? 200}, ${audit.responseTimeMs ?? 0}ms).`
+          );
+        } else {
+          const reason = audit.note || `HTTP ${audit.httpStatus ?? 'unreachable'}`;
+          showBanner(
+            'error',
+            uiLang === 'ar'
+              ? `تعذر الوصول إلى ${prod.url}: ${reason}`
+              : `Site inspection could not reach ${prod.url}: ${reason}`
+          );
+        }
       }
       return audit;
     } catch (err) {
@@ -4592,6 +4607,11 @@ export default function App() {
                   setActiveClientId(ADHOC_ID);
                 }}
                 onSavedClient={(c) => setActiveClientId(c.customerId)}
+                onBillingRequired={(msg) => {
+                  setBillingGateMessage(msg);
+                  setBillingModalInitialTab('credits');
+                  setBillingModalOpen(true);
+                }}
                 onNotify={(t, m) => showBanner(t, m)}
               />
             )}
@@ -4720,6 +4740,8 @@ export default function App() {
               productions={accessibleProductions}
               selectedProduction={selectedProduction}
               scopedWorkspaceSlug={!isSuperAdmin ? selectedProduction.slug : undefined}
+              tenantSlug={selectedProduction.slug}
+              authHeaders={workspaceAuthHeaders}
               portalState={scopedPortalState}
               brandsBySlug={brandsBySlug}
               savedPlans={savedPlans}
@@ -4786,6 +4808,7 @@ export default function App() {
               analytics={opsSnapshot.analytics}
               productions={accessibleProductions}
               activeTenantSlug={selectedProduction.slug}
+              authHeaders={workspaceAuthHeaders}
               uiLang={uiLang}
               onRefresh={refreshOpsSnapshot}
               onFeedback={setBrandedFeedback}
@@ -4966,6 +4989,7 @@ export default function App() {
               viewMode={viewMode}
               hideProductionStrip={clientsEnabled}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+              authHeaders={workspaceAuthHeaders}
               uiLang={uiLang}
               onChangeViewMode={handleChangeViewMode}
               onUpdateMultiCampaign={(plan) =>
@@ -5006,6 +5030,7 @@ export default function App() {
               viewMode={viewMode}
               hideProductionStrip={clientsEnabled}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+              authHeaders={workspaceAuthHeaders}
               uiLang={uiLang}
               onUpdateFunnelKit={(kit) =>
                 clientKey
@@ -5060,6 +5085,7 @@ export default function App() {
               snapshot={commerceSnapshot}
               productions={accessibleProductions}
               selectedTenantSlug={selectedProduction.slug}
+              authHeaders={workspaceAuthHeaders}
               onSnapshotUpdated={setCommerceSnapshot}
               onNavigateView={handleConciergeNavigate}
             />

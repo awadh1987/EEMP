@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Building2, ExternalLink, Globe, Loader2, Pencil, Play, Plus, Save, Trash2, UserRound, X } from 'lucide-react';
 import { CAMPAIGN_GOALS } from '../data/productions';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 import type { CampaignGoal, LiveSiteAudit, ProductionProfile } from '../types/marketing';
 
 /** Free-form brief the operator edits (auto-filled from the live-site inspection). */
@@ -189,6 +190,7 @@ export const ClientSwitcherBar: React.FC<{
   onClientsChanged: () => Promise<void> | void;
   onRunAdHoc: (client: WorkspaceClient) => void;
   onSavedClient: (client: WorkspaceClient) => void;
+  onBillingRequired?: (message: string) => void;
   onNotify: (type: 'success' | 'error', msg: string) => void;
 }> = ({
   lang,
@@ -204,6 +206,7 @@ export const ClientSwitcherBar: React.FC<{
   onClientsChanged,
   onRunAdHoc,
   onSavedClient,
+  onBillingRequired,
   onNotify,
 }) => {
   const isAr = lang === 'ar';
@@ -276,7 +279,13 @@ export const ClientSwitcherBar: React.FC<{
         body: JSON.stringify({ tenantSlug, url: full }),
       });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((typeof d.detail === 'string' ? d.detail : d.detail?.error) || d.error || 'Inspection failed');
+      if (!res.ok) {
+        const msg = extractApiErrorMessage(d, isAr ? 'تعذر فحص الموقع.' : 'Site inspection failed.', isAr);
+        if (res.status === 402) {
+          onBillingRequired?.(msg);
+        }
+        throw new Error(msg);
+      }
       const a: LiveSiteAudit = d.audit;
       setAudit(a);
       const host = (() => {
@@ -307,12 +316,20 @@ export const ClientSwitcherBar: React.FC<{
         });
         return next;
       });
-      onNotify(
-        'success',
-        isAr
-          ? `تم فحص الموقع (HTTP ${a.httpStatus ?? '—'}) وتعبئة الملخص تلقائياً — عدّل ما تشاء.`
-          : `Site inspected (HTTP ${a.httpStatus ?? '—'}); brief auto-filled — edit anything.`
-      );
+      if (a.reachable) {
+        onNotify(
+          'success',
+          isAr
+            ? `تم فحص الموقع (HTTP ${a.httpStatus ?? '—'}) وتعبئة الملخص تلقائياً — عدّل ما تشاء.`
+            : `Site inspected (HTTP ${a.httpStatus ?? '—'}); brief auto-filled — edit anything.`
+        );
+      } else {
+        const reason = a.note || (a.httpStatus ? `HTTP ${a.httpStatus}` : isAr ? 'لم يستجب الخادم' : 'Remote host unreachable');
+        onNotify(
+          'error',
+          isAr ? `تعذر الوصول للموقع: ${reason}` : `Site unreachable: ${reason}`
+        );
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Inspection failed');
     } finally {
@@ -380,7 +397,13 @@ export const ClientSwitcherBar: React.FC<{
         }),
       });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(d.detail || d.error || (isEdit ? 'Failed to update client' : 'Failed to save client'));
+      if (!res.ok) {
+        const msg = extractApiErrorMessage(d, isEdit ? 'Failed to update client' : 'Failed to save client', isAr);
+        if (res.status === 402) {
+          onBillingRequired?.(msg);
+        }
+        throw new Error(msg);
+      }
       const saved: WorkspaceClient = { ...d.client, brief: toBrief() };
       storeBrief(tenantSlug, saved.customerId, saved.brief as ClientBrief);
       // keep the free-form brief + inspection in history too (isolated per client_id)
@@ -595,8 +618,9 @@ export const ClientSwitcherBar: React.FC<{
             </button>
           </div>
           {audit && (
-            <p dir="auto" className="text-[11px] text-slate-600 dark:text-slate-300">
+            <p dir="auto" className={`text-[11px] ${audit.reachable ? 'text-slate-600 dark:text-slate-300' : 'text-red-600 dark:text-red-400'}`}>
               HTTP {audit.httpStatus ?? '—'} · {audit.detectedLanguage} · {audit.pageTitle || audit.url}
+              {audit.note ? ` · ${audit.note}` : ''}
               {audit.themeColor && (
                 <span className="inline-flex items-center gap-1 ms-2">
                   <span className="w-3 h-3 rounded border border-slate-300" style={{ backgroundColor: audit.themeColor }} />

@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useActionGuard } from '../hooks/useActionGuard';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 import type { ProductionProfile } from '../types/marketing';
 import type {
   BrandedFeedbackState,
@@ -223,8 +224,8 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
             isEnabled: chEnabled,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || data.detail || 'Failed to save channel.');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Failed to save channel.', isAr));
         onSnapshotUpdated(data.snapshot);
         onFeedback(null);
         onNotify(
@@ -274,8 +275,8 @@ export const CommsWebhookInfraHub: React.FC<CommsWebhookInfraHubProps> = ({
             body: sendBody,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || data.detail || 'Dispatch failed.');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Dispatch failed.', isAr));
         onSnapshotUpdated(data.snapshot);
         setSendRecipient('');
         setSendSubject('');

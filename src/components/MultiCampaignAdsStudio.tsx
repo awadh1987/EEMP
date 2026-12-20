@@ -16,6 +16,7 @@ import { BilingualBlock } from './BilingualBlock';
 import { triggerDownload } from '../utils/manualExport';
 import { triggerDataUrlDownload } from '../utils/packageZip';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
 import type { WorkProduction } from './ClientSwitcherBar';
 import type { TenantBrandIdentity } from '../types/enterpriseStudio';
@@ -47,6 +48,7 @@ interface MultiCampaignAdsStudioProps {
   viewMode: ViewLanguageMode;
   hideProductionStrip?: boolean;
   brandIdentity?: TenantBrandIdentity | null;
+  authHeaders?: Record<string, string>;
   uiLang?: UiLanguage;
   onChangeViewMode: (mode: ViewLanguageMode) => void;
   onUpdateMultiCampaign: (plan: GeneratedMultiCampaignPlan) => void;
@@ -85,6 +87,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   viewMode,
   hideProductionStrip = false,
   brandIdentity = null,
+  authHeaders,
   uiLang,
   onChangeViewMode,
   onUpdateMultiCampaign,
@@ -207,7 +210,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/generate-multi-campaign', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -219,8 +222,8 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
           briefNotes,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Multi-campaign generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Multi-campaign generation failed.', isAr));
       onUpdateMultiCampaign(data.plan);
       onNotify(
         'success',
@@ -245,7 +248,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/generate-ads-kit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -261,8 +264,8 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
           platforms: selectedAdPlatforms,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Paid Ads generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Paid Ads generation failed.', isAr));
       onUpdateAdsKit(data.adsKit);
       onNotify(
         'success',
@@ -276,10 +279,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   };
 
   const extractApiError = (res: Response, data: Record<string, unknown>, fallback: string): string => {
-    const rawMsg =
-      (typeof data?.error === 'string' && data.error.trim()) ||
-      (typeof data?.detail === 'string' && data.detail.trim()) ||
-      '';
+    const rawMsg = extractApiErrorMessage(data, '', isAr);
     return rawMsg ? `${rawMsg} (HTTP ${res.status})` : `${fallback} (HTTP ${res.status})`;
   };
 
@@ -288,7 +288,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({ tenantSlug: production.slug, clientId: production.clientId, prompt, aspectRatio, quality: 'standard' }),
       });
       const data = await res.json().catch(() => ({}));
@@ -307,7 +307,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-video', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -333,7 +333,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-voice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,

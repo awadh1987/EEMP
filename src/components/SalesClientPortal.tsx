@@ -44,11 +44,14 @@ import {
   getBrandPaletteColors,
   triggerTextDownload,
 } from '../utils/brandDocExport';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 interface SalesClientPortalProps {
   productions: ProductionProfile[];
   selectedProduction: ProductionProfile;
   scopedWorkspaceSlug?: string;
+  tenantSlug?: string;
+  authHeaders?: Record<string, string>;
   portalState: SalesClientPortalState;
   brandsBySlug: Record<string, TenantBrandIdentity>;
   savedPlans: SavedMarketingPlan[];
@@ -76,6 +79,8 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
   productions,
   selectedProduction,
   scopedWorkspaceSlug,
+  tenantSlug,
+  authHeaders,
   portalState,
   brandsBySlug,
   savedPlans,
@@ -308,10 +313,12 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
     const tenant = productions.find((p) => p.slug === client.tenantSlug) || selectedProduction;
     setIsGeneratingProposal(true);
     try {
+      const effectiveSlug = tenantSlug || tenant.slug || selectedProduction.slug;
       const res = await fetch('/api/generate-sales-proposal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': effectiveSlug },
         body: JSON.stringify({
+          tenantSlug: effectiveSlug,
           clientCompany: client.companyName,
           tenantNameEn: tenant.nameEn,
           tenantUrl: tenant.url,
@@ -319,8 +326,8 @@ export const SalesClientPortal: React.FC<SalesClientPortalProps> = ({
           retainerUsd: client.monthlyRetainerUsd || 1500,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Proposal generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Proposal generation failed.', isAr));
       const prop = data.proposal;
 
       const newDeliv: ClientDeliverableItem = {

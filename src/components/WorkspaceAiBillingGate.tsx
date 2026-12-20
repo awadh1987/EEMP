@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { UiLanguage } from '../i18n/uiStrings';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 export interface AiPaymentMethod {
   id: string;
@@ -81,6 +82,25 @@ export interface AiUsageLedgerRow {
   createdAt: string | null;
 }
 
+export interface TenantBillingPolicyInfo {
+  tenantSlug: string;
+  billingMode: 'prepaid' | 'postpaid';
+  monthlyCycleAnchor: number;
+  graceDays: number;
+  creditLimitUsd: number;
+  postpaidUnpaidUsd: number;
+  billingStatus: 'active' | 'grace' | 'suspended';
+  billingDueAt: string | null;
+  graceDeadlineAt: string | null;
+  billingLockedAt: string | null;
+  billingLockReason: string;
+  freeClientQuota: number;
+  freeStarterClientId: string;
+  freeStarterAuditsUsed: number;
+  freeStarterPlansUsed: number;
+  activeClientsCount?: number;
+}
+
 interface WorkspaceAiBillingSnapshot {
   workspaceSlug: string;
   creditUnitPriceUsd: number;
@@ -93,6 +113,7 @@ interface WorkspaceAiBillingSnapshot {
     isUnlocked: boolean;
     aiGenerationEnabled: boolean;
   };
+  billingPolicy?: TenantBillingPolicyInfo;
   topupPacks: Array<{
     id: string;
     nameEn: string;
@@ -124,6 +145,7 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
   const isAr = uiLang === 'ar';
   const [snapshot, setSnapshot] = useState<WorkspaceAiBillingSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [selectedMethod, setSelectedMethod] = useState<string>('bank_transfer');
   const [selectedPackId, setSelectedPackId] = useState<string>('pack_500');
@@ -139,21 +161,32 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
   const loadBilling = useCallback(async () => {
     if (!workspaceSlug || workspaceSlug === 'eemp') return;
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceSlug)}/ai-billing`, {
-        headers: { ...(authHeaders || {}) },
+        headers: { ...(authHeaders || {}), 'X-Tenant-Slug': workspaceSlug },
         cache: 'no-store',
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = (await res.json()) as WorkspaceAiBillingSnapshot;
-        setSnapshot(data);
+        setSnapshot(data as WorkspaceAiBillingSnapshot);
+      } else {
+        setLoadError(
+          extractApiErrorMessage(
+            data,
+            isAr ? `تعذر تحميل حالة رصيد الذكاء الاصطناعي (HTTP ${res.status}).` : `Unable to load AI billing status (HTTP ${res.status}).`,
+            isAr
+          )
+        );
       }
     } catch {
-      // keep existing UI state gracefully
+      setLoadError(
+        isAr ? 'تعذر الاتصال بالخادم للتحقق من حالة رصيد الذكاء الاصطناعي.' : 'Network error checking AI billing status.'
+      );
     } finally {
       setLoading(false);
     }
-  }, [workspaceSlug, authHeaders]);
+  }, [workspaceSlug, authHeaders, isAr]);
 
   useEffect(() => {
     void loadBilling();
@@ -163,13 +196,26 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
     return null;
   }
 
-  const isUnlocked = Boolean(snapshot?.balance?.aiGenerationEnabled);
+  const policy = snapshot?.billingPolicy;
+  const billingMode = policy?.billingMode || 'prepaid';
+  const billingStatus = policy?.billingStatus || 'active';
+  const creditLimitUsd = policy?.creditLimitUsd ?? 0;
+  const postpaidUnpaidUsd = policy?.postpaidUnpaidUsd ?? 0;
+  const freeClientQuota = policy?.freeClientQuota ?? 1;
+  const activeClientsCount = policy?.activeClientsCount ?? 0;
+  const isSuspended = billingStatus === 'suspended';
+  const isGrace = billingStatus === 'grace';
+  const isUnlocked =
+    !isSuspended &&
+    (billingMode === 'postpaid'
+      ? creditLimitUsd > postpaidUnpaidUsd
+      : Boolean(snapshot?.balance?.aiGenerationEnabled));
   const availCredits = snapshot?.balance?.availableCredits ?? 0;
   const reservedCredits = snapshot?.balance?.reservedCredits ?? 0;
-  const showFullGate = !isUnlocked || !compactWhenUnlocked || expanded;
+  const showFullGate = !isUnlocked || isGrace || isSuspended || !compactWhenUnlocked || expanded;
 
   const handleCopy = (key: string, value: string) => {
-    navigator.clipboard?.writeText(value).catch(() => {});
+    navigator.clipboard?.writeText(value).catch(() => { });
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
   };
@@ -221,7 +267,7 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.detail || data.error || 'Submission failed');
+        throw new Error(extractApiErrorMessage(data, 'Submission failed', isAr));
       }
       setReferenceCode('');
       setNotes('');
@@ -250,41 +296,112 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
   return (
     <section
       data-testid="workspace-ai-billing-gate"
-      className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-all ${
-        isUnlocked
-          ? 'bg-white dark:bg-slate-900 border-teal-200 dark:border-teal-800/80 shadow-xs'
-          : 'bg-amber-50/90 dark:bg-amber-950/30 border-2 border-amber-400/80 dark:border-amber-600/70 shadow-md'
-      }`}
+      className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-all ${isUnlocked
+        ? 'bg-white dark:bg-slate-900 border-teal-200 dark:border-teal-800/80 shadow-xs'
+        : 'bg-amber-50/90 dark:bg-amber-950/30 border-2 border-amber-400/80 dark:border-amber-600/70 shadow-md'
+        }`}
     >
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+        >
+          <span className="flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {loadError}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadBilling()}
+            className="underline font-semibold shrink-0"
+          >
+            {isAr ? 'إعادة المحاولة' : 'Retry'}
+          </button>
+        </div>
+      )}
+      {isSuspended && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-900 dark:text-rose-100 space-y-1"
+        >
+          <p className="font-bold flex items-center gap-1.5">
+            <Lock className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            {isAr
+              ? `الحساب موقوف مؤقتاً (Suspended) — ${policy?.billingLockReason || 'تجاوز فترة السماح الشهرية'}`
+              : `Account Suspended — ${policy?.billingLockReason || 'Monthly balance overdue past grace period'}`}
+          </p>
+          <p className="text-rose-700 dark:text-rose-200/90">
+            {isAr
+              ? `الرصيد المستحق: $${postpaidUnpaidUsd.toFixed(2)}. العرض للقراءة فقط والتصدير وإرسال إيصال الدفع متاحة دائماً، وسيتم فك الإيقاف تلقائياً فور اعتماد السداد.`
+              : `Unpaid balance: $${postpaidUnpaidUsd.toFixed(2)}. Read-only views, existing exports, and payment proof submission remain unlocked — verified settlement auto-unlocks your workspace.`}
+          </p>
+        </div>
+      )}
+      {isGrace && !isSuspended && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-100/70 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <p className="font-bold flex items-center gap-1.5">
+            <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            {isAr
+              ? `فترة السماح الشهرية نشطة (${policy?.graceDays ?? 7} أيام) — المستحق $${postpaidUnpaidUsd.toFixed(2)}`
+              : `Monthly Grace Period Active (${policy?.graceDays ?? 7} days) — Unpaid $${postpaidUnpaidUsd.toFixed(2)}`}
+          </p>
+          <p className="text-amber-800 dark:text-amber-200/90 mt-0.5">
+            {isAr
+              ? `تاريخ الاستحقاق: ${policy?.billingDueAt ? policy.billingDueAt.slice(0, 10) : '—'} · نهاية السماح: ${policy?.graceDeadlineAt ? policy.graceDeadlineAt.slice(0, 10) : '—'}. سدّد قبل نهاية فترة السماح لتجنب الإيقاف التلقائي.`
+              : `Due date: ${policy?.billingDueAt ? policy.billingDueAt.slice(0, 10) : '—'} · Grace ends: ${policy?.graceDeadlineAt ? policy.graceDeadlineAt.slice(0, 10) : '—'}. Settle before the deadline to avoid automatic suspension.`}
+          </p>
+        </div>
+      )}
       {/* Top Bar: Lock / Balance Status */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-              isUnlocked
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isSuspended
+              ? 'bg-rose-600 text-white'
+              : isUnlocked
                 ? 'bg-teal-600 text-white'
                 : 'bg-amber-500 text-slate-950'
-            }`}
+              }`}
           >
             {isUnlocked ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                {isUnlocked
+                {isSuspended
                   ? isAr
-                    ? `بوابة رصيد AI-API مفعّلة · ${workspaceLabel}`
-                    : `Prepaid AI-API Credits Active · ${workspaceLabel}`
-                  : isAr
-                  ? `أدوات توليد AI-API مقفلة — يلزم شحن الرصيد المسبق (${workspaceLabel})`
-                  : `AI-API Generation Locked — Prepaid Credits Required (${workspaceLabel})`}
+                    ? `بوابة AI-API موقوفة مؤقتاً · ${workspaceLabel}`
+                    : `AI-API Billing Suspended · ${workspaceLabel}`
+                  : isUnlocked
+                    ? isAr
+                      ? `${billingMode === 'postpaid' ? 'فوترة AI-API الآجلة مفعّلة' : 'بوابة رصيد AI-API مفعّلة'} · ${workspaceLabel}`
+                      : `${billingMode === 'postpaid' ? 'Postpaid AI-API Billing Active' : 'Prepaid AI-API Credits Active'} · ${workspaceLabel}`
+                    : isAr
+                      ? `أدوات توليد AI-API مقفلة — يلزم شحن الرصيد المسبق (${workspaceLabel})`
+                      : `AI-API Generation Locked — Prepaid Credits Required (${workspaceLabel})`}
               </h3>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                {billingMode === 'postpaid'
+                  ? isAr
+                    ? `آجل · حد $${creditLimitUsd.toFixed(2)} · مستحق $${postpaidUnpaidUsd.toFixed(2)}`
+                    : `Postpaid · Limit $${creditLimitUsd.toFixed(2)} · Unpaid $${postpaidUnpaidUsd.toFixed(2)}`
+                  : isAr
+                    ? 'دفع مسبق (Prepaid)'
+                    : 'Prepaid Mode'}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200">
+                {isAr
+                  ? `عميل البداية المجاني: ${activeClientsCount}/${freeClientQuota} · فحص ${policy?.freeStarterAuditsUsed ?? 0}/1 · خطة ${policy?.freeStarterPlansUsed ?? 0}/1`
+                  : `Free Starter Client: ${activeClientsCount}/${freeClientQuota} · Audit ${policy?.freeStarterAuditsUsed ?? 0}/1 · Plan ${policy?.freeStarterPlansUsed ?? 0}/1`}
+              </span>
               <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                  isUnlocked
-                    ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
-                    : 'bg-amber-200 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100'
-                }`}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${isUnlocked
+                  ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-amber-200 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100'
+                  }`}
               >
                 <Sparkles className="w-3 h-3" />
                 <span>
@@ -299,8 +416,8 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
                   ? 'يتم حجز الرصيد تلقائياً قبل كل عملية AI-API واسترداده بالكامل عند الفشل (Reserve & Refund).'
                   : 'Credits are atomically reserved before AI-API calls, settled on success, and refunded automatically on failure.'
                 : isAr
-                ? 'لبدء استخدام أدوات التوليد (فحص المواقع، الخطط، الجرافيك، فيديو 15 ثانية، الصوت)، سدّد عبر وسائل دفع EEMP وارفع إيصال السداد لاعتماده من الإدارة.'
-                : 'To unlock AI generation tools (URL audits, plans, graphics, 15s reels, audio), pay via EEMP payment methods and upload your proof for Admin approval.'}
+                  ? 'لبدء استخدام أدوات التوليد (فحص المواقع، الخطط، الجرافيك، فيديو 15 ثانية، الصوت)، سدّد عبر وسائل دفع EEMP وارفع إيصال السداد لاعتماده من الإدارة.'
+                  : 'To unlock AI generation tools (URL audits, plans, graphics, 15s reels, audio), pay via EEMP payment methods and upload your proof for Admin approval.'}
             </p>
           </div>
         </div>
@@ -328,8 +445,8 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
                     ? 'إخفاء الشحن والأسعار'
                     : 'Hide Top-Up & Pricing'
                   : isAr
-                  ? 'شحن رصيد / جدول الأسعار'
-                  : 'Top-Up & 3-Way Pricing'}
+                    ? 'شحن رصيد / جدول الأسعار'
+                    : 'Top-Up & 3-Way Pricing'}
               </span>
             </button>
           )}
@@ -354,11 +471,10 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
                       key={pm.id}
                       type="button"
                       onClick={() => setSelectedMethod(pm.id)}
-                      className={`w-full text-start p-3 rounded-xl border transition-all ${
-                        active
-                          ? 'bg-teal-50/90 dark:bg-teal-950/50 border-teal-500 ring-1 ring-teal-500'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                      }`}
+                      className={`w-full text-start p-3 rounded-xl border transition-all ${active
+                        ? 'bg-teal-50/90 dark:bg-teal-950/50 border-teal-500 ring-1 ring-teal-500'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                        }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-slate-900 dark:text-white">
@@ -496,11 +612,10 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
 
               {feedback && (
                 <div
-                  className={`p-2.5 rounded-lg text-xs flex items-start gap-2 ${
-                    feedback.ok
-                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
-                      : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
-                  }`}
+                  className={`p-2.5 rounded-lg text-xs flex items-start gap-2 ${feedback.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
+                    : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
+                    }`}
                 >
                   {feedback.ok ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />}
                   <span>{feedback.text}</span>
@@ -519,8 +634,8 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
                       ? 'جاري إرسال الإيصال...'
                       : 'Submitting Proof...'
                     : isAr
-                    ? 'إرسال إثبات الدفع للمراجعة والاعتماد'
-                    : 'Submit Payment Proof for EEMP Review'}
+                      ? 'إرسال إثبات الدفع للمراجعة والاعتماد'
+                      : 'Submit Payment Proof for EEMP Review'}
                 </span>
               </button>
             </form>
@@ -602,13 +717,12 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
                       )}
                     </div>
                     <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                        sub.status === 'approved'
-                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
-                          : sub.status === 'rejected'
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${sub.status === 'approved'
+                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
+                        : sub.status === 'rejected'
                           ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
                           : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200'
-                      }`}
+                        }`}
                     >
                       {sub.status === 'approved' ? (
                         <CheckCircle2 className="w-3 h-3" />
@@ -621,8 +735,8 @@ export const WorkspaceAiBillingGate: React.FC<WorkspaceAiBillingGateProps> = ({
                         {sub.status === 'approved'
                           ? isAr ? 'معتمد' : 'Approved'
                           : sub.status === 'rejected'
-                          ? isAr ? 'مرفوض' : 'Rejected'
-                          : isAr ? 'قيد المراجعة' : 'Pending Review'}
+                            ? isAr ? 'مرفوض' : 'Rejected'
+                            : isAr ? 'قيد المراجعة' : 'Pending Review'}
                       </span>
                     </span>
                   </div>

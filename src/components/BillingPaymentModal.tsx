@@ -20,6 +20,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 import type { UiLanguage } from '../i18n/uiStrings';
 import type { PortalRegisteredUser } from '../types/enterpriseStudio';
 
@@ -68,6 +69,23 @@ interface TenantBillingState {
   paygSpentUsd: number;
   paygCreditsBalance: number;
   paygRatePerCreditUsd: number;
+  billingPolicy?: {
+    billingMode: 'prepaid' | 'postpaid';
+    monthlyCycleAnchor: number;
+    graceDays: number;
+    creditLimitUsd: number;
+    postpaidUnpaidUsd: number;
+    billingStatus: 'active' | 'grace' | 'suspended';
+    billingDueAt?: string | null;
+    graceDeadlineAt?: string | null;
+    billingLockedAt?: string | null;
+    billingLockReason?: string;
+    freeClientQuota: number;
+    freeStarterClientId?: string;
+    freeStarterAuditsUsed?: number;
+    freeStarterPlansUsed?: number;
+    activeClientsCount?: number;
+  };
 }
 
 interface CreditCostMeta {
@@ -395,9 +413,9 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           paygMonthlyCapUsd: numericCap,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onNotify('error', data?.error || data?.detail || 'Could not update PAYG settings.');
+        onNotify('error', extractApiErrorMessage(data, 'Could not update PAYG settings.', isAr));
         return;
       }
       if (data?.billing) setBilling(data.billing);
@@ -437,9 +455,9 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           notes: topupNotes.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onNotify('error', data?.error || data?.detail || 'Top-up failed.');
+        onNotify('error', extractApiErrorMessage(data, 'Top-up failed.', isAr));
         return;
       }
       if (data?.billing) setBilling(data.billing);
@@ -491,9 +509,9 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           notes: paymentNotes.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onNotify('error', data?.error || data?.detail || 'Payment submission failed.');
+        onNotify('error', extractApiErrorMessage(data, 'Payment submission failed.', isAr));
         return;
       }
       if (data?.billing) setBilling(data.billing);
@@ -553,9 +571,9 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           notes: clientNotes.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onNotify('error', data?.error || data?.detail || 'Failed to submit client payment.');
+        onNotify('error', extractApiErrorMessage(data, 'Failed to submit client payment.', isAr));
         return;
       }
       if (data?.payment) setClientPayments((prev) => [data.payment, ...prev]);
@@ -815,6 +833,44 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
 
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1">
+          {billing?.billingPolicy && !isClientOnly && (
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full font-bold bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-slate-100">
+                  {billing.billingPolicy.billingMode === 'postpaid'
+                    ? isAr
+                      ? `النظام: دفع آجل (حد $${billing.billingPolicy.creditLimitUsd.toFixed(2)} · مستحق $${billing.billingPolicy.postpaidUnpaidUsd.toFixed(2)})`
+                      : `Mode: Postpaid (Limit $${billing.billingPolicy.creditLimitUsd.toFixed(2)} · Unpaid $${billing.billingPolicy.postpaidUnpaidUsd.toFixed(2)})`
+                    : isAr
+                    ? 'النظام: دفع مسبق (Prepaid)'
+                    : 'Mode: Prepaid'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full font-semibold bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200">
+                  {isAr
+                    ? `عميل البداية المجاني: ${billing.billingPolicy.activeClientsCount ?? 0}/${billing.billingPolicy.freeClientQuota}`
+                    : `Free Starter Client Quota: ${billing.billingPolicy.activeClientsCount ?? 0}/${billing.billingPolicy.freeClientQuota}`}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full font-bold ${
+                    billing.billingPolicy.billingStatus === 'suspended'
+                      ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-200'
+                      : billing.billingPolicy.billingStatus === 'grace'
+                      ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200'
+                      : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200'
+                  }`}
+                >
+                  {isAr
+                    ? `حالة الفوترة: ${billing.billingPolicy.billingStatus}`
+                    : `Billing Status: ${billing.billingPolicy.billingStatus}`}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                {isAr
+                  ? `يوم الدورة الشهرية: ${billing.billingPolicy.monthlyCycleAnchor} · فترة السماح: ${billing.billingPolicy.graceDays} أيام${billing.billingPolicy.billingDueAt ? ` · الاستحقاق: ${billing.billingPolicy.billingDueAt.slice(0, 10)}` : ''}`
+                  : `Cycle Anchor: Day ${billing.billingPolicy.monthlyCycleAnchor} · Grace: ${billing.billingPolicy.graceDays}d${billing.billingPolicy.billingDueAt ? ` · Due: ${billing.billingPolicy.billingDueAt.slice(0, 10)}` : ''}`}
+              </div>
+            </div>
+          )}
           {activeTab === 'credits' && !isClientOnly ? (
             <div className="space-y-6">
               {/* Credits Overview KPIs */}

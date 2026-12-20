@@ -19,6 +19,7 @@ import type {
   GovernanceAuditLogItem,
   YearEndClosingPreview,
 } from '../types/enterpriseOps';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 export interface AccountingPanelBaseProps {
   isAr: boolean;
@@ -56,7 +57,7 @@ export const BalanceSheetCashFlowPanel: React.FC<AccountingPanelBaseProps> = ({
       const res = await fetch(url, { headers: reqHeaders });
       if (!res.ok) {
         const errData = await res.json().catch(() => null);
-        throw new Error((errData && (errData.detail || errData.error)) || `HTTP ${res.status}`);
+        throw new Error(extractApiErrorMessage(errData, `HTTP ${res.status}`, isAr));
       }
       const text = await res.text();
       const blob = new Blob([text], {
@@ -258,7 +259,7 @@ export const ApBankReconciliationPanel: React.FC<AccountingPanelBaseProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Bill creation failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Bill creation failed', isAr));
       setVendor('');
       await loadAll();
       onStatus({ type: 'ok', text: isAr ? `تم تسجيل فاتورة المورد ${data.bill.billNumber}.` : `Logged AP vendor bill ${data.bill.billNumber}.` });
@@ -279,7 +280,7 @@ export const ApBankReconciliationPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, amountUsd: remainingUsd, paymentMethod: 'bank_transfer' }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Bill payment failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Bill payment failed', isAr));
       await loadAll();
       onStatus({ type: 'ok', text: isAr ? `تم سداد فاتورة المورد ${data.billNumber}.` : `Paid vendor bill ${data.billNumber}.` });
     } catch (err) {
@@ -301,7 +302,7 @@ export const ApBankReconciliationPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, accountCode: bankAcc, description: stmtDesc.trim(), amountUsd: stmtAmt }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Statement import failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Statement import failed', isAr));
       setStmtDesc('');
       setStmtAmt(0);
       await loadAll();
@@ -323,7 +324,7 @@ export const ApBankReconciliationPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, journalLineId }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Match failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Match failed', isAr));
       await loadAll();
       onStatus({ type: 'ok', text: isAr ? 'تمت مطابقة كشف الحساب مع سطر القيد.' : `Matched statement to journal line #${journalLineId}.` });
     } catch (err) {
@@ -539,7 +540,7 @@ export const MultiCurrencyFxPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, currency: ccy, rateToUsd: rateVal, effectiveDate: effDate }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Unable to save FX rate');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Unable to save FX rate', isAr));
       await loadFx();
       onStatus({ type: 'ok', text: isAr ? `تم حفظ سعر صرف ${ccy} بتاريخ ${effDate}.` : `Saved ${ccy} FX rate (${rateVal}) for ${effDate}.` });
     } catch (err) {
@@ -681,7 +682,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, periodYm, status: periodStatus }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Period update failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Period update failed', isAr));
       await loadGov();
       onStatus({ type: 'ok', text: isAr ? `تم تحديث حالة الفترة ${periodYm} إلى ${periodStatus}.` : `Updated period ${periodYm} to ${periodStatus}.` });
     } catch (err) {
@@ -699,7 +700,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         headers: reqHeaders,
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Preview failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Preview failed', isAr));
       setPreview(data as YearEndClosingPreview);
     } catch (err) {
       onStatus({ type: 'err', text: err instanceof Error ? err.message : 'Preview error' });
@@ -718,7 +719,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, fiscalYear: fy, lockYear: true }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Year-end closing failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Year-end closing failed', isAr));
       if (data.snapshot) onSnapshotUpdated(data.snapshot);
       await loadGov();
       onStatus({ type: 'ok', text: isAr ? `تم إقفال السنة المالية ${fy} وترحيل الصافي إلى 3010.` : `Closed FY-${fy} into Retained Earnings (3010).` });
@@ -741,7 +742,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, amountUsd: recAmt }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Recognition failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Recognition failed', isAr));
       if (data.snapshot) onSnapshotUpdated(data.snapshot);
       setRecAmt(0);
       await loadGov();
@@ -763,7 +764,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Approval failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Approval failed', isAr));
       if (data.snapshot) onSnapshotUpdated(data.snapshot);
       await loadGov();
       onStatus({ type: 'ok', text: isAr ? 'تم اعتماد القيد وترحيله.' : 'Journal entry approved and posted.' });
@@ -784,7 +785,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, reason: 'Operator controlled reversal' }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || data.error || 'Reversal failed');
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Reversal failed', isAr));
       if (data.snapshot) onSnapshotUpdated(data.snapshot);
       await loadGov();
       onStatus({ type: 'ok', text: isAr ? 'تم إنشاء قيد عكسي معتمد.' : 'Posted controlled reversal entry.' });

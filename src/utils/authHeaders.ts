@@ -386,3 +386,37 @@ export function buildWorkspaceAuthHeaders(
 
   return {};
 }
+
+/**
+ * Safely extract a human-readable error message from any FastAPI / Express error JSON
+ * (handling both string `detail` and structured object `detail` like HTTP 402 credit gates),
+ * never returning `"[object Object]"`.
+ */
+export function extractApiErrorMessage(
+  data: unknown,
+  fallback: string,
+  isAr = false
+): string {
+  if (!data || typeof data !== 'object') return fallback;
+  const obj = data as Record<string, unknown>;
+  const detail = obj.detail;
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim();
+  }
+  if (detail && typeof detail === 'object') {
+    const d = detail as Record<string, unknown>;
+    const localized = isAr
+      ? d.messageAr || d.messageEn || d.error || d.message
+      : d.messageEn || d.messageAr || d.error || d.message;
+    if (typeof localized === 'string' && localized.trim()) {
+      return localized.trim();
+    }
+  }
+  if (typeof obj.error === 'string' && obj.error.trim()) {
+    return obj.error.trim();
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) {
+    return obj.message.trim();
+  }
+  return fallback;
+}

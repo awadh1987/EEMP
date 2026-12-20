@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Clock,
@@ -19,11 +19,13 @@ import type { ProductionProfile } from '../types/marketing';
 import type { BrandedFeedbackState } from '../types/platformOps';
 import type { AiAnalyticsReport, VisitorAnalyticsSummary } from '../types/opsSuite';
 import { useActionGuard } from '../hooks/useActionGuard';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 interface VisitorAnalyticsHubProps {
   analytics: VisitorAnalyticsSummary;
   productions: ProductionProfile[];
   activeTenantSlug: string;
+  authHeaders?: Record<string, string>;
   uiLang: UiLanguage;
   onRefresh: (tenantSlug: string, rangeDays: number) => Promise<void>;
   onFeedback: (state: BrandedFeedbackState | null) => void;
@@ -40,6 +42,7 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
   analytics,
   productions,
   activeTenantSlug,
+  authHeaders,
   uiLang,
   onRefresh,
   onFeedback,
@@ -48,9 +51,15 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
   const isAr = uiLang === 'ar';
   const { isBusy, runGuarded } = useActionGuard();
 
-  const [scope, setScope] = useState<string>('all');
+  const initialScope = activeTenantSlug && activeTenantSlug !== '_platform' ? activeTenantSlug : 'all';
+  const [scope, setScope] = useState<string>(initialScope);
   const [rangeDays, setRangeDays] = useState<number>(30);
   const [aiReport, setAiReport] = useState<AiAnalyticsReport | null>(null);
+
+  useEffect(() => {
+    const nextScope = activeTenantSlug && activeTenantSlug !== '_platform' ? activeTenantSlug : 'all';
+    setScope(nextScope);
+  }, [activeTenantSlug]);
 
   const scopeLabel = useMemo(() => {
     if (scope === 'all') return isAr ? 'منصة EEMP وجميع المنشآت' : 'All EEMP Platform & Tenants';
@@ -83,13 +92,14 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
         detailAr: `تحليل حركة الزوار ومعدلات التحويل لنطاق ${scopeLabel}...`,
       });
       try {
+        const effectiveSlug = scope && scope !== 'all' ? scope : (activeTenantSlug || 'eemp');
         const res = await fetch('/api/ops/analytics/ai-report', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': effectiveSlug },
           body: JSON.stringify({ tenantSlug: scope, rangeDays }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Report generation failed.');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Report generation failed.', isAr));
         setAiReport(data.report as AiAnalyticsReport);
         onNotify(
           'success',

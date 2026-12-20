@@ -35,6 +35,7 @@ import type {
 import type { WorkspaceViewId } from './WorkspaceLauncherNav';
 import { useActionGuard } from '../hooks/useActionGuard';
 import { exportE2eExecutiveExcel, exportE2eExecutivePdf } from '../utils/e2eExecutiveExport';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 interface EndToEndMarketingSuiteProps {
   uiLang: UiLanguage;
@@ -159,10 +160,7 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   );
 
   const extractApiError = (res: Response, data: Record<string, unknown>, fallback: string): string => {
-    const raw =
-      (typeof data?.error === 'string' && data.error.trim()) ||
-      (typeof data?.detail === 'string' && data.detail.trim()) ||
-      '';
+    const raw = extractApiErrorMessage(data, '', isAr);
     return raw ? `${raw} (HTTP ${res.status})` : `${fallback} (HTTP ${res.status})`;
   };
 

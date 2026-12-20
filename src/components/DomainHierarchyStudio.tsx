@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -20,12 +20,14 @@ import type {
   DomainNodeRole,
 } from '../types/enterpriseOps';
 import type { UiLanguage } from '../i18n/uiStrings';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 interface DomainHierarchyStudioProps {
   uiLang: UiLanguage;
   snapshot: CommerceAndAccountingSnapshot;
   productions: ProductionProfile[];
   selectedTenantSlug: string;
+  authHeaders?: Record<string, string>;
   onSnapshotUpdated: (next: CommerceAndAccountingSnapshot) => void;
   onNavigateView: (target: ConciergeActionTarget) => void;
 }
@@ -46,10 +48,20 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
   snapshot,
   productions,
   selectedTenantSlug,
+  authHeaders,
   onSnapshotUpdated,
   onNavigateView,
 }) => {
   const isAr = uiLang === 'ar';
+  const activeSlug = selectedTenantSlug || 'eemp';
+  const domainReqHeaders = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(authHeaders || {}),
+      'X-Tenant-Slug': activeSlug,
+    }),
+    [authHeaders, activeSlug]
+  );
   const [selectedNodeId, setSelectedNodeId] = useState<string>(
     snapshot.domains[0]?.id || 'dom_platform_root'
   );
@@ -64,6 +76,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
   const [newRole, setNewRole] = useState<DomainNodeRole>('custom_domain');
   const [newTenantSlug, setNewTenantSlug] = useState<string>(selectedTenantSlug || '');
   const [addingDomain, setAddingDomain] = useState(false);
+
+  useEffect(() => {
+    setNewTenantSlug(selectedTenantSlug || '');
+  }, [selectedTenantSlug]);
 
   // Live DNS verification & copy feedback
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
@@ -121,11 +137,11 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
     try {
       const res = await fetch('/api/commerce/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rootDomain: rootDomainInput.trim().toLowerCase() }),
+        headers: domainReqHeaders,
+        body: JSON.stringify({ tenantSlug: activeSlug, rootDomain: rootDomainInput.trim().toLowerCase() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to update root domain.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Failed to update root domain.', isAr));
       onSnapshotUpdated(data);
       setFeedback({
         type: 'ok',
@@ -146,15 +162,15 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
     try {
       const res = await fetch('/api/commerce/domains/provision-tenant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...domainReqHeaders, 'X-Tenant-Slug': prod.slug },
         body: JSON.stringify({
           tenantSlug: prod.slug,
           tenantNameEn: prod.nameEn,
           tenantNameAr: prod.nameAr,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Provisioning failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Provisioning failed.', isAr));
       onSnapshotUpdated(data.snapshot);
       setFeedback({
         type: 'ok',
@@ -180,7 +196,7 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
         : rootNode;
       const res = await fetch('/api/commerce/domains', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...domainReqHeaders, 'X-Tenant-Slug': newTenantSlug || activeSlug },
         body: JSON.stringify({
           hostname: newHostname.trim().toLowerCase(),
           labelEn: newLabelEn.trim() || newHostname.trim(),
@@ -190,8 +206,8 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
           parentId: parentNode?.id || rootNode?.id || null,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unable to add domain.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Unable to add domain.', isAr));
       onSnapshotUpdated(data.snapshot);
       setSelectedNodeId(data.node.id);
       setNewHostname('');
@@ -214,9 +230,12 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
     setVerifyingId(node.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/commerce/domains/${node.id}/verify`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Verification failed.');
+      const res = await fetch(`/api/commerce/domains/${node.id}/verify`, {
+        method: 'POST',
+        headers: { ...(authHeaders || {}), 'X-Tenant-Slug': node.tenantSlug || activeSlug },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Verification failed.', isAr));
       onSnapshotUpdated(data.snapshot);
       setLastDnsOutput({
         hostname: node.hostname,
@@ -234,9 +253,12 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
     if (node.role === 'platform_root') return;
     setFeedback(null);
     try {
-      const res = await fetch(`/api/commerce/domains/${node.id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Delete failed.');
+      const res = await fetch(`/api/commerce/domains/${node.id}`, {
+        method: 'DELETE',
+        headers: { ...(authHeaders || {}), 'X-Tenant-Slug': node.tenantSlug || activeSlug },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Delete failed.', isAr));
       onSnapshotUpdated(data.snapshot);
       if (selectedNodeId === node.id) {
         setSelectedNodeId(data.snapshot.domains[0]?.id || '');
@@ -335,11 +357,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
 
         {feedback && (
           <div
-            className={`px-3.5 py-2.5 rounded-lg text-xs border ${
-              feedback.type === 'ok'
-                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
-                : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
-            }`}
+            className={`px-3.5 py-2.5 rounded-lg text-xs border ${feedback.type === 'ok'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+              }`}
           >
             {feedback.text}
           </div>
@@ -459,22 +480,20 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
             <button
               type="button"
               onClick={() => setFilterScope('all')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                filterScope === 'all'
-                  ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${filterScope === 'all'
+                ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
             >
               {isAr ? 'الهيكل الكامل' : 'Full Hierarchy'}
             </button>
             <button
               type="button"
               onClick={() => setFilterScope('platform')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                filterScope === 'platform'
-                  ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${filterScope === 'platform'
+                ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
             >
               {isAr ? 'خدمات EEMP الأساسية' : 'EEMP Core Services'}
             </button>
@@ -483,11 +502,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                 key={slug}
                 type="button"
                 onClick={() => setFilterScope(slug)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                  filterScope === slug
-                    ? 'bg-slate-900 dark:bg-teal-700 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                }`}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors ${filterScope === slug
+                  ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
               >
                 {slug}
               </button>
@@ -500,20 +518,18 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedNodeId(rootNode.id)}
-                className={`w-full text-start p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-3 ${
-                  selectedNode?.id === rootNode.id
-                    ? 'bg-slate-900 dark:bg-teal-900/40 text-white dark:text-slate-50 border-slate-900 dark:border-teal-600'
-                    : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 hover:border-teal-600/50'
-                }`}
+                className={`w-full text-start p-3.5 rounded-xl border transition-colors flex items-center justify-between gap-3 ${selectedNode?.id === rootNode.id
+                  ? 'bg-slate-900 dark:bg-teal-900/40 text-white dark:text-slate-50 border-slate-900 dark:border-teal-600'
+                  : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-800 hover:border-teal-600/50'
+                  }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <Globe className="w-4 h-4 shrink-0 text-teal-500" />
                   <div className="min-w-0">
                     <p className="text-sm font-bold font-mono truncate">{rootNode.hostname}</p>
                     <p
-                      className={`text-xs truncate ${
-                        selectedNode?.id === rootNode.id ? 'text-slate-300' : 'text-slate-500'
-                      }`}
+                      className={`text-xs truncate ${selectedNode?.id === rootNode.id ? 'text-slate-300' : 'text-slate-500'
+                        }`}
                     >
                       {isAr ? rootNode.labelAr : rootNode.labelEn}
                     </p>
@@ -533,11 +549,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                       key={node.id}
                       type="button"
                       onClick={() => setSelectedNodeId(node.id)}
-                      className={`w-full text-start px-3.5 py-2.5 rounded-lg border transition-colors flex items-center justify-between gap-3 ${
-                        selected
-                          ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-600 text-slate-900 dark:text-slate-50'
-                          : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                      }`}
+                      className={`w-full text-start px-3.5 py-2.5 rounded-lg border transition-colors flex items-center justify-between gap-3 ${selected
+                        ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-600 text-slate-900 dark:text-slate-50'
+                        : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
                     >
                       <div className="min-w-0">
                         <p className="text-xs font-semibold font-mono text-slate-900 dark:text-slate-100 truncate">
@@ -581,11 +596,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedNodeId(tenantRoot.id)}
-                    className={`w-full text-start px-3.5 py-2.5 rounded-lg border transition-colors flex items-center justify-between gap-3 ${
-                      selectedNode?.id === tenantRoot.id
-                        ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-600'
-                        : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-teal-600/50'
-                    }`}
+                    className={`w-full text-start px-3.5 py-2.5 rounded-lg border transition-colors flex items-center justify-between gap-3 ${selectedNode?.id === tenantRoot.id
+                      ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-600'
+                      : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-teal-600/50'
+                      }`}
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-bold font-mono text-slate-900 dark:text-slate-100 truncate">
@@ -609,11 +623,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                           key={child.id}
                           type="button"
                           onClick={() => setSelectedNodeId(child.id)}
-                          className={`w-full text-start px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-3 ${
-                            selected
-                              ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-600'
-                              : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                          }`}
+                          className={`w-full text-start px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-3 ${selected
+                            ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-600'
+                            : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                            }`}
                         >
                           <div className="min-w-0">
                             <p className="text-xs font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
@@ -627,24 +640,23 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                                   ? 'نطاق مخصص'
                                   : 'Custom Apex/Sub'
                                 : isAr
-                                ? 'مُدار بواسطة EEMP'
-                                : 'EEMP Managed'}
+                                  ? 'مُدار بواسطة EEMP'
+                                  : 'EEMP Managed'}
                             </p>
                           </div>
                           <span
-                            className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                              child.sslStatus === 'active'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                            }`}
+                            className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${child.sslStatus === 'active'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                              }`}
                           >
                             {child.sslStatus === 'active'
                               ? isAr
                                 ? 'SSL نشط'
                                 : 'Active'
                               : isAr
-                              ? 'بانتظار DNS'
-                              : 'Pending DNS'}
+                                ? 'بانتظار DNS'
+                                : 'Pending DNS'}
                           </span>
                         </button>
                       );
@@ -695,8 +707,8 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                         ? 'مفعّل (TLS 1.3)'
                         : 'Active (TLS 1.3)'
                       : isAr
-                      ? 'بانتظار تحقق DNS'
-                      : 'Pending DNS'}
+                        ? 'بانتظار تحقق DNS'
+                        : 'Pending DNS'}
                   </span>
                 </p>
               </div>
@@ -745,11 +757,10 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                         {rec.type} · {rec.host}
                       </span>
                       <span
-                        className={`text-[11px] font-medium ${
-                          rec.verified
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
+                        className={`text-[11px] font-medium ${rec.verified
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                          }`}
                       >
                         {rec.verified ? (isAr ? 'موثّق' : 'Verified') : isAr ? 'قيد الانتظار' : 'Pending'}
                       </span>
@@ -781,9 +792,8 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
               <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
                 <p className="font-semibold flex items-center gap-1.5 text-slate-900 dark:text-slate-100">
                   <CheckCircle2
-                    className={`w-4 h-4 ${
-                      lastDnsOutput.verified ? 'text-emerald-600' : 'text-amber-600'
-                    }`}
+                    className={`w-4 h-4 ${lastDnsOutput.verified ? 'text-emerald-600' : 'text-amber-600'
+                      }`}
                   />
                   <span>
                     {lastDnsOutput.verified
@@ -791,8 +801,8 @@ export const DomainHierarchyStudio: React.FC<DomainHierarchyStudioProps> = ({
                         ? 'تم التحقق بنجاح وتفعيل SSL'
                         : 'DNS Verified & SSL Active'
                       : isAr
-                      ? 'لم يتم رصد سجلات DNS العامة بعد'
-                      : 'Public DNS propagation not detected yet'}
+                        ? 'لم يتم رصد سجلات DNS العامة بعد'
+                        : 'Public DNS propagation not detected yet'}
                   </span>
                 </p>
                 {lastDnsOutput.records.length > 0 && (

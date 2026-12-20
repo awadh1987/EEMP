@@ -812,10 +812,10 @@ export const AiConciergeHub: React.FC<AiConciergeHubProps> = ({
     normalizedSlug && !['eemp', 'platform', '_platform', 'default'].includes(normalizedSlug)
   );
   const fallbackAgencyAr = isAgencyProvider
-    ? (tenantName || (normalizedSlug === 'auslob' ? 'أسلوب ميديا' : tenantSlug || 'الوكالة'))
+    ? (tenantName || tenantSlug || 'الوكالة')
     : 'EEMP';
   const fallbackAgencyEn = isAgencyProvider
-    ? (tenantName || (normalizedSlug === 'auslob' ? 'Asulob Media' : tenantSlug || 'Agency'))
+    ? (tenantName || tenantSlug || 'Agency')
     : 'EEMP';
   const [agencyIdentity, setAgencyIdentity] = useState<{ ar: string; en: string }>({
     ar: fallbackAgencyAr,

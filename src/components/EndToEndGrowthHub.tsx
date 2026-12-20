@@ -17,6 +17,7 @@ import {
 import { BilingualBlock } from './BilingualBlock';
 import { buildLandingPageHtml, buildLeadsCsv, triggerDownload } from '../utils/manualExport';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
 import type { WorkProduction } from './ClientSwitcherBar';
 import type { TenantBrandIdentity } from '../types/enterpriseStudio';
@@ -48,6 +49,7 @@ interface EndToEndGrowthHubProps {
   viewMode: ViewLanguageMode;
   hideProductionStrip?: boolean;
   brandIdentity?: TenantBrandIdentity | null;
+  authHeaders?: Record<string, string>;
   uiLang?: UiLanguage;
   onUpdateFunnelKit: (kit: GeneratedFunnelKit) => void;
   onSaveLeads: (leads: MarketingLead[]) => void;
@@ -73,6 +75,7 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
   viewMode,
   hideProductionStrip = false,
   brandIdentity = null,
+  authHeaders,
   uiLang,
   onUpdateFunnelKit,
   onSaveLeads,
@@ -143,7 +146,7 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
 
       const res = await fetch('/api/generate-funnel-kit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -157,8 +160,8 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
           campaignOffer,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Funnel generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Funnel generation failed.', isAr));
       onUpdateFunnelKit(data.funnelKit);
       onNotify(
         'success',
@@ -300,33 +303,31 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
               role="tablist"
               className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0"
             >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === 'funnel'}
-              onClick={() => setHubTab('funnel')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                hubTab === 'funnel'
+              <button
+                type="button"
+                role="tab"
+                aria-selected={hubTab === 'funnel'}
+                onClick={() => setHubTab('funnel')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${hubTab === 'funnel'
                   ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              Landing Page &amp; Drip Sequence
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === 'crm'}
-              onClick={() => setHubTab('crm')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
-                hubTab === 'crm'
+                  }`}
+              >
+                Landing Page &amp; Drip Sequence
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={hubTab === 'crm'}
+                onClick={() => setHubTab('crm')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${hubTab === 'crm'
                   ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <span>Lead &amp; Deal CRM</span>
-              <span className="font-mono-tabular opacity-75">({leads.length})</span>
-            </button>
+                  }`}
+              >
+                <span>Lead &amp; Deal CRM</span>
+                <span className="font-mono-tabular opacity-75">({leads.length})</span>
+              </button>
             </div>
           </div>
         </div>
@@ -368,8 +369,8 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
                   {isGeneratingFunnel
                     ? 'Building Funnel Kit...'
                     : funnelKit
-                    ? 'Regenerate Funnel & Drip Kit'
-                    : 'Generate Landing Page & Drip Kit'}
+                      ? 'Regenerate Funnel & Drip Kit'
+                      : 'Generate Landing Page & Drip Kit'}
                 </span>
               </button>
             </div>
@@ -548,8 +549,8 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
                               viewMode === 'ar'
                                 ? step.bodyAr
                                 : viewMode === 'en'
-                                ? step.bodyEn
-                                : `${step.bodyAr}\n\n${step.bodyEn}`
+                                  ? step.bodyEn
+                                  : `${step.bodyAr}\n\n${step.bodyEn}`
                             )
                           }
                           className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-300"
