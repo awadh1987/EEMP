@@ -1560,7 +1560,7 @@ function AppContent() {
         selectedProduction?.sectorAr ||
         `مساحة عمل ${agencyNameAr}`,
       customLogoDataUrl: matchingBrand?.logoDataUrl || '',
-      logoStyle: matchingBrand?.logoDataUrl ? 'custom_image' : activeBrandSettings.logoStyle,
+      logoStyle: matchingBrand?.logoDataUrl ? 'custom_image' : 'monogram_square',
       primaryColorHex: matchingBrand?.primaryColor || '#0f766e',
       secondaryColorHex: matchingBrand?.accentColor || '#0f172a',
       supportEmail: matchingBrand?.email || '',

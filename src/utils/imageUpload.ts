@@ -69,6 +69,9 @@ export function isSafeImageDataUrl(value: string | undefined | null): boolean {
   if (/^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     return true;
   }
+  if (/^data:image\/svg\+xml,(?:%[0-9a-fA-F]{2}|[^<>'"])+$/.test(trimmed)) {
+    return true;
+  }
   if (/^https:\/\/[^\s<>'"]{3,500}$/i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
@@ -84,34 +87,144 @@ export function isSafeImageDataUrl(value: string | undefined | null): boolean {
   return false;
 }
 
-export function syncEempBrowserBrand(brand: EempBrandSettings, uiLang: 'en' | 'ar'): void {
+let faviconSyncSeq = 0;
+
+function detectImageMimeType(src: string): string {
+  const trimmed = src.trim();
+  const dataMatch = trimmed.match(/^data:(image\/(?:png|jpeg|webp|svg\+xml))/i);
+  if (dataMatch) {
+    return dataMatch[1].toLowerCase();
+  }
   try {
-    const name = uiLang === 'ar' ? brand.brandNameAr : brand.brandNameEn;
-    const code = brand.shortCode?.trim() || 'EEMP';
-    document.title = `${name} (${code}) — ${uiLang === 'ar' ? brand.taglineAr : brand.taglineEn}`;
+    const pathname = new URL(trimmed).pathname.toLowerCase();
+    if (pathname.endsWith('.svg')) return 'image/svg+xml';
+    if (pathname.endsWith('.jpg') || pathname.endsWith('.jpeg')) return 'image/jpeg';
+    if (pathname.endsWith('.webp')) return 'image/webp';
+  } catch {
+    // ignore URL parse errors
+  }
+  return 'image/png';
+}
 
-    const link =
-      (document.querySelector('link[rel="icon"]') as HTMLLinkElement | null) ||
-      (() => {
-        const el = document.createElement('link');
-        el.rel = 'icon';
-        document.head.appendChild(el);
-        return el;
-      })();
+function buildMonogramFaviconDataUrl(code: string, primaryColorHex: string): string {
+  const safePrimary = /^#[0-9a-fA-F]{6}$/.test(primaryColorHex)
+    ? primaryColorHex
+    : '#0f766e';
+  const safeCode = code.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'EEMP';
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='${safePrimary}'/><text x='50%' y='54%' dominant-baseline='middle' text-anchor='middle' fill='#ffffff' font-family='system-ui,sans-serif' font-weight='800' font-size='22' letter-spacing='-1'>${safeCode}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
 
-    if (brand.logoStyle === 'custom_image' && isSafeImageDataUrl(brand.customLogoDataUrl)) {
-      link.type = 'image/png';
-      link.href = brand.customLogoDataUrl;
-      return;
+function applyHeadIconLinks(href: string, mimeType: string): void {
+  const head = document.head;
+  if (!head) return;
+
+  // Remove all existing icon links (including static sizes="1024x1024" /og-marketing-ye.png and /favicon.svg)
+  // so Chrome and Safari never prefer a stale platform icon over the active tenant's logo.
+  const existing = head.querySelectorAll(
+    'link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
+  );
+  existing.forEach((node) => node.parentNode?.removeChild(node));
+
+  const rels = ['icon', 'shortcut icon', 'apple-touch-icon'] as const;
+  for (const rel of rels) {
+    const link = document.createElement('link');
+    link.rel = rel;
+    if (rel !== 'apple-touch-icon') {
+      link.type = mimeType;
     }
+    link.href = href;
+    head.appendChild(link);
+  }
+}
+
+function rasterizeIconToPng64(src: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      if (/^https:\/\//i.test(src)) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 64;
+          canvas.height = 64;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          const w = img.naturalWidth || 64;
+          const h = img.naturalHeight || 64;
+          const scale = Math.min(64 / w, 64 / h);
+          const dw = Math.max(1, Math.round(w * scale));
+          const dh = Math.max(1, Math.round(h * scale));
+          const dx = Math.floor((64 - dw) / 2);
+          const dy = Math.floor((64 - dh) / 2);
+          ctx.clearRect(0, 0, 64, 64);
+          ctx.drawImage(img, dx, dy, dw, dh);
+          resolve(canvas.toDataURL('image/png'));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = src;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function syncEempBrowserBrand(
+  brand: EempBrandSettings & { logoUrl?: string; logoDataUrl?: string },
+  uiLang: 'en' | 'ar'
+): void {
+  try {
+    const seq = ++faviconSyncSeq;
+    const name = uiLang === 'ar' ? brand.brandNameAr || brand.brandNameEn : brand.brandNameEn || brand.brandNameAr;
+    const code = brand.shortCode?.trim() || 'EEMP';
+    const tagline = uiLang === 'ar' ? brand.taglineAr || brand.taglineEn : brand.taglineEn || brand.taglineAr;
+    document.title = tagline ? `${name} (${code}) — ${tagline}` : `${name} (${code})`;
 
     const safePrimary = /^#[0-9a-fA-F]{6}$/.test(brand.primaryColorHex)
       ? brand.primaryColorHex
       : '#0f766e';
-    const safeCode = code.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4) || 'EEMP';
-    const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='${safePrimary}'/><text x='50%' y='54%' dominant-baseline='middle' text-anchor='middle' fill='#ffffff' font-family='system-ui,sans-serif' font-weight='800' font-size='22' letter-spacing='-1'>${safeCode}</text></svg>`;
-    link.type = 'image/svg+xml';
-    link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', safePrimary);
+    }
+
+    const monogramDataUrl = buildMonogramFaviconDataUrl(code, safePrimary);
+    const logoCandidate = (
+      brand.customLogoDataUrl ||
+      brand.logoDataUrl ||
+      brand.logoUrl ||
+      ''
+    ).trim();
+
+    if (logoCandidate && isSafeImageDataUrl(logoCandidate)) {
+      const mime = detectImageMimeType(logoCandidate);
+      applyHeadIconLinks(logoCandidate, mime);
+
+      // Non-blocking 64x64 canvas rasterization fallback for SVG data URLs and remote https:// logos
+      const needsRasterCheck = mime === 'image/svg+xml' || /^https:\/\//i.test(logoCandidate);
+      if (needsRasterCheck) {
+        void rasterizeIconToPng64(logoCandidate).then((pngDataUrl) => {
+          if (seq !== faviconSyncSeq) return;
+          if (pngDataUrl) {
+            applyHeadIconLinks(pngDataUrl, 'image/png');
+          } else if (/^https:\/\//i.test(logoCandidate)) {
+            // Remote logo failed to load — fall back to tenant-colored monogram SVG (never /favicon.svg)
+            applyHeadIconLinks(monogramDataUrl, 'image/svg+xml');
+          }
+        });
+      }
+      return;
+    }
+
+    applyHeadIconLinks(monogramDataUrl, 'image/svg+xml');
   } catch {
     // Non-blocking browser tab sync
   }
