@@ -5,6 +5,7 @@ import {
   Download,
   FileSpreadsheet,
   Globe,
+  Lock,
   Monitor,
   RefreshCw,
   Sparkles,
@@ -19,12 +20,14 @@ import type { ProductionProfile } from '../types/marketing';
 import type { BrandedFeedbackState } from '../types/platformOps';
 import type { AiAnalyticsReport, VisitorAnalyticsSummary } from '../types/opsSuite';
 import { useActionGuard } from '../hooks/useActionGuard';
-import { extractApiErrorMessage } from '../utils/authHeaders';
+import { extractApiErrorMessage, resolveTenantScopePolicy } from '../utils/authHeaders';
 
 interface VisitorAnalyticsHubProps {
   analytics: VisitorAnalyticsSummary;
   productions: ProductionProfile[];
   activeTenantSlug: string;
+  isolatedAgencySlug?: string | null;
+  isSuperAdmin?: boolean;
   authHeaders?: Record<string, string>;
   uiLang: UiLanguage;
   onRefresh: (tenantSlug: string, rangeDays: number) => Promise<void>;
@@ -42,6 +45,8 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
   analytics,
   productions,
   activeTenantSlug,
+  isolatedAgencySlug = null,
+  isSuperAdmin = false,
   authHeaders,
   uiLang,
   onRefresh,
@@ -51,22 +56,53 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
   const isAr = uiLang === 'ar';
   const { isBusy, runGuarded } = useActionGuard();
 
-  const initialScope = activeTenantSlug && activeTenantSlug !== '_platform' ? activeTenantSlug : 'all';
+  const scopePolicy = useMemo(
+    () =>
+      resolveTenantScopePolicy({
+        isolatedAgencySlug,
+        isSuperAdmin,
+        activeTenantSlug,
+      }),
+    [isolatedAgencySlug, isSuperAdmin, activeTenantSlug]
+  );
+
+  const scopedProductions = useMemo(() => {
+    if (scopePolicy.canSwitchTenants) return productions;
+    return productions.filter((p) => p.slug === scopePolicy.lockedSlug);
+  }, [productions, scopePolicy]);
+
+  const initialScope = scopePolicy.lockedSlug
+    ? scopePolicy.lockedSlug
+    : activeTenantSlug && activeTenantSlug !== '_platform'
+    ? activeTenantSlug
+    : 'all';
   const [scope, setScope] = useState<string>(initialScope);
   const [rangeDays, setRangeDays] = useState<number>(30);
   const [aiReport, setAiReport] = useState<AiAnalyticsReport | null>(null);
 
   useEffect(() => {
+    if (!scopePolicy.canSwitchTenants && scopePolicy.lockedSlug) {
+      setScope(scopePolicy.lockedSlug);
+      return;
+    }
     const nextScope = activeTenantSlug && activeTenantSlug !== '_platform' ? activeTenantSlug : 'all';
     setScope(nextScope);
-  }, [activeTenantSlug]);
+  }, [activeTenantSlug, scopePolicy.canSwitchTenants, scopePolicy.lockedSlug]);
+
+  const effectiveScope = scopePolicy.canSwitchTenants
+    ? scope
+    : scopePolicy.lockedSlug || activeTenantSlug || 'eemp';
 
   const scopeLabel = useMemo(() => {
-    if (scope === 'all') return isAr ? 'منصة EEMP وجميع المنشآت' : 'All EEMP Platform & Tenants';
-    if (scope === '_platform') return isAr ? 'منصة EEMP الرئيسية' : 'EEMP Platform Core';
-    const found = productions.find((p) => p.slug === scope);
-    return found ? (isAr ? found.nameAr : found.nameEn) : scope;
-  }, [scope, productions, isAr]);
+    if (scopePolicy.canSwitchTenants && effectiveScope === 'all') {
+      return isAr ? 'منصة EEMP وجميع المنشآت' : 'All EEMP Platform & Tenants';
+    }
+    if (scopePolicy.canSwitchTenants && effectiveScope === '_platform') {
+      return isAr ? 'منصة EEMP الرئيسية' : 'EEMP Platform Core';
+    }
+    const found = scopedProductions.find((p) => p.slug === effectiveScope);
+    return found ? (isAr ? found.nameAr : found.nameEn) : effectiveScope;
+  }, [effectiveScope, scopedProductions, scopePolicy.canSwitchTenants, isAr]);
 
   const maxDailyViews = useMemo(
     () => Math.max(1, ...analytics.dailySeries.map((d) => d.views)),
@@ -74,10 +110,13 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
   );
 
   const handleScopeOrRangeChange = async (nextScope: string, nextDays: number) => {
-    setScope(nextScope);
+    const resolvedScope = scopePolicy.canSwitchTenants
+      ? nextScope
+      : scopePolicy.lockedSlug || activeTenantSlug || 'eemp';
+    setScope(resolvedScope);
     setRangeDays(nextDays);
     await runGuarded('analytics_refresh', async () => {
-      await onRefresh(nextScope, nextDays);
+      await onRefresh(resolvedScope, nextDays);
     });
   };
 
@@ -271,28 +310,40 @@ export const VisitorAnalyticsHub: React.FC<VisitorAnalyticsHubProps> = ({
         {/* Scope & Time Window Filter Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={scope}
-              onChange={(e) => void handleScopeOrRangeChange(e.target.value, rangeDays)}
-              aria-label={isAr ? 'نطاق المنشأة' : 'Tenant scope'}
-              className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
-            >
-              <option value="all">{isAr ? 'كل المنصة والمنشآت' : 'All EEMP & Tenants'}</option>
-              <option value="_platform">{isAr ? 'منصة EEMP الرئيسية فقط' : 'EEMP Platform Core Only'}</option>
-              {productions.map((p) => (
-                <option key={p.slug} value={p.slug}>
-                  {isAr ? p.nameAr : p.nameEn}
-                </option>
-              ))}
-            </select>
-            {activeTenantSlug && scope !== activeTenantSlug && (
-              <button
-                type="button"
-                onClick={() => void handleScopeOrRangeChange(activeTenantSlug, rangeDays)}
-                className="px-3 py-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+            {scopePolicy.canSwitchTenants ? (
+              <>
+                <select
+                  value={scope}
+                  onChange={(e) => void handleScopeOrRangeChange(e.target.value, rangeDays)}
+                  aria-label={isAr ? 'نطاق المنشأة' : 'Tenant scope'}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                >
+                  <option value="all">{isAr ? 'كل المنصة والمنشآت' : 'All EEMP & Tenants'}</option>
+                  <option value="_platform">{isAr ? 'منصة EEMP الرئيسية فقط' : 'EEMP Platform Core Only'}</option>
+                  {scopedProductions.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {isAr ? p.nameAr : p.nameEn}
+                    </option>
+                  ))}
+                </select>
+                {activeTenantSlug && scope !== activeTenantSlug && (
+                  <button
+                    type="button"
+                    onClick={() => void handleScopeOrRangeChange(activeTenantSlug, rangeDays)}
+                    className="px-3 py-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline whitespace-nowrap"
+                  >
+                    {isAr ? `التركيز على المنشأة النشطة (${activeTenantSlug})` : `Focus Active Tenant (${activeTenantSlug})`}
+                  </button>
+                )}
+              </>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg"
+                title={isAr ? 'نطاق المنشأة المعزول' : 'Isolated tenant scope'}
               >
-                {isAr ? `التركيز على المنشأة النشطة (${activeTenantSlug})` : `Focus Active Tenant (${activeTenantSlug})`}
-              </button>
+                <Lock className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>{scopeLabel}</span>
+              </span>
             )}
           </div>
 

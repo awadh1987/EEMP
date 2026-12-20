@@ -456,3 +456,51 @@ export function formatBilling402Context(
   const prefix = parts.length > 0 ? `[${parts.join(' · ')}] ` : '';
   return `${prefix}${baseMsg}`;
 }
+
+/**
+ * Returns true only on EEMP root platform hosts (marketing-ye.online,
+ * www.marketing-ye.online, eemp.marketing-ye.online, and localhost/127.0.0.1).
+ * Any tenant subdomain (e.g. auslob.marketing-ye.online) or custom domain returns false.
+ */
+export function isEempRootPlatformHost(hostname?: string): boolean {
+  const h = normalizeHost(
+    hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
+  );
+  if (!h) return true;
+  return ROOT_PLATFORM_HOSTS.has(h) || h === 'eemp.marketing-ye.online';
+}
+
+export interface TenantScopePolicy {
+  /** True only on EEMP root hosts for authenticated super_admin sessions with no isolatedAgencySlug */
+  canSwitchTenants: boolean;
+  /** Non-null when the UI must be strictly locked to a single tenant slug */
+  lockedSlug: string | null;
+}
+
+/**
+ * Enforces strict tenant-host isolation for scope/tenant selectors:
+ * - On tenant subdomains / custom domains / isolatedAgencySlug / non-super_admin sessions:
+ *   locks scope strictly to the active tenant slug and forbids `_platform` or cross-tenant switching.
+ * - On EEMP root hosts (marketing-ye.online, eemp.marketing-ye.online) for authenticated super_admin:
+ *   allows `_platform` and multi-tenant switching.
+ */
+export function resolveTenantScopePolicy(opts: {
+  isolatedAgencySlug?: string | null;
+  isSuperAdmin?: boolean;
+  activeTenantSlug?: string | null;
+  hostname?: string;
+}): TenantScopePolicy {
+  const isRootHost = isEempRootPlatformHost(opts.hostname);
+  const isolated = (opts.isolatedAgencySlug || '').trim().toLowerCase();
+  const active = (opts.activeTenantSlug || '').trim().toLowerCase();
+
+  if (!isRootHost || Boolean(isolated) || !opts.isSuperAdmin) {
+    const locked =
+      isolated ||
+      (active && active !== '_platform' && active !== 'all' ? active : '') ||
+      'eemp';
+    return { canSwitchTenants: false, lockedSlug: locked };
+  }
+
+  return { canSwitchTenants: true, lockedSlug: null };
+}

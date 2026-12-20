@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -8,10 +8,12 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
+  Lock,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useActionGuard } from '../hooks/useActionGuard';
+import { resolveTenantScopePolicy } from '../utils/authHeaders';
 import type { CommerceAndAccountingSnapshot } from '../types/enterpriseOps';
 import type {
   BrandedFeedbackState,
@@ -25,6 +27,8 @@ interface DocumentCycleStudioProps {
   platformSnapshot: PlatformOpsSnapshot;
   commerceSnapshot: CommerceAndAccountingSnapshot;
   selectedTenantSlug: string;
+  isolatedAgencySlug?: string | null;
+  isSuperAdmin?: boolean;
   onPlatformUpdated: (next: PlatformOpsSnapshot) => void;
   onFeedback: (state: BrandedFeedbackState | null) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -44,6 +48,8 @@ export const DocumentCycleStudio: React.FC<DocumentCycleStudioProps> = ({
   platformSnapshot,
   commerceSnapshot,
   selectedTenantSlug,
+  isolatedAgencySlug = null,
+  isSuperAdmin = false,
   onPlatformUpdated,
   onFeedback,
   onNotify,
@@ -52,9 +58,42 @@ export const DocumentCycleStudio: React.FC<DocumentCycleStudioProps> = ({
   const { runGuarded, isBusy } = useActionGuard();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [scopeSlug, setScopeSlug] = useState<string>(selectedTenantSlug || '_platform');
+  const scopePolicy = useMemo(
+    () =>
+      resolveTenantScopePolicy({
+        isolatedAgencySlug,
+        isSuperAdmin,
+        activeTenantSlug: selectedTenantSlug,
+      }),
+    [isolatedAgencySlug, isSuperAdmin, selectedTenantSlug]
+  );
+
+  const scopedTenants = useMemo(() => {
+    if (scopePolicy.canSwitchTenants) return platformSnapshot.tenants;
+    return platformSnapshot.tenants.filter((t) => t.slug === scopePolicy.lockedSlug);
+  }, [platformSnapshot.tenants, scopePolicy]);
+
+  const [scopeSlug, setScopeSlug] = useState<string>(
+    scopePolicy.lockedSlug || selectedTenantSlug || '_platform'
+  );
   const [category, setCategory] = useState<PlatformDocumentRecord['category']>('leads');
   const [preview, setPreview] = useState<ParsedImportPreview | null>(null);
+
+  useEffect(() => {
+    if (!scopePolicy.canSwitchTenants && scopePolicy.lockedSlug) {
+      setScopeSlug(scopePolicy.lockedSlug);
+    }
+  }, [scopePolicy.canSwitchTenants, scopePolicy.lockedSlug]);
+
+  const effectiveScopeSlug = scopePolicy.canSwitchTenants
+    ? scopeSlug
+    : scopePolicy.lockedSlug || selectedTenantSlug || 'eemp';
+
+  const activeTenantLabel = useMemo(() => {
+    const match = scopedTenants.find((t) => t.slug === effectiveScopeSlug);
+    if (match) return isAr ? match.nameAr : match.nameEn;
+    return effectiveScopeSlug;
+  }, [scopedTenants, effectiveScopeSlug, isAr]);
 
   const logDocumentOp = async (payload: {
     title: string;
@@ -65,11 +104,16 @@ export const DocumentCycleStudio: React.FC<DocumentCycleStudioProps> = ({
     fileSizeBytes: number;
     summary: Record<string, unknown>;
   }) => {
+    const idemKey = `doc-${effectiveScopeSlug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const res = await fetch('/api/platform/documents', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Tenant-Slug': effectiveScopeSlug,
+        'Idempotency-Key': idemKey,
+      },
       body: JSON.stringify({
-        tenantSlug: scopeSlug,
+        tenantSlug: effectiveScopeSlug,
         ...payload,
       }),
     });
@@ -431,18 +475,28 @@ export const DocumentCycleStudio: React.FC<DocumentCycleStudioProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            value={scopeSlug}
-            onChange={(e) => setScopeSlug(e.target.value)}
-            className="px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            <option value="_platform">EEMP Platform Core</option>
-            {platformSnapshot.tenants.map((t) => (
-              <option key={t.slug} value={t.slug}>
-                {isAr ? t.nameAr : t.nameEn}
-              </option>
-            ))}
-          </select>
+          {scopePolicy.canSwitchTenants ? (
+            <select
+              value={scopeSlug}
+              onChange={(e) => setScopeSlug(e.target.value)}
+              className="px-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              <option value="_platform">EEMP Platform Core</option>
+              {scopedTenants.map((t) => (
+                <option key={t.slug} value={t.slug}>
+                  {isAr ? t.nameAr : t.nameEn}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg"
+              title={isAr ? 'نطاق المنشأة المعزول' : 'Isolated tenant scope'}
+            >
+              <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+              <span>{activeTenantLabel}</span>
+            </span>
+          )}
 
           <button
             type="button"

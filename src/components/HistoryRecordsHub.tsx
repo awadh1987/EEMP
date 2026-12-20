@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Download,
   Eye,
   FileSpreadsheet,
   History,
+  Lock,
   Plus,
   Search,
   X,
@@ -19,11 +20,14 @@ import type {
   HistorySeverity,
 } from '../types/opsSuite';
 import { useActionGuard } from '../hooks/useActionGuard';
+import { resolveTenantScopePolicy } from '../utils/authHeaders';
 
 interface HistoryRecordsHubProps {
   records: HistoryRecordItem[];
   productions: ProductionProfile[];
   activeTenantSlug: string;
+  isolatedAgencySlug?: string | null;
+  isSuperAdmin?: boolean;
   uiLang: UiLanguage;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -45,6 +49,8 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
   records,
   productions,
   activeTenantSlug,
+  isolatedAgencySlug = null,
+  isSuperAdmin = false,
   uiLang,
   onRefresh,
   onNotify,
@@ -52,7 +58,24 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
   const isAr = uiLang === 'ar';
   const { isBusy, runGuarded } = useActionGuard();
 
-  const [tenantFilter, setTenantFilter] = useState<string>('all');
+  const scopePolicy = useMemo(
+    () =>
+      resolveTenantScopePolicy({
+        isolatedAgencySlug,
+        isSuperAdmin,
+        activeTenantSlug,
+      }),
+    [isolatedAgencySlug, isSuperAdmin, activeTenantSlug]
+  );
+
+  const scopedProductions = useMemo(() => {
+    if (scopePolicy.canSwitchTenants) return productions;
+    return productions.filter((p) => p.slug === scopePolicy.lockedSlug);
+  }, [productions, scopePolicy]);
+
+  const [tenantFilter, setTenantFilter] = useState<string>(
+    scopePolicy.lockedSlug || 'all'
+  );
   const [actionFilter, setActionFilter] = useState<string>('all');
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -60,7 +83,9 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
 
   // Manual Record Form
   const [showAddForm, setShowAddForm] = useState(false);
-  const [newTenantSlug, setNewTenantSlug] = useState<string>(activeTenantSlug || '_platform');
+  const [newTenantSlug, setNewTenantSlug] = useState<string>(
+    scopePolicy.lockedSlug || activeTenantSlug || '_platform'
+  );
   const [newModule, setNewModule] = useState('operations');
   const [newAction, setNewAction] = useState<HistoryActionType>('create');
   const [newSeverity, setNewSeverity] = useState<HistorySeverity>('info');
@@ -68,10 +93,31 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
   const [newSummary, setNewSummary] = useState('');
   const [newEntityId, setNewEntityId] = useState('');
 
+  useEffect(() => {
+    if (!scopePolicy.canSwitchTenants && scopePolicy.lockedSlug) {
+      setTenantFilter(scopePolicy.lockedSlug);
+      setNewTenantSlug(scopePolicy.lockedSlug);
+    }
+  }, [scopePolicy.canSwitchTenants, scopePolicy.lockedSlug]);
+
+  const effectiveTenantFilter = scopePolicy.canSwitchTenants
+    ? tenantFilter
+    : scopePolicy.lockedSlug || activeTenantSlug || 'eemp';
+
+  const effectiveNewTenantSlug = scopePolicy.canSwitchTenants
+    ? newTenantSlug
+    : scopePolicy.lockedSlug || activeTenantSlug || 'eemp';
+
+  const lockedTenantLabel = useMemo(() => {
+    const slug = scopePolicy.lockedSlug || activeTenantSlug || 'eemp';
+    const match = scopedProductions.find((p) => p.slug === slug);
+    return match ? (isAr ? match.nameAr : match.nameEn) : slug;
+  }, [scopedProductions, scopePolicy.lockedSlug, activeTenantSlug, isAr]);
+
   const filteredRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
     return records.filter((rec) => {
-      if (tenantFilter !== 'all' && rec.tenantSlug !== tenantFilter) return false;
+      if (effectiveTenantFilter !== 'all' && rec.tenantSlug !== effectiveTenantFilter) return false;
       if (actionFilter !== 'all' && rec.actionType !== actionFilter) return false;
       if (severityFilter !== 'all' && rec.severity !== severityFilter) return false;
       if (q) {
@@ -81,7 +127,7 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
       }
       return true;
     });
-  }, [records, tenantFilter, actionFilter, severityFilter, search]);
+  }, [records, effectiveTenantFilter, actionFilter, severityFilter, search]);
 
   const handleAddRecord = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,11 +137,16 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
     }
     await runGuarded('history_create', async () => {
       try {
+        const idemKey = `hist-${effectiveNewTenantSlug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const res = await fetch('/api/ops/history', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Tenant-Slug': effectiveNewTenantSlug,
+            'Idempotency-Key': idemKey,
+          },
           body: JSON.stringify({
-            tenantSlug: newTenantSlug,
+            tenantSlug: effectiveNewTenantSlug,
             module: newModule,
             actionType: newAction,
             entityType: 'official_record',
@@ -239,18 +290,25 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
           >
             <div className="md:col-span-3">
               <label className="block text-slate-500 mb-1">{isAr ? 'المنشأة / النطاق' : 'Tenant / Scope'}</label>
-              <select
-                value={newTenantSlug}
-                onChange={(e) => setNewTenantSlug(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="_platform">EEMP Platform Core</option>
-                {productions.map((p) => (
-                  <option key={p.slug} value={p.slug}>
-                    {isAr ? p.nameAr : p.nameEn}
-                  </option>
-                ))}
-              </select>
+              {scopePolicy.canSwitchTenants ? (
+                <select
+                  value={newTenantSlug}
+                  onChange={(e) => setNewTenantSlug(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="_platform">EEMP Platform Core</option>
+                  {scopedProductions.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {isAr ? p.nameAr : p.nameEn}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="w-full px-3 py-2 font-semibold bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span className="truncate">{lockedTenantLabel}</span>
+                </div>
+              )}
             </div>
             <div className="md:col-span-3">
               <label className="block text-slate-500 mb-1">{isAr ? 'القسم' : 'Module'}</label>
@@ -342,19 +400,26 @@ export const HistoryRecordsHub: React.FC<HistoryRecordsHubProps> = ({
               className="w-full ps-9 pe-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
             />
           </div>
-          <select
-            value={tenantFilter}
-            onChange={(e) => setTenantFilter(e.target.value)}
-            className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            <option value="all">{isAr ? 'كل النطاقات' : 'All Tenants'}</option>
-            <option value="_platform">EEMP Platform</option>
-            {productions.map((p) => (
-              <option key={p.slug} value={p.slug}>
-                {isAr ? p.nameAr : p.nameEn}
-              </option>
-            ))}
-          </select>
+          {scopePolicy.canSwitchTenants ? (
+            <select
+              value={tenantFilter}
+              onChange={(e) => setTenantFilter(e.target.value)}
+              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              <option value="all">{isAr ? 'كل النطاقات' : 'All Tenants'}</option>
+              <option value="_platform">EEMP Platform</option>
+              {scopedProductions.map((p) => (
+                <option key={p.slug} value={p.slug}>
+                  {isAr ? p.nameAr : p.nameEn}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg">
+              <Lock className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
+              <span>{lockedTenantLabel}</span>
+            </span>
+          )}
           <select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}

@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
   Loader2,
+  Lock,
   Plus,
   Search,
   Shield,
@@ -11,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useActionGuard } from '../hooks/useActionGuard';
+import { resolveTenantScopePolicy } from '../utils/authHeaders';
 import { isSafeImageDataUrl } from '../utils/imageUpload';
 import type {
   BrandedFeedbackState,
@@ -25,6 +27,8 @@ interface TenantUsersHubProps {
   uiLang: UiLanguage;
   snapshot: PlatformOpsSnapshot;
   selectedTenantSlug: string;
+  isolatedAgencySlug?: string | null;
+  isSuperAdmin?: boolean;
   onSnapshotUpdated: (next: PlatformOpsSnapshot) => void;
   onFeedback: (state: BrandedFeedbackState | null) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -53,6 +57,8 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
   uiLang,
   snapshot,
   selectedTenantSlug,
+  isolatedAgencySlug = null,
+  isSuperAdmin = false,
   onSnapshotUpdated,
   onFeedback,
   onNotify,
@@ -61,14 +67,54 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
   const { runGuarded, isBusy } = useActionGuard();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [tenantFilter, setTenantFilter] = useState<string>('all');
+  const scopePolicy = useMemo(
+    () =>
+      resolveTenantScopePolicy({
+        isolatedAgencySlug,
+        isSuperAdmin,
+        activeTenantSlug: selectedTenantSlug,
+      }),
+    [isolatedAgencySlug, isSuperAdmin, selectedTenantSlug]
+  );
+
+  const scopedTenants = useMemo(() => {
+    if (scopePolicy.canSwitchTenants) return snapshot.tenants;
+    return snapshot.tenants.filter((t) => t.slug === scopePolicy.lockedSlug);
+  }, [snapshot.tenants, scopePolicy]);
+
+  const [tenantFilter, setTenantFilter] = useState<string>(
+    scopePolicy.lockedSlug || 'all'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [editingUserId, setEditingUserId] = useState<number | 'new'>('new');
 
   // Full User Profile Form State
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [userTenantSlug, setUserTenantSlug] = useState<string>(selectedTenantSlug || '_platform');
+  const [userTenantSlug, setUserTenantSlug] = useState<string>(
+    scopePolicy.lockedSlug || selectedTenantSlug || '_platform'
+  );
+
+  useEffect(() => {
+    if (!scopePolicy.canSwitchTenants && scopePolicy.lockedSlug) {
+      setTenantFilter(scopePolicy.lockedSlug);
+      setUserTenantSlug(scopePolicy.lockedSlug);
+    }
+  }, [scopePolicy.canSwitchTenants, scopePolicy.lockedSlug]);
+
+  const effectiveTenantFilter = scopePolicy.canSwitchTenants
+    ? tenantFilter
+    : scopePolicy.lockedSlug || selectedTenantSlug || 'eemp';
+
+  const effectiveUserTenantSlug = scopePolicy.canSwitchTenants
+    ? userTenantSlug
+    : scopePolicy.lockedSlug || selectedTenantSlug || 'eemp';
+
+  const lockedTenantLabel = useMemo(() => {
+    const slug = scopePolicy.lockedSlug || selectedTenantSlug || 'eemp';
+    const match = scopedTenants.find((t) => t.slug === slug);
+    return match ? (isAr ? match.nameAr : match.nameEn) : slug;
+  }, [scopedTenants, scopePolicy.lockedSlug, selectedTenantSlug, isAr]);
   const [role, setRole] = useState<TenantUserRole>('marketing_manager');
   const [status, setStatus] = useState<'active' | 'invited' | 'suspended'>('active');
   const [phone, setPhone] = useState('');
@@ -83,7 +129,7 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return snapshot.users.filter((u) => {
-      if (tenantFilter !== 'all' && u.tenantSlug !== tenantFilter) return false;
+      if (effectiveTenantFilter !== 'all' && u.tenantSlug !== effectiveTenantFilter) return false;
       if (!q) return true;
       return (
         u.fullName.toLowerCase().includes(q) ||
@@ -92,13 +138,13 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
         u.role.toLowerCase().includes(q)
       );
     });
-  }, [snapshot.users, tenantFilter, searchQuery]);
+  }, [snapshot.users, effectiveTenantFilter, searchQuery]);
 
   const loadUserIntoEditor = (user: PlatformUserProfile) => {
     setEditingUserId(user.id);
     setFullName(user.fullName);
     setEmail(user.email);
-    setUserTenantSlug(user.tenantSlug);
+    setUserTenantSlug(scopePolicy.lockedSlug || user.tenantSlug);
     setRole(user.role);
     setStatus(user.status);
     setPhone(user.phone);
@@ -115,7 +161,10 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
     setEditingUserId('new');
     setFullName('');
     setEmail('');
-    setUserTenantSlug(tenantFilter === 'all' ? selectedTenantSlug || '_platform' : tenantFilter);
+    setUserTenantSlug(
+      scopePolicy.lockedSlug ||
+        (tenantFilter === 'all' ? selectedTenantSlug || '_platform' : tenantFilter)
+    );
     setRole('marketing_manager');
     setStatus('active');
     setPhone('');
@@ -161,11 +210,16 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
       try {
         const isNew = editingUserId === 'new';
         const url = isNew ? '/api/platform/users' : `/api/platform/users/${editingUserId}`;
+        const idemKey = `user-${effectiveUserTenantSlug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const res = await fetch(url, {
           method: isNew ? 'POST' : 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Tenant-Slug': effectiveUserTenantSlug,
+            'Idempotency-Key': idemKey,
+          },
           body: JSON.stringify({
-            tenantSlug: userTenantSlug,
+            tenantSlug: effectiveUserTenantSlug,
             fullName,
             email,
             role,
@@ -252,19 +306,26 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
               />
             </div>
 
-            <select
-              value={tenantFilter}
-              onChange={(e) => setTenantFilter(e.target.value)}
-              className="px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            >
-              <option value="all">{isAr ? 'جميع المنشآت' : 'All Tenants'}</option>
-              <option value="_platform">{isAr ? 'إدارة المنصة (EEMP)' : 'EEMP Platform Core'}</option>
-              {snapshot.tenants.map((t) => (
-                <option key={t.slug} value={t.slug}>
-                  {isAr ? t.nameAr : t.nameEn}
-                </option>
-              ))}
-            </select>
+            {scopePolicy.canSwitchTenants ? (
+              <select
+                value={tenantFilter}
+                onChange={(e) => setTenantFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                <option value="all">{isAr ? 'جميع المنشآت' : 'All Tenants'}</option>
+                <option value="_platform">{isAr ? 'إدارة المنصة (EEMP)' : 'EEMP Platform Core'}</option>
+                {scopedTenants.map((t) => (
+                  <option key={t.slug} value={t.slug}>
+                    {isAr ? t.nameAr : t.nameEn}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg">
+                <Lock className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
+                <span>{lockedTenantLabel}</span>
+              </span>
+            )}
           </div>
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
@@ -431,18 +492,25 @@ export const TenantUsersHub: React.FC<TenantUsersHubProps> = ({
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                 {isAr ? 'المنشأة (Tenant)' : 'Assigned Tenant'}
               </label>
-              <select
-                value={userTenantSlug}
-                onChange={(e) => setUserTenantSlug(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="_platform">EEMP Platform Core</option>
-                {snapshot.tenants.map((t) => (
-                  <option key={t.slug} value={t.slug}>
-                    {isAr ? t.nameAr : t.nameEn}
-                  </option>
-                ))}
-              </select>
+              {scopePolicy.canSwitchTenants ? (
+                <select
+                  value={userTenantSlug}
+                  onChange={(e) => setUserTenantSlug(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="_platform">EEMP Platform Core</option>
+                  {scopedTenants.map((t) => (
+                    <option key={t.slug} value={t.slug}>
+                      {isAr ? t.nameAr : t.nameEn}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="w-full px-3 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span className="truncate">{lockedTenantLabel}</span>
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">

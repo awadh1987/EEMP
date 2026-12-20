@@ -5071,6 +5071,8 @@ return (
             analytics={opsSnapshot.analytics}
             productions={accessibleProductions}
             activeTenantSlug={selectedProduction.slug}
+            isolatedAgencySlug={isolatedAgencySlug}
+            isSuperAdmin={isSuperAdmin}
             authHeaders={workspaceAuthHeaders}
             uiLang={uiLang}
             onRefresh={refreshOpsSnapshot}
@@ -5082,6 +5084,8 @@ return (
             records={opsSnapshot.history}
             productions={accessibleProductions}
             activeTenantSlug={selectedProduction.slug}
+            isolatedAgencySlug={isolatedAgencySlug}
+            isSuperAdmin={isSuperAdmin}
             uiLang={uiLang}
             onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
             onNotify={showBanner}
@@ -5423,6 +5427,8 @@ return (
             platformSnapshot={platformSnapshot}
             commerceSnapshot={commerceSnapshot}
             selectedTenantSlug={selectedProduction.slug}
+            isolatedAgencySlug={isolatedAgencySlug}
+            isSuperAdmin={isSuperAdmin}
             onPlatformUpdated={setPlatformSnapshot}
             onFeedback={setBrandedFeedback}
             onNotify={showBanner}
@@ -5432,6 +5438,8 @@ return (
             uiLang={uiLang}
             snapshot={platformSnapshot}
             selectedTenantSlug={selectedProduction.slug}
+            isolatedAgencySlug={isolatedAgencySlug}
+            isSuperAdmin={isSuperAdmin}
             onSnapshotUpdated={setPlatformSnapshot}
             onFeedback={setBrandedFeedback}
             onNotify={showBanner}
