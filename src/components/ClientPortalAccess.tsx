@@ -41,6 +41,18 @@ import { isSafeImageDataUrl, processUploadedImageFile } from '../utils/imageUplo
 import { normalizeHost, ROOT_PLATFORM_HOSTS } from '../utils/authHeaders';
 import { EempBrandMark } from './EempBrandMark';
 import { CommsChatPanel, NotificationBell, ShareMenu } from './CommsKit';
+import type { TenantServicePackageItem } from './PublicSiteMediaCms';
+import type { DirectPriceRequestRecord } from '../types/directAgencyIdEngine';
+import {
+  exportDirectProposalExcel,
+  exportDirectProposalPdf,
+} from '../utils/directProposalExport';
+import {
+  calculateQuoteBreakdown,
+  formatQuoteMoney,
+  resolveTenantQuoteCatalog,
+  type QuoteCurrency,
+} from '../utils/quotePricing';
 
 interface ApprovedDeliverable {
   id: string;
@@ -378,6 +390,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       requestId: string;
       customerId: string;
       projectTitle: string;
+      selectedServices?: string[];
       budgetRange: string;
       estimatedUsd: number;
       currency: string;
@@ -386,6 +399,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       createdAt: string;
     }>
   >([]);
+  const [tenantPublicPackages, setTenantPublicPackages] = useState<TenantServicePackageItem[]>([]);
   const [ownRfpMessages, setOwnRfpMessages] = useState<
     Array<{
       id: number;
@@ -499,6 +513,15 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           })
           .catch(() => {});
 
+        fetch(`/api/tenants/${encodeURIComponent(clientUser.tenantSlug)}/public-packages`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && Array.isArray(d.packages)) {
+              setTenantPublicPackages(d.packages as TenantServicePackageItem[]);
+            }
+          })
+          .catch(() => {});
+
         const normalizedRole = (clientUser.role || '').trim().toLowerCase();
         const isAgencyStaffRole = ['admin', 'tenant_admin', 'super_admin', 'owner', 'manager', 'staff'].includes(normalizedRole);
         const lookupQuery = clientUser.customerId || (!isAgencyStaffRole ? clientUser.email : '');
@@ -567,6 +590,11 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
       window.clearTimeout(timer);
     };
   }, [agencySlug]);
+
+  const portalQuoteCatalog = useMemo(
+    () => resolveTenantQuoteCatalog(tenantPublicPackages),
+    [tenantPublicPackages]
+  );
 
   const regStrength = useMemo(() => evaluatePasswordStrength(regPassword), [regPassword]);
   const resetStrength = useMemo(
@@ -2022,14 +2050,59 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                 </p>
               ) : (
                 <div className="space-y-3">
-                  {ownRfpRequests.map((req) => (
+                  {ownRfpRequests.map((req) => {
+                    const reqCur: QuoteCurrency =
+                      req.currency === 'SAR' || req.currency === 'AED' || req.currency === 'YER'
+                        ? req.currency
+                        : 'USD';
+                    const reqServices = Array.isArray(req.selectedServices) ? req.selectedServices : [];
+                    const reqBreakdown =
+                      reqServices.length > 0
+                        ? calculateQuoteBreakdown(reqServices, portalQuoteCatalog, reqCur)
+                        : null;
+                    const exportRecord: DirectPriceRequestRecord = {
+                      id: req.id,
+                      requestId: req.requestId,
+                      customerId: req.customerId || clientUser.customerId || '',
+                      tenantSlug: clientUser.tenantSlug,
+                      operationId: '',
+                      proposalId: '',
+                      projectTitle: req.projectTitle,
+                      serviceCategories: reqServices,
+                      selectedServices: reqServices,
+                      estimatedUsd: req.estimatedUsd,
+                      quoteBreakdown: reqBreakdown || undefined,
+                      requirementsBrief: req.requirementsBrief,
+                      targetAudience: '',
+                      budgetRange: req.budgetRange,
+                      currency: reqCur,
+                      deadlineDate: '',
+                      status: (req.status as DirectPriceRequestRecord['status']) || 'submitted',
+                      proposalTitleEn: req.projectTitle,
+                      proposalTitleAr: req.projectTitle,
+                      proposalSummaryEn: req.requirementsBrief,
+                      proposalSummaryAr: req.requirementsBrief,
+                      proposalLineItems: [],
+                      proposalDeliverables: [],
+                      proposalSubtotal: reqBreakdown?.subtotalBeforeDiscountUsd || req.estimatedUsd || 0,
+                      proposalDiscount: reqBreakdown?.bundleDiscountUsd || 0,
+                      proposalTax: 0,
+                      proposalTotal: reqBreakdown?.firstMonthTotalUsd || req.estimatedUsd || 0,
+                      proposalValidUntil: '30 Days',
+                      proposalSubmittedAt: null,
+                      customerDecisionNotes: '',
+                      createdAt: req.createdAt,
+                      updatedAt: req.createdAt,
+                    };
+
+                    return (
                     <div
                       key={req.requestId}
                       onClick={() => {
                         setSelectedThreadId('');
                         setSelectedRfpRequestId(req.requestId);
                       }}
-                      className={`p-3.5 rounded-xl border cursor-pointer space-y-2 transition-colors ${
+                      className={`p-3.5 rounded-xl border cursor-pointer space-y-2.5 transition-colors ${
                         selectedRfpRequestId === req.requestId
                           ? 'border-teal-600 bg-teal-50/40 dark:bg-teal-950/30'
                           : 'border-slate-200 dark:border-slate-800'
@@ -2046,6 +2119,87 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                       <div dir="auto" className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         {req.projectTitle}
                       </div>
+
+                      {reqBreakdown && (
+                        <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                          <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                            <div className="p-1.5 rounded bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
+                              <div className="text-slate-500 dark:text-slate-400">
+                                {isAr ? 'لمرة واحدة' : 'One-Time'}
+                              </div>
+                              <div className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+                                {formatQuoteMoney(reqBreakdown.oneTimeSubtotalUsd, reqCur)}
+                              </div>
+                            </div>
+                            <div className="p-1.5 rounded bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
+                              <div className="text-slate-500 dark:text-slate-400">
+                                {isAr ? 'شهرياً' : 'Monthly'}
+                              </div>
+                              <div className="font-mono-tabular font-bold text-teal-700 dark:text-teal-300">
+                                {formatQuoteMoney(reqBreakdown.monthlyTotalUsd, reqCur)}
+                                {isAr ? '/ش' : '/mo'}
+                              </div>
+                            </div>
+                            <div className="p-1.5 rounded bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/70">
+                              <div className="text-slate-500 dark:text-slate-400">
+                                {isAr ? 'الشهر الأول' : 'Month 1'}
+                              </div>
+                              <div className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+                                {formatQuoteMoney(reqBreakdown.firstMonthTotalUsd, reqCur)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            {reqBreakdown.items.map((it) => (
+                              <div
+                                key={it.id}
+                                className="flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300"
+                              >
+                                <span className="truncate flex items-center gap-1.5">
+                                  <span className="truncate">{isAr ? it.ar : it.en}</span>
+                                  <span
+                                    className={`px-1 py-0.5 rounded text-[9px] font-semibold shrink-0 ${
+                                      it.billingType === 'one_time'
+                                        ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
+                                        : 'bg-teal-100 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300'
+                                    }`}
+                                  >
+                                    {it.billingType === 'one_time'
+                                      ? isAr
+                                        ? 'لمرة واحدة'
+                                        : 'One-time'
+                                      : isAr
+                                      ? 'شهرياً'
+                                      : 'Monthly'}
+                                  </span>
+                                </span>
+                                <span className="font-mono-tabular font-semibold shrink-0">
+                                  {it.includedIn360
+                                    ? isAr
+                                      ? 'مشمول 360° (0$)'
+                                      : 'Incl. 360° ($0)'
+                                    : `${formatQuoteMoney(it.effectiveUsd, reqCur)}${it.billingType === 'monthly' ? (isAr ? '/ش' : '/mo') : ''}`}
+                                </span>
+                              </div>
+                            ))}
+                            {reqBreakdown.bundle360Active && reqBreakdown.bundleDiscountUsd > 0 && (
+                              <div className="flex items-center justify-between gap-2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                                <span>
+                                  {isAr
+                                    ? `خصم باقة 360° (${reqBreakdown.bundleDiscountPercent}%)`
+                                    : `360° Bundle Discount (${reqBreakdown.bundleDiscountPercent}%)`}
+                                </span>
+                                <span className="font-mono-tabular">
+                                  -{formatQuoteMoney(reqBreakdown.bundleDiscountUsd, reqCur)}
+                                  {isAr ? '/ش' : '/mo'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {req.requirementsBrief && (
                         <p dir="auto" className="text-[11px] text-slate-500 line-clamp-2">
                           {req.requirementsBrief}
@@ -2074,6 +2228,26 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                         >
                           {isAr ? 'طلب تعديل' : 'Request Revision'}
                         </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportDirectProposalPdf(exportRecord);
+                          }}
+                          className="px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
+                        >
+                          PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportDirectProposalExcel(exportRecord);
+                          }}
+                          className="px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg"
+                        >
+                          Excel
+                        </button>
                         <span onClick={(e) => e.stopPropagation()}>
                           <ShareMenu
                             lang={isAr ? 'ar' : 'en'}
@@ -2089,7 +2263,8 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
                         </span>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
             </div>

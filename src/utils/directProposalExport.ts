@@ -6,6 +6,11 @@ import type {
   DirectPriceRequestRecord,
   UniversalIdRecord,
 } from '../types/directAgencyIdEngine';
+import {
+  DEFAULT_QUOTE_SERVICES,
+  calculateQuoteBreakdown,
+  type QuoteCurrency,
+} from './quotePricing';
 
 function fmtCurr(amount: number, currency: string): string {
   return `${currency} ${Number(amount || 0).toLocaleString('en-US', {
@@ -14,12 +19,29 @@ function fmtCurr(amount: number, currency: string): string {
   })}`;
 }
 
+function resolveExportBreakdown(req: DirectPriceRequestRecord) {
+  if (req.quoteBreakdown && Array.isArray(req.quoteBreakdown.items) && req.quoteBreakdown.items.length > 0) {
+    return req.quoteBreakdown;
+  }
+  const services =
+    Array.isArray(req.selectedServices) && req.selectedServices.length > 0
+      ? req.selectedServices
+      : Array.isArray(req.serviceCategories)
+      ? req.serviceCategories
+      : [];
+  if (services.length === 0) return null;
+  const cur: QuoteCurrency =
+    req.currency === 'SAR' || req.currency === 'AED' || req.currency === 'YER' ? req.currency : 'USD';
+  return calculateQuoteBreakdown(services, DEFAULT_QUOTE_SERVICES, cur);
+}
+
 export function exportDirectProposalPdf(
   req: DirectPriceRequestRecord,
   customer?: DirectCustomerRecord
 ): void {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const w = doc.internal.pageSize.getWidth();
+  const breakdown = resolveExportBreakdown(req);
 
   doc.setFillColor(15, 23, 42);
   doc.rect(0, 0, w, 92, 'F');
@@ -46,43 +68,76 @@ export function exportDirectProposalPdf(
   doc.setTextColor(71, 85, 105);
   doc.text(`Project: ${req.proposalTitleEn || req.projectTitle}`, 36, 136);
 
-  const summaryLines = doc.splitTextToSize(req.proposalSummaryEn || req.requirementsBrief, w - 72);
+  const summaryLines = doc.splitTextToSize(req.proposalSummaryEn || req.requirementsBrief || '', w - 72);
   doc.text(summaryLines, 36, 156);
 
   const startY = 166 + summaryLines.length * 13;
-  autoTable(doc, {
-    startY,
-    head: [['#', 'Item / Deliverable', 'Qty', 'Unit Price', 'Line Total']],
-    body: req.proposalLineItems.map((it, idx) => [
-      String(idx + 1),
-      it.titleEn,
-      String(it.quantity),
-      fmtCurr(it.unitPrice, req.currency),
-      fmtCurr(it.total, req.currency),
-    ]),
-    theme: 'striped',
-    headStyles: { fillColor: [79, 70, 229], textColor: 255, fontSize: 9 },
-    styles: { fontSize: 9, cellPadding: 6 },
-  });
+  const hasProposalItems = Array.isArray(req.proposalLineItems) && req.proposalLineItems.length > 0;
+
+  if (hasProposalItems) {
+    autoTable(doc, {
+      startY,
+      head: [['#', 'Item / Deliverable', 'Billing', 'Qty', 'Unit Price', 'Line Total']],
+      body: req.proposalLineItems.map((it, idx) => [
+        String(idx + 1),
+        it.includedIn360 ? `${it.titleEn} (Included in 360°)` : it.titleEn,
+        it.billingType === 'one_time' ? 'One-time' : it.billingType === 'monthly' ? 'Monthly' : 'Standard',
+        String(it.quantity),
+        fmtCurr(it.unitPrice, req.currency),
+        it.includedIn360 ? fmtCurr(0, req.currency) : fmtCurr(it.total, req.currency),
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [79, 70, 229], textColor: 255, fontSize: 9 },
+      styles: { fontSize: 9, cellPadding: 6 },
+    });
+  } else if (breakdown) {
+    autoTable(doc, {
+      startY,
+      head: [['#', 'Selected Service', 'Billing', 'Status', 'Rate (USD)']],
+      body: breakdown.items.map((it, idx) => [
+        String(idx + 1),
+        it.noteEn ? `${it.en} (${it.noteEn})` : it.en,
+        it.billingType === 'one_time' ? 'One-time Setup' : 'Monthly Retainer',
+        it.includedIn360 ? 'Included in 360°' : it.isBundle360 ? '360° Bundle' : 'Selected',
+        it.includedIn360 ? 'USD 0.00' : fmtCurr(it.effectiveUsd, 'USD'),
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 9 },
+      styles: { fontSize: 9, cellPadding: 6 },
+    });
+  }
 
   const afterTableY =
     (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || startY + 100;
 
+  const summaryRows: Array<[string, string]> = hasProposalItems
+    ? [
+        ['Subtotal', fmtCurr(req.proposalSubtotal, req.currency)],
+        ['Discount', `- ${fmtCurr(req.proposalDiscount, req.currency)}`],
+        ['Tax / VAT', fmtCurr(req.proposalTax, req.currency)],
+        ['Grand Total', fmtCurr(req.proposalTotal, req.currency)],
+      ]
+    : breakdown
+    ? [
+        ['One-Time Setup', fmtCurr(breakdown.oneTimeSubtotalUsd, 'USD')],
+        ['Monthly Retainer', `${fmtCurr(breakdown.monthlyTotalUsd, 'USD')} / mo`],
+        ...(breakdown.bundle360Active && breakdown.bundleDiscountUsd > 0
+          ? [[`360° Bundle Discount (${breakdown.bundleDiscountPercent}%)`, `- ${fmtCurr(breakdown.bundleDiscountUsd, 'USD')} / mo`] as [string, string]]
+          : []),
+        ['Combined First-Month Total', fmtCurr(breakdown.firstMonthTotalUsd, 'USD')],
+      ]
+    : [['Estimated Total', fmtCurr(req.proposalTotal || req.estimatedUsd || 0, req.currency)]];
+
   autoTable(doc, {
     startY: afterTableY + 14,
-    body: [
-      ['Subtotal', fmtCurr(req.proposalSubtotal, req.currency)],
-      ['Discount', `- ${fmtCurr(req.proposalDiscount, req.currency)}`],
-      ['Tax / VAT', fmtCurr(req.proposalTax, req.currency)],
-      ['Grand Total', fmtCurr(req.proposalTotal, req.currency)],
-    ],
+    body: summaryRows,
     theme: 'grid',
     styles: { fontSize: 9.5, cellPadding: 5 },
     columnStyles: {
-      0: { fontStyle: 'bold', cellWidth: 160 },
+      0: { fontStyle: 'bold', cellWidth: 175 },
       1: { halign: 'right', fontStyle: 'bold' },
     },
-    margin: { left: w - 310 },
+    margin: { left: w - 325 },
   });
 
   doc.save(`EEMP_Direct_Proposal_${req.proposalId || req.requestId}.pdf`);
@@ -93,36 +148,60 @@ export function exportDirectProposalExcel(
   customer?: DirectCustomerRecord
 ): void {
   const wb = XLSX.utils.book_new();
+  const breakdown = resolveExportBreakdown(req);
   const metaRows = [
     { Field: 'Proposal ID', Value: req.proposalId || 'DRAFT' },
     { Field: 'Request ID', Value: req.requestId },
     { Field: 'Customer ID', Value: req.customerId },
-    { Field: 'Operation ID', Value: req.operationId },
+    { Field: 'Operation ID', Value: req.operationId || '' },
     { Field: 'Company', Value: customer?.companyName || '' },
     { Field: 'Contact', Value: customer?.contactName || '' },
     { Field: 'Project Title', Value: req.proposalTitleEn || req.projectTitle },
     { Field: 'Currency', Value: req.currency },
-    { Field: 'Subtotal', Value: req.proposalSubtotal },
-    { Field: 'Discount', Value: req.proposalDiscount },
-    { Field: 'Tax', Value: req.proposalTax },
-    { Field: 'Grand Total', Value: req.proposalTotal },
-    { Field: 'Valid Until', Value: req.proposalValidUntil },
+    ...(breakdown
+      ? [
+          { Field: '360° Bundle Active', Value: breakdown.bundle360Active ? 'Yes' : 'No' },
+          { Field: '360° Bundle Discount (USD/mo)', Value: breakdown.bundleDiscountUsd },
+          { Field: 'One-Time Setup (USD)', Value: breakdown.oneTimeSubtotalUsd },
+          { Field: 'Monthly Retainer (USD/mo)', Value: breakdown.monthlyTotalUsd },
+          { Field: 'Combined First-Month Total (USD)', Value: breakdown.firstMonthTotalUsd },
+        ]
+      : []),
+    { Field: 'Subtotal', Value: req.proposalSubtotal || breakdown?.subtotalBeforeDiscountUsd || 0 },
+    { Field: 'Discount', Value: req.proposalDiscount || breakdown?.bundleDiscountUsd || 0 },
+    { Field: 'Tax', Value: req.proposalTax || 0 },
+    { Field: 'Grand Total', Value: req.proposalTotal || breakdown?.firstMonthTotalUsd || req.estimatedUsd || 0 },
+    { Field: 'Valid Until', Value: req.proposalValidUntil || '' },
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(metaRows), 'Proposal_Summary');
 
-  const itemRows = req.proposalLineItems.map((it, idx) => ({
-    No: idx + 1,
-    Item_EN: it.titleEn,
-    Item_AR: it.titleAr,
-    Quantity: it.quantity,
-    Unit_Price: it.unitPrice,
-    Total: it.total,
-  }));
-  XLSX.utils.book_append_sheet(
-    wb,
-    XLSX.utils.json_to_sheet(itemRows.length ? itemRows : [{ Info: 'No line items' }]),
-    'Quotation_Items'
-  );
+  const hasProposalItems = Array.isArray(req.proposalLineItems) && req.proposalLineItems.length > 0;
+  const itemRows = hasProposalItems
+    ? req.proposalLineItems.map((it, idx) => ({
+        No: idx + 1,
+        Item_EN: it.titleEn,
+        Item_AR: it.titleAr,
+        Billing_Type: it.billingType || 'standard',
+        Included_In_360: it.includedIn360 ? 'Yes' : 'No',
+        Quantity: it.quantity,
+        Unit_Price: it.unitPrice,
+        Total: it.includedIn360 ? 0 : it.total,
+      }))
+    : breakdown
+    ? breakdown.items.map((it, idx) => ({
+        No: idx + 1,
+        Item_EN: it.en,
+        Item_AR: it.ar,
+        Billing_Type: it.billingType === 'one_time' ? 'One-time Setup' : 'Monthly Retainer',
+        Included_In_360: it.includedIn360 ? 'Yes ($0)' : 'No',
+        Quantity: 1,
+        Unit_Price_USD: it.unitUsd,
+        Effective_USD: it.effectiveUsd,
+        Notes: it.noteEn || '',
+      }))
+    : [{ Info: 'No line items' }];
+
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(itemRows), 'Quotation_Items');
 
   XLSX.writeFile(wb, `EEMP_Direct_Proposal_${req.proposalId || req.requestId}.xlsx`);
 }

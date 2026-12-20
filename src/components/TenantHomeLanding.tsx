@@ -857,6 +857,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
           whatsappNumber={isEempDirectAgency ? liveBrand?.whatsapp || brandSettings?.salesWhatsapp : liveBrand?.whatsapp || ''}
           sectionId="agency-request-offer"
           prefill={offerPrefill}
+          publicPackages={publicPackages}
         />
 
         {/* 5. Agency Contacts & Office Locations */}

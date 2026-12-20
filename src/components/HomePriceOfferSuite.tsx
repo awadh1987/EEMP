@@ -9,6 +9,8 @@ import {
   FileSpreadsheet,
   FileText,
   Hash,
+  Info,
+  Lock,
   MessageSquare,
   Paperclip,
   Plus,
@@ -26,7 +28,7 @@ import type {
   DirectCustomerRecord,
   DirectPriceRequestRecord,
 } from '../types/directAgencyIdEngine';
-import { CURRENCY_RATES } from '../data/landingDefaults';
+import type { TenantServicePackageItem } from './PublicSiteMediaCms';
 import {
   exportDirectProposalExcel,
   exportDirectProposalPdf,
@@ -35,6 +37,16 @@ import {
   DEFAULT_EEMP_WHATSAPP,
   submitEempPriceOffer,
 } from '../utils/eempOffersClient';
+import {
+  CORE_INCLUDED_IN_360_IDS,
+  FULL_360_SERVICE_ID,
+  buildQuoteSummaryNote,
+  calculateQuoteBreakdown,
+  formatQuoteMoney,
+  formatQuoteRange,
+  resolveTenantQuoteCatalog,
+  type QuoteCurrency,
+} from '../utils/quotePricing';
 
 export interface OfferPrefillPayload {
   services?: string[];
@@ -58,22 +70,12 @@ interface HomePriceOfferSuiteProps {
   whatsappNumber?: string;
   sectionId?: string;
   prefill?: OfferPrefillPayload | null;
+  publicPackages?: TenantServicePackageItem[];
 }
 
 const STOREFRONT_CHAT_REQUIRES_LOGIN = true as boolean;
 
 type SuiteTab = 'request_offer' | 'my_account' | 'offer_chat';
-
-const SERVICE_CATALOG = [
-  { id: 'Full 360 Marketing Retainer', en: 'Full 360 Marketing Plan', ar: 'باقة التسويق المتكاملة 360', baseUsd: 2400 },
-  { id: 'Brand Identity', en: 'Brand Identity & Print Kit', ar: 'الهوية التجارية والمطبوعات', baseUsd: 1100 },
-  { id: 'Paid Ads (Meta/Google/TikTok)', en: 'Paid Ads (Meta · Google · TikTok)', ar: 'الحملات الإعلانية المدفوعة', baseUsd: 1300 },
-  { id: 'Social Media & Content', en: 'Social Media & Content Calendar', ar: 'إدارة السوشيال ميديا والمحتوى', baseUsd: 950 },
-  { id: 'Video & Reels Production', en: 'AI Commercial Video & Reels', ar: 'إنتاج الفيديو والريلز التجاري', baseUsd: 1200 },
-  { id: 'Website & Landing Funnel', en: 'Website & Conversion Funnel', ar: 'المواقع وصفحات الهبوط', baseUsd: 1500 },
-  { id: 'WhatsApp & CRM Automation', en: 'WhatsApp & CRM Automation', ar: 'أتمتة واتساب وإدارة العملاء', baseUsd: 850 },
-  { id: 'Graphic & Packaging Design', en: 'Graphic & Packaging Design', ar: 'تصميم الجرافيك والعبوات', baseUsd: 700 },
-] as const;
 
 const BUDGET_TIERS = [
   { value: '$1,000 - $2,500', en: '$1,000 – $2,500 (Starter Campaign)', ar: '$1,000 – $2,500 (حملة انطلاق)' },
@@ -93,6 +95,7 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
   whatsappNumber,
   sectionId = 'request-offer',
   prefill = null,
+  publicPackages: externalPublicPackages,
 }) => {
   const isAr = uiLang === 'ar';
   const effectiveTenantSlug =
@@ -120,7 +123,8 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
     'Paid Ads (Meta/Google/TikTok)',
   ]);
   const [budgetRange, setBudgetRange] = useState<string>('$2,500 - $5,000');
-  const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>(defaultCurrency);
+  const [currency, setCurrency] = useState<QuoteCurrency>(defaultCurrency);
+  const [fetchedPackages, setFetchedPackages] = useState<TenantServicePackageItem[]>([]);
   const [deadlineDate, setDeadlineDate] = useState('2027-02-15');
   const [targetAudience, setTargetAudience] = useState('');
   const [requirementsBrief, setRequirementsBrief] = useState('');
@@ -214,26 +218,64 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
     setActiveTab('request_offer');
   }, [prefill]);
 
-  const estimatedUsd = useMemo(() => {
-    if (selectedServices.length === 0) return 1500;
-    const sum = selectedServices.reduce((acc, id) => {
-      const found = SERVICE_CATALOG.find((s) => s.id === id);
-      return acc + (found?.baseUsd || 900);
-    }, 0);
-    return sum;
-  }, [selectedServices]);
+  // Fetch tenant-editable service packages from public-packages when not supplied via props
+  useEffect(() => {
+    if (Array.isArray(externalPublicPackages) && externalPublicPackages.length > 0) {
+      return;
+    }
+    let active = true;
+    fetch(`/api/tenants/${encodeURIComponent(effectiveTenantSlug)}/public-packages`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.packages)) {
+          setFetchedPackages(data.packages as TenantServicePackageItem[]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [effectiveTenantSlug, externalPublicPackages]);
 
-  const formatEstimate = (usd: number) => {
-    const fx = CURRENCY_RATES[currency] || CURRENCY_RATES.USD;
-    const converted = Math.round(usd * fx.rate);
-    if (currency === 'USD') return `$${converted.toLocaleString('en-US')}`;
-    return `${converted.toLocaleString('en-US')} ${fx.symbol}`;
-  };
+  const effectivePublicPackages =
+    Array.isArray(externalPublicPackages) && externalPublicPackages.length > 0
+      ? externalPublicPackages
+      : fetchedPackages;
+
+  const quoteCatalog = useMemo(
+    () => resolveTenantQuoteCatalog(effectivePublicPackages),
+    [effectivePublicPackages]
+  );
+
+  const quoteBreakdown = useMemo(
+    () => calculateQuoteBreakdown(selectedServices, quoteCatalog, currency),
+    [selectedServices, quoteCatalog, currency]
+  );
+
+  const estimatedUsd = useMemo(() => {
+    if (quoteBreakdown.firstMonthTotalUsd > 0) return quoteBreakdown.firstMonthTotalUsd;
+    return 0;
+  }, [quoteBreakdown.firstMonthTotalUsd]);
+
+  const formatEstimate = (usd: number) => formatQuoteMoney(usd, currency);
 
   const toggleService = (serviceId: string) => {
-    setSelectedServices((prev) =>
-      prev.includes(serviceId) ? prev.filter((s) => s !== serviceId) : [...prev, serviceId]
-    );
+    setSelectedServices((prev) => {
+      const has360 = prev.includes(FULL_360_SERVICE_ID);
+      if (serviceId === FULL_360_SERVICE_ID) {
+        if (has360) {
+          return prev.filter((s) => s !== FULL_360_SERVICE_ID);
+        }
+        // Activate 360° bundle and remove individual core monthly items to avoid double-counting
+        const withoutCore = prev.filter((s) => !CORE_INCLUDED_IN_360_IDS.has(s));
+        return [FULL_360_SERVICE_ID, ...withoutCore];
+      }
+      // Core monthly items are locked as Included ($0) while 360° is active
+      if (has360 && CORE_INCLUDED_IN_360_IDS.has(serviceId)) {
+        return prev;
+      }
+      return prev.includes(serviceId) ? prev.filter((s) => s !== serviceId) : [...prev, serviceId];
+    });
   };
 
   const readFileAsAttachment = (
@@ -379,11 +421,24 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
 
     setSubmitting(true);
     try {
+      const finalSelectedServices =
+        selectedServices.length > 0 ? selectedServices : [FULL_360_SERVICE_ID];
+      const finalBreakdown = calculateQuoteBreakdown(finalSelectedServices, quoteCatalog, currency);
+      const quoteSummaryText = buildQuoteSummaryNote(finalBreakdown, isAr);
+      const enrichedBrief = [requirementsBrief.trim(), quoteSummaryText]
+        .filter(Boolean)
+        .join('\n\n')
+        .slice(0, 3950);
+      const idempotencyKey = `quote-${effectiveTenantSlug}-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+
       const res = await fetch('/api/direct/requests', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Tenant-Slug': effectiveTenantSlug,
+          'Idempotency-Key': idempotencyKey,
         },
         body: JSON.stringify({
           tenantSlug: effectiveTenantSlug,
@@ -398,12 +453,11 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
           countryCity: countryCity.trim(),
           websiteUrl: websiteUrl.trim(),
           projectTitle: projectTitle.trim(),
-          selectedServices:
-            selectedServices.length > 0 ? selectedServices : ['Full 360 Marketing Retainer'],
-          serviceCategories:
-            selectedServices.length > 0 ? selectedServices : ['Full 360 Marketing Retainer'],
-          estimatedUsd,
-          requirementsBrief: requirementsBrief.trim(),
+          selectedServices: finalSelectedServices,
+          serviceCategories: finalSelectedServices,
+          estimatedUsd: finalBreakdown.firstMonthTotalUsd || estimatedUsd || 1500,
+          quoteBreakdown: finalBreakdown,
+          requirementsBrief: enrichedBrief,
           targetAudience: targetAudience.trim(),
           budgetRange,
           currency,
@@ -424,7 +478,13 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
         whatsapp: whatsapp.trim() || phone.trim() || whatsappNumber?.trim() || DEFAULT_EEMP_WHATSAPP,
         tenant_slug: effectiveTenantSlug,
         currency,
-        notes: [projectTitle.trim(), budgetRange, deadlineDate, requirementsBrief.trim()]
+        notes: [
+          projectTitle.trim(),
+          budgetRange,
+          deadlineDate,
+          `One-Time: ${formatQuoteMoney(finalBreakdown.oneTimeSubtotalUsd, currency)} | Monthly: ${formatQuoteMoney(finalBreakdown.monthlyTotalUsd, currency)}/mo`,
+          requirementsBrief.trim(),
+        ]
           .filter(Boolean)
           .join(' | '),
       }).catch((err) => console.warn('EEMP offer sync skipped:', err));
@@ -908,26 +968,105 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
                   </div>
 
                   {/* Interactive Service Selector */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {isAr ? 'اختر الخدمات المطلوبة في عرض السعر:' : 'Select Required Services:'}
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {SERVICE_CATALOG.map((svc) => {
-                        const checked = selectedServices.includes(svc.id);
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        {isAr ? 'اختر الخدمات المطلوبة في عرض السعر:' : 'Select Required Services:'}
+                      </label>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isAr
+                          ? 'تُفصل تلقائياً بين الإعداد لمرة واحدة والاشتراك الشهري'
+                          : 'Automatically split into One-Time Setup vs. Monthly Retainer'}
+                      </span>
+                    </div>
+
+                    {quoteBreakdown.bundle360Active && (
+                      <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/80 flex items-start gap-2.5 text-xs text-teal-900 dark:text-teal-200">
+                        <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <p className="font-semibold">
+                            {isAr
+                              ? `باقة التسويق المتكاملة 360 مفعّلة${quoteBreakdown.bundleDiscountPercent > 0 ? ` (توفير ${quoteBreakdown.bundleDiscountPercent}% · ${formatEstimate(quoteBreakdown.bundleDiscountUsd)}/شهرياً)` : ''}`
+                              : `360° Integrated Marketing Package Active${quoteBreakdown.bundleDiscountPercent > 0 ? ` (Saves ${quoteBreakdown.bundleDiscountPercent}% · ${formatEstimate(quoteBreakdown.bundleDiscountUsd)}/mo)` : ''}`}
+                          </p>
+                          <p className="text-[11px] text-teal-800/90 dark:text-teal-300/90">
+                            {isAr
+                              ? 'تشمل إدارة السوشيال ميديا والمحتوى، وإدارة الحملات الإعلانية المدفوعة (لا تشمل ميزانية الإعلان)، وإنتاج الفيديو والريلز التجاري تلقائياً بقيمة 0$ إضافية دون ازدواجية تسعير. يمكنك إضافة خدمات الإعداد لمرة واحدة كإضافات اختيارية.'
+                              : 'Already includes Social Media & Content Management, Paid Ads Management (ad spend excluded), and Commercial Video & Reels Production at $0 extra add-on—preventing double-counting. You can still add optional One-Time Setup services.'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {quoteCatalog.map((svc) => {
+                        const isIncludedBy360 =
+                          quoteBreakdown.bundle360Active &&
+                          (Boolean(svc.includedIn360) || CORE_INCLUDED_IN_360_IDS.has(svc.id));
+                        const checked = selectedServices.includes(svc.id) || isIncludedBy360;
+                        const isOneTime = svc.billingType === 'one_time';
                         return (
                           <button
                             key={svc.id}
                             type="button"
+                            disabled={isIncludedBy360}
                             onClick={() => toggleService(svc.id)}
-                            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-start text-xs font-medium transition-colors ${
-                              checked
+                            className={`flex flex-col gap-1.5 px-3 py-2.5 rounded-xl border text-start transition-colors ${
+                              isIncludedBy360
+                                ? 'border-teal-300 dark:border-teal-800 bg-teal-50/50 dark:bg-teal-950/25 text-teal-900 dark:text-teal-200 cursor-default'
+                                : checked
                                 ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/50 text-teal-900 dark:text-teal-200'
                                 : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                             }`}
                           >
-                            <span className="truncate">{isAr ? svc.ar : svc.en}</span>
-                            {checked && <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />}
+                            <div className="flex items-start justify-between gap-2 w-full">
+                              <span className="text-xs font-semibold leading-snug">
+                                {isAr ? svc.ar : svc.en}
+                              </span>
+                              {isIncludedBy360 ? (
+                                <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                              ) : checked ? (
+                                <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                              ) : null}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 w-full">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  isOneTime
+                                    ? 'bg-amber-100/80 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                    : 'bg-teal-100/80 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300'
+                                }`}
+                              >
+                                {isOneTime
+                                  ? isAr
+                                    ? 'لمرة واحدة'
+                                    : 'One-time'
+                                  : isAr
+                                  ? 'شهرياً'
+                                  : 'Monthly'}
+                              </span>
+
+                              {isIncludedBy360 ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 font-mono-tabular">
+                                  {isAr ? 'مشمول في 360° · 0$' : 'Included in 360° · $0'}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-mono-tabular font-bold text-slate-800 dark:text-slate-100">
+                                  {formatEstimate(svc.unitUsd)}
+                                  {!isOneTime ? (isAr ? '/ش' : '/mo') : ''}
+                                  <span className="ms-1 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                    ({formatQuoteRange(svc.minUsd, svc.maxUsd, currency)})
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+
+                            {(svc.noteEn || svc.noteAr) && (
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
+                                {isAr ? svc.noteAr || svc.noteEn : svc.noteEn || svc.noteAr}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -1116,21 +1255,186 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
           {/* Right Rail: Interactive Scope & Price Estimator Tool */}
           <aside className="lg:col-span-4 space-y-4">
             <div className="bg-slate-900 text-white border border-slate-800 rounded-2xl p-6 space-y-5">
-              <div className="space-y-1">
-                <p className="text-[11px] font-semibold text-teal-400 uppercase tracking-wide">
-                  {isAr ? 'حاسبة تقدير عرض السعر الفورية' : 'Instant Scope & Quote Estimator'}
-                </p>
-                <h3 className="text-lg font-bold">
-                  {formatEstimate(estimatedUsd)}{' '}
-                  <span className="text-xs font-normal text-slate-400">
-                    {isAr ? 'تقدير مبدئي' : 'est. baseline'}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold text-teal-400 uppercase tracking-wide">
+                    {isAr ? 'حاسبة تقدير عرض السعر الفورية' : 'Instant Scope & Quote Estimator'}
+                  </p>
+                  <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-mono-tabular text-slate-300">
+                    {currency}
                   </span>
-                </h3>
-                <p className="text-xs text-slate-400">
-                  {isAr
-                    ? `${selectedServices.length} خدمات محددة · يتم إرسال العرض الرسمي المفصل عبر حسابك المباشر.`
-                    : `${selectedServices.length} services selected · Official itemized quotation is delivered to your Direct Account.`}
-                </p>
+                </div>
+
+                {/* Split Totals: One-Time Setup vs. Monthly Retainer */}
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/70 space-y-0.5">
+                    <div className="text-[10px] font-semibold text-amber-300 uppercase">
+                      {isAr ? 'إعداد لمرة واحدة' : 'One-Time Setup'}
+                    </div>
+                    <div className="text-base font-bold font-mono-tabular text-white">
+                      {formatEstimate(quoteBreakdown.oneTimeSubtotalUsd)}
+                    </div>
+                    {quoteBreakdown.oneTimeSubtotalUsd > 0 && (
+                      <div className="text-[10px] font-mono-tabular text-slate-400">
+                        {formatQuoteRange(quoteBreakdown.oneTimeMinUsd, quoteBreakdown.oneTimeMaxUsd, currency)}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/70 space-y-0.5">
+                    <div className="text-[10px] font-semibold text-teal-300 uppercase">
+                      {isAr ? 'اشتراك شهري' : 'Monthly Retainer'}
+                    </div>
+                    <div className="text-base font-bold font-mono-tabular text-white">
+                      {formatEstimate(quoteBreakdown.monthlyTotalUsd)}
+                      <span className="text-[11px] font-normal text-slate-400">
+                        {isAr ? '/ش' : '/mo'}
+                      </span>
+                    </div>
+                    {quoteBreakdown.monthlyTotalUsd > 0 && (
+                      <div className="text-[10px] font-mono-tabular text-slate-400">
+                        {formatQuoteRange(quoteBreakdown.monthlyMinUsd, quoteBreakdown.monthlyMaxUsd, currency)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Combined First-Month Total */}
+                <div className="p-3 rounded-xl bg-teal-950/60 border border-teal-800/70 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-semibold text-teal-200">
+                      {isAr ? 'إجمالي الشهر الأول التقديري' : 'Combined First-Month Total'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {isAr
+                        ? 'الإعداد لمرة واحدة + الاشتراك الشهري للشهر الأول'
+                        : 'One-time setup + Month 1 retainer'}
+                    </div>
+                  </div>
+                  <div className="text-lg font-bold font-mono-tabular text-teal-300">
+                    {formatEstimate(quoteBreakdown.firstMonthTotalUsd)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Itemized Selected Services Breakdown */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-200">
+                    {isAr ? 'تفصيل الخدمات المختارة:' : 'Itemized Scope Breakdown:'}
+                  </p>
+                  <span className="text-[10px] text-slate-400">
+                    {quoteBreakdown.items.length} {isAr ? 'عناصر' : 'items'}
+                  </span>
+                </div>
+
+                {quoteBreakdown.items.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    {isAr
+                      ? 'اختر خدمة واحدة على الأقل لعرض التفصيل التقديري للأسعار.'
+                      : 'Select at least one service to see the itemized estimate.'}
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {quoteBreakdown.items.map((item) => {
+                      const isOneTime = item.billingType === 'one_time';
+                      return (
+                        <li
+                          key={item.id}
+                          className="flex items-start justify-between gap-2 text-xs pb-2 border-b border-slate-800/80 last:border-b-0 last:pb-0"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-slate-100 leading-snug">
+                              {isAr ? item.ar : item.en}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                                  isOneTime
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-teal-500/20 text-teal-300'
+                                }`}
+                              >
+                                {isOneTime
+                                  ? isAr
+                                    ? 'لمرة واحدة'
+                                    : 'One-time'
+                                  : isAr
+                                  ? 'شهرياً'
+                                  : 'Monthly'}
+                              </span>
+                              {item.includedIn360 && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/20 text-emerald-300">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  {isAr ? 'مشمول في 360°' : 'Included in 360°'}
+                                </span>
+                              )}
+                            </div>
+                            {(item.noteEn || item.noteAr) && !item.isBundle360 && (
+                              <div className="text-[10px] text-slate-400">
+                                {isAr ? item.noteAr || item.noteEn : item.noteEn || item.noteAr}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-end shrink-0 font-mono-tabular">
+                            {item.includedIn360 ? (
+                              <span className="text-emerald-400 font-semibold">
+                                {formatEstimate(0)}
+                              </span>
+                            ) : (
+                              <>
+                                <div className="font-semibold text-white">
+                                  {formatEstimate(item.effectiveUsd)}
+                                  {!isOneTime ? (isAr ? '/ش' : '/mo') : ''}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {formatQuoteRange(item.minUsd, item.maxUsd, currency)}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {/* Subtotal & 360° Bundle Discount Summary */}
+                {quoteBreakdown.items.length > 0 && (
+                  <div className="pt-2.5 border-t border-slate-800 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between text-slate-400">
+                      <span>{isAr ? 'المجموع الفرعي قبل الخصم' : 'Subtotal (before discount)'}</span>
+                      <span className="font-mono-tabular">
+                        {formatEstimate(quoteBreakdown.subtotalBeforeDiscountUsd)}
+                      </span>
+                    </div>
+                    {quoteBreakdown.bundle360Active && quoteBreakdown.bundleDiscountUsd > 0 && (
+                      <div className="flex items-center justify-between text-emerald-400 font-semibold">
+                        <span>
+                          {isAr
+                            ? `خصم باقة 360° (${quoteBreakdown.bundleDiscountPercent}%)`
+                            : `360° Bundle Discount (${quoteBreakdown.bundleDiscountPercent}%)`}
+                        </span>
+                        <span className="font-mono-tabular">
+                          -{formatEstimate(quoteBreakdown.bundleDiscountUsd)}
+                          {isAr ? '/ش' : '/mo'}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-start gap-1.5 pt-1 text-[10px] text-slate-400">
+                      <Info className="w-3 h-3 shrink-0 mt-0.5 text-teal-400" />
+                      <span>
+                        {quoteBreakdown.pricingSource === 'default_ranges'
+                          ? isAr
+                            ? 'تقديرات استرشادية قابلة للتعديل في العرض الرسمي. إدارة الإعلانات لا تشمل ميزانية الإنفاق الإعلاني.'
+                            : 'Indicative SME ranges refined in your official proposal. Paid ads management excludes ad spend.'
+                          : isAr
+                          ? `محدّث بباقات أسعار ${entityName} المعتمدة. إدارة الإعلانات لا تشمل ميزانية الإنفاق الإعلاني.`
+                          : `Synced with ${entityName} live service rates. Paid ads management excludes ad spend.`}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 pt-3 border-t border-slate-800">

@@ -91,6 +91,33 @@ export interface DirectProposalLineItem {
   quantity: number;
   unitPrice: number;
   total: number;
+  billingType?: 'one_time' | 'monthly';
+  includedIn360?: boolean;
+}
+
+export interface DirectQuoteBreakdownSnapshot {
+  currency: 'USD' | 'SAR' | 'AED' | 'YER';
+  bundle360Active: boolean;
+  bundleDiscountUsd: number;
+  bundleDiscountPercent: number;
+  oneTimeSubtotalUsd: number;
+  monthlySubtotalUsd: number;
+  monthlyTotalUsd: number;
+  firstMonthTotalUsd: number;
+  subtotalBeforeDiscountUsd: number;
+  pricingSource?: 'tenant_packages' | 'hybrid' | 'default_ranges';
+  items: Array<{
+    id: string;
+    en: string;
+    ar: string;
+    billingType: 'one_time' | 'monthly';
+    unitUsd: number;
+    effectiveUsd: number;
+    includedIn360: boolean;
+    isBundle360: boolean;
+    noteEn?: string;
+    noteAr?: string;
+  }>;
 }
 
 export interface DirectPriceRequestRecord {
@@ -103,6 +130,9 @@ export interface DirectPriceRequestRecord {
   proposalId: string;
   projectTitle: string;
   serviceCategories: string[];
+  selectedServices?: string[];
+  estimatedUsd?: number;
+  quoteBreakdown?: DirectQuoteBreakdownSnapshot;
   requirementsBrief: string;
   targetAudience: string;
   budgetRange: string;
