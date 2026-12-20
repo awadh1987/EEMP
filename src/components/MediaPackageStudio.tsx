@@ -33,6 +33,7 @@ import type {
   VideoAspectRatio,
 } from '../types/mediaPackage';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 import { renderBrandAndFaviconKit, renderMarketingImages } from '../utils/mediaRenderer';
 import { synthesizePromoVideo } from '../utils/videoSynthesizer';
 import {
@@ -64,6 +65,8 @@ interface MediaPackageStudioProps {
   campaignGoal: CampaignGoal;
   positioningHint?: string;
   mediaPackage: MediaMarketingPackage | null;
+  authHeaders?: Record<string, string>;
+  onBillingRequired?: (message: string) => void;
   onChangeViewMode: (mode: ViewLanguageMode) => void;
   onUpdatePackage: (pkg: MediaMarketingPackage) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -90,6 +93,8 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
   campaignGoal,
   positioningHint,
   mediaPackage,
+  authHeaders,
+  onBillingRequired,
   onChangeViewMode,
   onUpdatePackage,
   onNotify,
@@ -206,7 +211,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
 
       const res = await fetch('/api/generate-media-pack', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -223,9 +228,14 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
           positioningHint: enrichedPositioning,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to generate media marketing package.');
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد الباقة الإعلامية' : 'Media Package Generation', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Failed to generate media marketing package.', isAr));
       }
       onUpdatePackage(data.mediaPackage);
       onNotify(
@@ -295,11 +305,18 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({ tenantSlug: production.slug, clientId: production.clientId, prompt, aspectRatio, quality: aiImageQuality }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI image generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد صور الحملة AI' : 'AI Campaign Image', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'AI image generation failed.', isAr));
+      }
       const filename = `${mediaPackage.productionSlug}-ai-${kind}.png`;
       setAiImagesByKind((prev) => ({
         ...prev,
@@ -324,7 +341,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-video', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -335,10 +352,12 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg =
-          (typeof data?.error === 'string' && data.error) ||
-          (typeof data?.detail === 'string' && data.detail) ||
-          'AI video generation failed';
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد الفيديو الترويجي AI' : 'AI Commercial Video', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        const msg = extractApiErrorMessage(data, 'AI video generation failed', isAr);
         throw new Error(`${msg} (HTTP ${res.status})`);
       }
       const filename = `${mediaPackage.productionSlug}-ai-promo-${videoRatio.replace(':', 'x')}-${aiVideoDuration}s.mp4`;
@@ -372,7 +391,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-voice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -385,10 +404,12 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg =
-          (typeof data?.error === 'string' && data.error) ||
-          (typeof data?.detail === 'string' && data.detail) ||
-          'AI voiceover generation failed';
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد التعليق الصوتي AI' : 'AI Promo Voiceover', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        const msg = extractApiErrorMessage(data, 'AI voiceover generation failed', isAr);
         throw new Error(`${msg} (HTTP ${res.status})`);
       }
       const filename = `${mediaPackage.productionSlug}-promo-voiceover-${lang}.wav`;
@@ -576,7 +597,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/publish-webhook', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -595,9 +616,14 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
           },
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Webhook push failed.');
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'النشر التلقائي عبر الويب هوك' : 'Automated Webhook Publishing', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Webhook push failed.', isAr));
       }
       onNotify(
         'success',

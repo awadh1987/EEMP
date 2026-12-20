@@ -17,7 +17,7 @@ import {
 import { BilingualBlock } from './BilingualBlock';
 import { buildLandingPageHtml, buildLeadsCsv, triggerDownload } from '../utils/manualExport';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
-import { extractApiErrorMessage } from '../utils/authHeaders';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
 import type { WorkProduction } from './ClientSwitcherBar';
 import type { TenantBrandIdentity } from '../types/enterpriseStudio';
@@ -50,6 +50,7 @@ interface EndToEndGrowthHubProps {
   hideProductionStrip?: boolean;
   brandIdentity?: TenantBrandIdentity | null;
   authHeaders?: Record<string, string>;
+  onBillingRequired?: (message: string) => void;
   uiLang?: UiLanguage;
   onUpdateFunnelKit: (kit: GeneratedFunnelKit) => void;
   onSaveLeads: (leads: MarketingLead[]) => void;
@@ -76,6 +77,7 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
   hideProductionStrip = false,
   brandIdentity = null,
   authHeaders,
+  onBillingRequired,
   uiLang,
   onUpdateFunnelKit,
   onSaveLeads,
@@ -161,7 +163,14 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Funnel generation failed.', isAr));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد قمع النمو وصفحة الهبوط' : 'Funnel & Drip Kit', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Funnel generation failed.', isAr));
+      }
       onUpdateFunnelKit(data.funnelKit);
       onNotify(
         'success',

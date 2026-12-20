@@ -420,3 +420,39 @@ export function extractApiErrorMessage(
   }
   return fallback;
 }
+
+/**
+ * Formats an actionable, localized HTTP 402 billing gate message containing the
+ * blocked action/tool name, required credit cost (when present), reason code
+ * (AI_CREDITS_REQUIRED | FREE_CLIENT_QUOTA_EXCEEDED | POSTPAID_CREDIT_LIMIT_EXCEEDED | BILLING_SUSPENDED),
+ * and server-provided explanation.
+ */
+export function formatBilling402Context(
+  data: unknown,
+  actionLabel: string,
+  isAr = false
+): string {
+  const baseMsg = extractApiErrorMessage(
+    data,
+    isAr
+      ? 'يلزم رصيد ذكاء اصطناعي أو تسوية الفوترة لإتمام هذا الإجراء.'
+      : 'AI credits or billing settlement are required for this action.',
+    isAr
+  );
+  const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  const detail = obj.detail && typeof obj.detail === 'object' ? (obj.detail as Record<string, unknown>) : obj;
+  const code = typeof detail.code === 'string' ? detail.code : '';
+  const toolLabel = isAr
+    ? (typeof detail.toolLabelAr === 'string' && detail.toolLabelAr) || actionLabel
+    : (typeof detail.toolLabelEn === 'string' && detail.toolLabelEn) || actionLabel;
+  const reqCredits = typeof detail.requiredCredits === 'number' && detail.requiredCredits > 0 ? detail.requiredCredits : null;
+
+  const parts: string[] = [];
+  if (toolLabel) parts.push(toolLabel);
+  if (reqCredits !== null) {
+    parts.push(isAr ? `${reqCredits} رصيد` : `${reqCredits} credits`);
+  }
+  if (code) parts.push(code);
+  const prefix = parts.length > 0 ? `[${parts.join(' · ')}] ` : '';
+  return `${prefix}${baseMsg}`;
+}

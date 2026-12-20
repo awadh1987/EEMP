@@ -65,7 +65,23 @@ export async function processUploadedImageFile(
 
 export function isSafeImageDataUrl(value: string | undefined | null): boolean {
   if (!value || typeof value !== 'string') return false;
-  return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+  const trimmed = value.trim();
+  if (/^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return true;
+  }
+  if (/^https:\/\/[^\s<>'"]{3,500}$/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host.endsWith('.local')) {
+        return false;
+      }
+      return parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function syncEempBrowserBrand(brand: EempBrandSettings, uiLang: 'en' | 'ar'): void {

@@ -35,12 +35,13 @@ import type {
 import type { WorkspaceViewId } from './WorkspaceLauncherNav';
 import { useActionGuard } from '../hooks/useActionGuard';
 import { exportE2eExecutiveExcel, exportE2eExecutivePdf } from '../utils/e2eExecutiveExport';
-import { extractApiErrorMessage } from '../utils/authHeaders';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 
 interface EndToEndMarketingSuiteProps {
   uiLang: UiLanguage;
   selectedProduction: ProductionProfile;
   authHeaders?: Record<string, string>;
+  onBillingRequired?: (message: string) => void;
   onNavigateView: (view: WorkspaceViewId) => void;
   onNotifyFeedback: (fb: BrandedFeedbackState) => void;
 }
@@ -73,6 +74,7 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   uiLang,
   selectedProduction,
   authHeaders,
+  onBillingRequired,
   onNavigateView,
   onNotifyFeedback,
 }) => {
@@ -160,6 +162,11 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   );
 
   const extractApiError = (res: Response, data: Record<string, unknown>, fallback: string): string => {
+    if (res.status === 402) {
+      const msg402 = formatBilling402Context(data, fallback, isAr);
+      onBillingRequired?.(msg402);
+      return msg402;
+    }
     const raw = extractApiErrorMessage(data, '', isAr);
     return raw ? `${raw} (HTTP ${res.status})` : `${fallback} (HTTP ${res.status})`;
   };

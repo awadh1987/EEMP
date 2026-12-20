@@ -45,6 +45,7 @@ import {
   resolveDefaultBoardTheme,
   type BrandBoardThemeId,
 } from '../utils/brandBoardExport';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 
 interface BrandIdentityStudioProps {
   production: ProductionProfile;
@@ -57,6 +58,8 @@ interface BrandIdentityStudioProps {
   hideProductionStrip?: boolean;
   /** Free-form brand direction from the active client's brief (tone, notes, colour hint). */
   clientDirection?: string;
+  authHeaders?: Record<string, string>;
+  onBillingRequired?: (message: string) => void;
   onSelectProduction: (prod: ProductionProfile) => void;
   onUpdateBrand: (brand: TenantBrandIdentity) => void;
   onApplyAccentTheme: (accent: StudioAccentTheme) => void;
@@ -96,6 +99,8 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
   uiLang,
   hideProductionStrip = false,
   clientDirection = '',
+  authHeaders,
+  onBillingRequired,
   onSelectProduction,
   onUpdateBrand,
   onApplyAccentTheme,
@@ -203,7 +208,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
     try {
       const res = await fetch('/api/generate-brand-identity', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: (production as { clientId?: string }).clientId,
@@ -217,8 +222,15 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
           personalityNotes,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Brand generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد الهوية البصرية' : 'Brand Identity Generation', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Brand generation failed.', isAr));
+      }
 
       const created: TenantBrandIdentity = data.brandIdentity;
       onUpdateBrand(created);
@@ -250,7 +262,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
 
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: (production as { clientId?: string }).clientId,
@@ -259,8 +271,15 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
           quality: 'pro',
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI mockup generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد نموذج الهوية AI' : 'AI Brand Mockup', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'AI mockup generation failed.', isAr));
+      }
 
       const updated: TenantBrandIdentity = {
         ...brandIdentity,

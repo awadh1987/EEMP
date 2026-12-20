@@ -113,6 +113,7 @@ import {
   buildWorkspaceAuthHeaders,
   buildWorkspaceUrls,
   extractApiErrorMessage,
+  formatBilling402Context,
   parseWorkspaceUrlTarget,
   PUBLIC_WORKSPACE_VIEWS,
   ROOT_PLATFORM_HOSTS,
@@ -943,6 +944,11 @@ export default function App() {
   const [billingModalOpen, setBillingModalOpen] = useState(false);
   const [billingModalInitialTab, setBillingModalInitialTab] = useState<'subscription' | 'credits' | 'client_invoices' | undefined>(undefined);
   const [billingGateMessage, setBillingGateMessage] = useState<string | null>(null);
+  const openBillingGateModal = useCallback((message: string) => {
+    setBillingGateMessage(message);
+    setBillingModalInitialTab('credits');
+    setBillingModalOpen(true);
+  }, []);
   const isDirectCustomerSession =
     !isSuperAdmin &&
     Boolean(clientUser && clientToken) &&
@@ -1365,6 +1371,7 @@ export default function App() {
   const isSessionActive = isWorkspaceAuthenticated;
   const canSwitchTenants = false;
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [profileDrawerInitialTab, setProfileDrawerInitialTab] = useState<'identity' | 'brand' | 'preferences' | 'security'>('identity');
 
   const accessibleProductions = useMemo(() => {
     if (isSuperAdmin) return allProductions;
@@ -1397,14 +1404,15 @@ export default function App() {
   }, [isSuperAdmin, lockedTenantSlug, hostWorkspaceSlug, selectedProduction?.slug]);
 
   const isIsolatedAgencyContext = Boolean(isolatedAgencySlug);
+  const activeBrandSlug = isolatedAgencySlug || selectedProduction?.slug || 'eemp';
 
   useEffect(() => {
-    if (!isolatedAgencySlug) {
+    if (!activeBrandSlug || activeBrandSlug === '_platform' || activeBrandSlug === 'all') {
       setLiveAgencyBrand(null);
       return;
     }
     let cancelled = false;
-    fetch(`/api/tenants/${encodeURIComponent(isolatedAgencySlug)}/brand`)
+    fetch(`/api/tenants/${encodeURIComponent(activeBrandSlug)}/brand`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.brand) {
@@ -1415,13 +1423,28 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isolatedAgencySlug]);
+  }, [activeBrandSlug]);
 
   const effectiveBrandSettings = useMemo<EempBrandSettings>(() => {
+    const matchingBrand = liveAgencyBrand?.tenantSlug === activeBrandSlug ? liveAgencyBrand : null;
     if (!isIsolatedAgencyContext || !isolatedAgencySlug) {
-      return activeBrandSettings;
+      if (!matchingBrand) return activeBrandSettings;
+      return {
+        ...activeBrandSettings,
+        brandNameEn: matchingBrand.nameEn || activeBrandSettings.brandNameEn,
+        brandNameAr: matchingBrand.nameAr || activeBrandSettings.brandNameAr,
+        taglineEn: matchingBrand.taglineEn || activeBrandSettings.taglineEn,
+        taglineAr: matchingBrand.taglineAr || activeBrandSettings.taglineAr,
+        customLogoDataUrl: matchingBrand.logoDataUrl || activeBrandSettings.customLogoDataUrl || '',
+        logoStyle: matchingBrand.logoDataUrl ? 'custom_image' : activeBrandSettings.logoStyle,
+        primaryColorHex: matchingBrand.primaryColor || activeBrandSettings.primaryColorHex,
+        secondaryColorHex: matchingBrand.accentColor || activeBrandSettings.secondaryColorHex,
+        supportEmail: matchingBrand.email || activeBrandSettings.supportEmail,
+        salesWhatsapp: matchingBrand.whatsapp || activeBrandSettings.salesWhatsapp,
+        footerCopyrightEn: matchingBrand.footerCopyrightEn || activeBrandSettings.footerCopyrightEn,
+        footerCopyrightAr: matchingBrand.footerCopyrightAr || activeBrandSettings.footerCopyrightAr,
+      };
     }
-    const matchingBrand = liveAgencyBrand?.tenantSlug === isolatedAgencySlug ? liveAgencyBrand : null;
     const localBrand = brandsBySlug[isolatedAgencySlug];
     const agencyNameEn =
       matchingBrand?.nameEn ||
@@ -1454,6 +1477,7 @@ export default function App() {
         selectedProduction?.sectorAr ||
         `مساحة عمل ${agencyNameAr}`,
       customLogoDataUrl: matchingBrand?.logoDataUrl || '',
+      logoStyle: matchingBrand?.logoDataUrl ? 'custom_image' : activeBrandSettings.logoStyle,
       primaryColorHex: matchingBrand?.primaryColor || '#0f766e',
       secondaryColorHex: matchingBrand?.accentColor || '#0f172a',
       supportEmail: matchingBrand?.email || '',
@@ -1466,6 +1490,7 @@ export default function App() {
   }, [
     isIsolatedAgencyContext,
     isolatedAgencySlug,
+    activeBrandSlug,
     activeBrandSettings,
     liveAgencyBrand,
     brandsBySlug,
@@ -2137,16 +2162,20 @@ export default function App() {
       const res = await fetch('/api/inspect-site', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...inspectHeaders },
-        body: JSON.stringify({ tenantSlug: prod.slug, url: prod.url }),
+        body: JSON.stringify({
+          tenantSlug: prod.slug,
+          clientId: (prod as WorkProduction).clientId,
+          url: prod.url,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = extractApiErrorMessage(data, 'Site inspection failed.', uiLang === 'ar');
         if (res.status === 402) {
-          setBillingGateMessage(msg);
-          setBillingModalInitialTab('credits');
-          setBillingModalOpen(true);
+          const msg402 = formatBilling402Context(data, uiLang === 'ar' ? 'فحص الموقع المباشر' : 'Inspect Live Site', uiLang === 'ar');
+          openBillingGateModal(msg402);
+          throw new Error(msg402);
         }
+        const msg = extractApiErrorMessage(data, 'Site inspection failed.', uiLang === 'ar');
         throw new Error(msg);
       }
       const audit: LiveSiteAudit = data.audit;
@@ -2270,6 +2299,8 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...workspaceAuthHeaders },
         body: JSON.stringify({
+          tenantSlug: workProduction.slug,
+          clientId: workProduction.clientId,
           productionSlug: workProduction.slug,
           productionNameEn: workProduction.nameEn,
           productionNameAr: workProduction.nameAr,
@@ -2287,22 +2318,19 @@ export default function App() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (
         res.status === 402 ||
         data?.detail?.code === 'BILLING_GATE_REQUIRED' ||
         data?.detail?.code === 'CREDITS_EXHAUSTED'
       ) {
-        const gateText =
-          (typeof data?.detail === 'object'
-            ? data.detail?.error || data.detail?.message
-            : data?.detail) ||
-          data?.error ||
-          (uiLang === 'ar'
-            ? 'انتهت الفترة التجريبية أو نفد رصيد الذكاء الاصطناعي. يرجى الترقية أو شحن رصيد PAYG للمتابعة.'
-            : 'Subscription or AI credits are required to run this billable action.');
-        setBillingGateMessage(String(gateText));
-        setBillingModalInitialTab(data?.detail?.code === 'CREDITS_EXHAUSTED' ? 'credits' : 'subscription');
+        const gateText = formatBilling402Context(
+          data,
+          uiLang === 'ar' ? 'توليد الخطة التسويقية' : 'Generate Marketing Plan',
+          uiLang === 'ar'
+        );
+        setBillingGateMessage(gateText);
+        setBillingModalInitialTab(data?.detail?.code === 'BILLING_GATE_REQUIRED' ? 'subscription' : 'credits');
         setBillingModalOpen(true);
         throw new Error(String(gateText));
       }
@@ -4192,6 +4220,7 @@ export default function App() {
         <UserProfileDrawer
         open={profileDrawerOpen}
         onClose={() => setProfileDrawerOpen(false)}
+        initialTab={profileDrawerInitialTab}
         uiLang={uiLang}
         isSuperAdmin={isSuperAdmin}
         isSessionActive={isSessionActive}
@@ -4211,6 +4240,10 @@ export default function App() {
         onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
+        onBrandUpdated={(saved) => {
+          setLiveAgencyBrand(saved);
+          refreshRegisteredTenants();
+        }}
         onNotify={showBanner}
       />
 
@@ -4266,6 +4299,7 @@ export default function App() {
         <UserProfileDrawer
         open={profileDrawerOpen}
         onClose={() => setProfileDrawerOpen(false)}
+        initialTab={profileDrawerInitialTab}
         uiLang={uiLang}
         isSuperAdmin={isSuperAdmin}
         isSessionActive={isSessionActive}
@@ -4285,6 +4319,10 @@ export default function App() {
         onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
+        onBrandUpdated={(saved) => {
+          setLiveAgencyBrand(saved);
+          refreshRegisteredTenants();
+        }}
         onNotify={showBanner}
       />
 
@@ -4453,7 +4491,14 @@ export default function App() {
         onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
-        onOpenProfileDrawer={() => setProfileDrawerOpen(true)}
+        onOpenProfileDrawer={() => {
+          setProfileDrawerInitialTab('identity');
+          setProfileDrawerOpen(true);
+        }}
+        onOpenBrandControlPanel={() => {
+          setProfileDrawerInitialTab('brand');
+          setProfileDrawerOpen(true);
+        }}
         onOpenAiAssistant={() => setConciergeDrawerOpen(true)}
         notificationSlot={
           isWorkspaceAuthenticated && Object.keys(workspaceAuthHeaders).length > 0 ? (
@@ -4607,11 +4652,7 @@ export default function App() {
                   setActiveClientId(ADHOC_ID);
                 }}
                 onSavedClient={(c) => setActiveClientId(c.customerId)}
-                onBillingRequired={(msg) => {
-                  setBillingGateMessage(msg);
-                  setBillingModalInitialTab('credits');
-                  setBillingModalOpen(true);
-                }}
+                onBillingRequired={openBillingGateModal}
                 onNotify={(t, m) => showBanner(t, m)}
               />
             )}
@@ -4659,6 +4700,11 @@ export default function App() {
                 uiLang={uiLang}
                 authHeaders={workspaceAuthHeaders}
                 compactWhenUnlocked={workspaceView !== 'commerce'}
+                onOpenBillingModal={() => {
+                  setBillingGateMessage(null);
+                  setBillingModalInitialTab('credits');
+                  setBillingModalOpen(true);
+                }}
               />
             )}
 
@@ -4688,6 +4734,8 @@ export default function App() {
               allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
               eempBrand={effectiveBrandSettings}
+              authHeaders={workspaceAuthHeaders}
+              onBillingRequired={openBillingGateModal}
               savedGraphics={savedGraphics.filter(
                 (g) => g.tenantSlug === selectedProduction.slug && (g.clientId || '') === (workProduction.clientId || (clientKey ? clientKey : ''))
               )}
@@ -4721,6 +4769,8 @@ export default function App() {
               allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
               brandsBySlug={brandsBySlug}
+              authHeaders={workspaceAuthHeaders}
+              onBillingRequired={openBillingGateModal}
               viewMode={viewMode}
               uiLang={uiLang}
               hideProductionStrip={clientsEnabled}
@@ -4865,6 +4915,7 @@ export default function App() {
               uiLang={uiLang}
               selectedProduction={workProduction}
               authHeaders={workspaceAuthHeaders}
+              onBillingRequired={openBillingGateModal}
               onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
               onNotifyFeedback={setBrandedFeedback}
             />
@@ -4990,6 +5041,7 @@ export default function App() {
               hideProductionStrip={clientsEnabled}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
               authHeaders={workspaceAuthHeaders}
+              onBillingRequired={openBillingGateModal}
               uiLang={uiLang}
               onChangeViewMode={handleChangeViewMode}
               onUpdateMultiCampaign={(plan) =>
@@ -5008,6 +5060,8 @@ export default function App() {
             <MediaPackageStudio
               production={workProduction}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+              authHeaders={workspaceAuthHeaders}
+              onBillingRequired={openBillingGateModal}
               uiLang={uiLang}
               viewMode={viewMode}
               campaignGoal={campaignGoal}
@@ -5031,6 +5085,7 @@ export default function App() {
               hideProductionStrip={clientsEnabled}
               brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
               authHeaders={workspaceAuthHeaders}
+              onBillingRequired={openBillingGateModal}
               uiLang={uiLang}
               onUpdateFunnelKit={(kit) =>
                 clientKey
@@ -5372,6 +5427,7 @@ export default function App() {
       <UserProfileDrawer
         open={profileDrawerOpen}
         onClose={() => setProfileDrawerOpen(false)}
+        initialTab={profileDrawerInitialTab}
         uiLang={uiLang}
         isSuperAdmin={isSuperAdmin}
         isSessionActive={isSessionActive}
@@ -5391,6 +5447,10 @@ export default function App() {
         onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
+        onBrandUpdated={(saved) => {
+          setLiveAgencyBrand(saved);
+          refreshRegisteredTenants();
+        }}
         onNotify={showBanner}
       />
 

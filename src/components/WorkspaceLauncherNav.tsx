@@ -134,6 +134,7 @@ interface WorkspaceLauncherNavProps {
   onSignOut: () => void;
   onPrimaryAction: () => void;
   onOpenProfileDrawer?: () => void;
+  onOpenBrandControlPanel?: () => void;
   onOpenAiAssistant?: () => void;
   notificationSlot?: React.ReactNode;
 }
@@ -182,6 +183,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   onSignOut,
   onPrimaryAction,
   onOpenProfileDrawer,
+  onOpenBrandControlPanel,
   onOpenAiAssistant,
   notificationSlot,
 }) => {
@@ -600,6 +602,21 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                     {isAr ? group.titleAr : group.titleEn}
                   </div>
                   <div className="space-y-0.5">
+                    {group.titleEn === 'Workspace Networking, Finance & Team' && isSessionActive && onOpenBrandControlPanel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLauncherOpen(false);
+                          onOpenBrandControlPanel();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 text-xs font-semibold rounded-lg transition-colors text-start text-teal-700 dark:text-teal-300 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-100/80 dark:hover:bg-teal-900/50"
+                      >
+                        <Palette className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {isAr ? 'ملف وهوية وشعار المنشأة' : 'Tenant Brand & Logo Control'}
+                        </span>
+                      </button>
+                    )}
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       const active = workspaceView === item.id;

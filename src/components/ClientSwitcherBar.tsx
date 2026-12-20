@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Building2, ExternalLink, Globe, Loader2, Pencil, Play, Plus, Save, Trash2, UserRound, X } from 'lucide-react';
 import { CAMPAIGN_GOALS } from '../data/productions';
-import { extractApiErrorMessage } from '../utils/authHeaders';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 import type { CampaignGoal, LiveSiteAudit, ProductionProfile } from '../types/marketing';
 
 /** Free-form brief the operator edits (auto-filled from the live-site inspection). */
@@ -280,10 +280,12 @@ export const ClientSwitcherBar: React.FC<{
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = extractApiErrorMessage(d, isAr ? 'تعذر فحص الموقع.' : 'Site inspection failed.', isAr);
         if (res.status === 402) {
-          onBillingRequired?.(msg);
+          const msg402 = formatBilling402Context(d, isAr ? 'فحص الموقع المباشر' : 'Inspect Live Site', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
         }
+        const msg = extractApiErrorMessage(d, isAr ? 'تعذر فحص الموقع.' : 'Site inspection failed.', isAr);
         throw new Error(msg);
       }
       const a: LiveSiteAudit = d.audit;
@@ -398,10 +400,12 @@ export const ClientSwitcherBar: React.FC<{
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = extractApiErrorMessage(d, isEdit ? 'Failed to update client' : 'Failed to save client', isAr);
         if (res.status === 402) {
-          onBillingRequired?.(msg);
+          const msg402 = formatBilling402Context(d, isAr ? 'إضافة عميل جديد' : 'Add Workspace Client', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
         }
+        const msg = extractApiErrorMessage(d, isEdit ? 'Failed to update client' : 'Failed to save client', isAr);
         throw new Error(msg);
       }
       const saved: WorkspaceClient = { ...d.client, brief: toBrief() };

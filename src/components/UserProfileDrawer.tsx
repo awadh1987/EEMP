@@ -10,12 +10,15 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Palette,
   Save,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Trash2,
+  Upload,
   UserCircle2,
   Users,
   Webhook,
@@ -26,13 +29,32 @@ import type { ProductionProfile } from '../types/marketing';
 import type { AdminUserProfile, PortalRegisteredUser } from '../types/enterpriseStudio';
 import type { StudioAccentTheme, StudioSurfaceTheme } from '../types/endToEnd';
 import type { WorkspaceViewId } from './WorkspaceLauncherNav';
-import { isSafeImageDataUrl } from '../utils/imageUpload';
+import { isSafeImageDataUrl, processUploadedImageFile } from '../utils/imageUpload';
+import { extractApiErrorMessage } from '../utils/authHeaders';
 
 export type ProfileIdentityKind = 'super_admin' | 'workspace_staff' | 'client_portal' | 'visitor';
+export type ProfileDrawerTab = 'identity' | 'brand' | 'preferences' | 'security';
+
+export interface SavedTenantBrandRecord {
+  tenantSlug?: string;
+  nameEn?: string;
+  nameAr?: string;
+  taglineEn?: string;
+  taglineAr?: string;
+  logoDataUrl?: string;
+  primaryColor?: string;
+  accentColor?: string;
+  defaultTheme?: string;
+  footerCopyrightEn?: string;
+  footerCopyrightAr?: string;
+  whatsapp?: string;
+  email?: string;
+}
 
 interface UserProfileDrawerProps {
   open: boolean;
   onClose: () => void;
+  initialTab?: ProfileDrawerTab;
   uiLang: UiLanguage;
   isSuperAdmin: boolean;
   isSessionActive: boolean;
@@ -52,12 +74,14 @@ interface UserProfileDrawerProps {
   onNavigateView: (view: WorkspaceViewId) => void;
   onSignIn: () => void;
   onSignOut: () => void;
+  onBrandUpdated?: (brand: SavedTenantBrandRecord) => void;
   onNotify?: (type: 'success' | 'error', text: string) => void;
 }
 
 export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
   open,
   onClose,
+  initialTab = 'identity',
   uiLang,
   isSuperAdmin,
   isSessionActive,
@@ -77,20 +101,150 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
   onNavigateView,
   onSignIn,
   onSignOut,
+  onBrandUpdated,
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
-  const [activeTab, setActiveTab] = useState<'identity' | 'preferences' | 'security'>('identity');
+  const [activeTab, setActiveTab] = useState<ProfileDrawerTab>(initialTab);
   const [fullName, setFullName] = useState(clientUser?.fullName || '');
   const [companyName, setCompanyName] = useState(clientUser?.companyName || '');
   const [phone, setPhone] = useState(clientUser?.whatsapp || '');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // Tenant Brand & Logo Control Panel state (scoped strictly to selectedProduction.slug)
+  const [brandLoading, setBrandLoading] = useState(false);
+  const [brandSaving, setBrandSaving] = useState(false);
+  const [brandNameEn, setBrandNameEn] = useState(selectedProduction.nameEn || '');
+  const [brandNameAr, setBrandNameAr] = useState(selectedProduction.nameAr || '');
+  const [brandTaglineEn, setBrandTaglineEn] = useState(selectedProduction.sectorEn || '');
+  const [brandTaglineAr, setBrandTaglineAr] = useState(selectedProduction.sectorAr || '');
+  const [brandLogoSrc, setBrandLogoSrc] = useState('');
+  const [brandLogoUrlInput, setBrandLogoUrlInput] = useState('');
+  const [brandClearLogo, setBrandClearLogo] = useState(false);
+  const [brandPrimaryColor, setBrandPrimaryColor] = useState('#0f766e');
+  const [brandAccentColor, setBrandAccentColor] = useState('#f59e0b');
+  const [brandEmail, setBrandEmail] = useState('');
+  const [brandWhatsapp, setBrandWhatsapp] = useState('');
+  const [brandFooterEn, setBrandFooterEn] = useState('');
+  const [brandFooterAr, setBrandFooterAr] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab || 'identity');
+    }
+  }, [open, initialTab]);
 
   useEffect(() => {
     setFullName(clientUser?.fullName || '');
     setCompanyName(clientUser?.companyName || '');
     setPhone(clientUser?.whatsapp || '');
   }, [clientUser]);
+
+  const brandAdminRoles = new Set(['tenant_admin', 'agency_admin', 'workspace_admin', 'admin', 'owner', 'super_admin']);
+  const normalizedRole = (clientUser?.role || '').trim().toLowerCase();
+  const canManageTenantBrand =
+    isSessionActive &&
+    ((isSuperAdmin && selectedProduction.slug === 'eemp') ||
+      (Boolean(clientUser) && brandAdminRoles.has(normalizedRole)));
+
+  useEffect(() => {
+    if (!open || !canManageTenantBrand || !selectedProduction.slug) return;
+    let cancelled = false;
+    setBrandLoading(true);
+    fetch(`/api/tenants/${encodeURIComponent(selectedProduction.slug)}/brand`, {
+      headers: { ...(authHeaders || {}), 'X-Tenant-Slug': selectedProduction.slug },
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.brand) return;
+        const b = data.brand as SavedTenantBrandRecord;
+        setBrandNameEn(b.nameEn || selectedProduction.nameEn || '');
+        setBrandNameAr(b.nameAr || selectedProduction.nameAr || '');
+        setBrandTaglineEn(b.taglineEn || '');
+        setBrandTaglineAr(b.taglineAr || '');
+        setBrandLogoSrc(b.logoDataUrl || '');
+        setBrandLogoUrlInput(b.logoDataUrl && b.logoDataUrl.startsWith('https://') ? b.logoDataUrl : '');
+        setBrandClearLogo(false);
+        setBrandPrimaryColor(b.primaryColor || '#0f766e');
+        setBrandAccentColor(b.accentColor || '#f59e0b');
+        setBrandEmail(b.email || '');
+        setBrandWhatsapp(b.whatsapp || '');
+        setBrandFooterEn(b.footerCopyrightEn || '');
+        setBrandFooterAr(b.footerCopyrightAr || '');
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setBrandLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, canManageTenantBrand, selectedProduction.slug, selectedProduction.nameEn, selectedProduction.nameAr, authHeaders]);
+
+  const handleUploadBrandLogo = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const dataUrl = await processUploadedImageFile(file, { maxDim: 256, squareCrop: true, quality: 0.88 });
+      setBrandLogoSrc(dataUrl);
+      setBrandLogoUrlInput('');
+      setBrandClearLogo(false);
+      onNotify?.('success', isAr ? 'تم تجهيز الشعار — اضغط حفظ لتثبيته.' : 'Logo ready — click Save Brand Settings to persist.');
+    } catch (err) {
+      onNotify?.('error', err instanceof Error ? err.message : (isAr ? 'تعذر معالجة الشعار.' : 'Unable to process logo file.'));
+    }
+  };
+
+  const handleSaveTenantBrand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageTenantBrand || !selectedProduction.slug) return;
+    setBrandSaving(true);
+    try {
+      const trimmedUrl = brandLogoUrlInput.trim();
+      const effectiveLogo = brandClearLogo ? '' : trimmedUrl || brandLogoSrc;
+      const idemKey = `brand-${selectedProduction.slug}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const res = await fetch(`/api/tenants/${encodeURIComponent(selectedProduction.slug)}/brand`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeaders || {}),
+          'X-Tenant-Slug': selectedProduction.slug,
+          'Idempotency-Key': idemKey,
+        },
+        body: JSON.stringify({
+          nameEn: brandNameEn.trim() || selectedProduction.nameEn,
+          nameAr: brandNameAr.trim() || brandNameEn.trim() || selectedProduction.nameAr,
+          taglineEn: brandTaglineEn.trim(),
+          taglineAr: brandTaglineAr.trim(),
+          logoDataUrl: effectiveLogo,
+          clearLogo: brandClearLogo,
+          primaryColor: brandPrimaryColor.trim() || '#0f766e',
+          accentColor: brandAccentColor.trim() || '#f59e0b',
+          email: brandEmail.trim(),
+          whatsapp: brandWhatsapp.trim(),
+          footerCopyrightEn: brandFooterEn.trim(),
+          footerCopyrightAr: brandFooterAr.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onNotify?.(
+          'error',
+          extractApiErrorMessage(data, isAr ? 'تعذر حفظ هوية وشعار المنشأة.' : 'Failed to save tenant brand settings.', isAr)
+        );
+        return;
+      }
+      const saved = (data.brand || {}) as SavedTenantBrandRecord;
+      setBrandLogoSrc(saved.logoDataUrl || '');
+      setBrandClearLogo(false);
+      onBrandUpdated?.(saved);
+      onNotify?.('success', isAr ? 'تم حفظ هوية وشعار المنشأة بنجاح وتحديث الشريط العلوي.' : 'Tenant brand & logo saved and synced to the workspace.');
+    } catch {
+      onNotify?.('error', isAr ? 'تعذر الاتصال بالخادم أثناء حفظ الهوية.' : 'Network error saving tenant brand settings.');
+    } finally {
+      setBrandSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -318,13 +472,16 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
         ) : (
           <>
             {/* Sub-Tabs */}
-            <div className="px-4 pt-3 pb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5">
+            <div className="px-4 pt-3 pb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 flex-wrap">
               {(
                 [
-                  { id: 'identity', icon: UserCircle2, en: 'Identity & Shortcuts', ar: 'الهوية والاختصارات' },
-                  { id: 'preferences', icon: SlidersHorizontal, en: 'Preferences', ar: 'التفضيلات' },
-                  { id: 'security', icon: ShieldCheck, en: 'Security', ar: 'الأمان والجلسة' },
-                ] as const
+                  { id: 'identity' as ProfileDrawerTab, icon: UserCircle2, en: 'Profile', ar: 'الحساب' },
+                  ...(canManageTenantBrand
+                    ? [{ id: 'brand' as ProfileDrawerTab, icon: Palette, en: 'Brand & Logo', ar: 'الهوية والشعار' }]
+                    : []),
+                  { id: 'preferences' as ProfileDrawerTab, icon: SlidersHorizontal, en: 'Preferences', ar: 'التفضيلات' },
+                  { id: 'security' as ProfileDrawerTab, icon: ShieldCheck, en: 'Security', ar: 'الأمان' },
+                ]
               ).map((tab) => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.id;
@@ -348,6 +505,220 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {activeTab === 'brand' && canManageTenantBrand && (
+                <form onSubmit={(e) => void handleSaveTenantBrand(e)} className="space-y-4">
+                  <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-3.5 flex items-center gap-3">
+                    <div
+                      className="w-12 h-12 rounded-xl border border-slate-300 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: brandPrimaryColor || '#0f766e' }}
+                    >
+                      {!brandClearLogo && isSafeImageDataUrl(brandLogoUrlInput.trim() || brandLogoSrc) ? (
+                        <img
+                          src={brandLogoUrlInput.trim() || brandLogoSrc}
+                          alt={brandNameEn || selectedProduction.slug}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-xs font-extrabold text-white">
+                          {(brandNameEn || selectedProduction.slug).replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'AG'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {isAr ? `لوحة هوية وشعار المنشأة (${selectedProduction.slug})` : `Tenant Brand & Logo Control (${selectedProduction.slug})`}
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                        {brandLoading
+                          ? isAr ? 'جاري تحميل الإعدادات المحفوظة...' : 'Loading saved brand settings...'
+                          : isAr ? 'التعديلات تُحفظ في قاعدة بيانات المنشأة وتنعكس فوراً في الشريط العلوي.' : 'Saved strictly to this tenant DB and synced live to the header.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Custom Logo Upload or HTTPS URL */}
+                  <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      {isAr ? 'شعار المنشأة (رفع صورة أو رابط HTTPS)' : 'Custom Logo (Upload Image or HTTPS URL)'}
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-700 text-white text-xs font-semibold cursor-pointer hover:opacity-90">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'رفع شعار (PNG/JPG/WebP)' : 'Upload Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            void handleUploadBrandLogo(e.target.files?.[0] || null);
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
+                      {(brandLogoSrc || brandLogoUrlInput) && !brandClearLogo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBrandClearLogo(true);
+                            setBrandLogoSrc('');
+                            setBrandLogoUrlInput('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'إزالة الشعار' : 'Clear Logo'}</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="url"
+                      dir="ltr"
+                      placeholder="https://cdn.example.com/logo.png"
+                      value={brandLogoUrlInput}
+                      onChange={(e) => {
+                        setBrandLogoUrlInput(e.target.value);
+                        setBrandClearLogo(false);
+                      }}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  {/* Display Names */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'اسم المنشأة (EN)' : 'Display Name (EN)'}
+                      </label>
+                      <input
+                        dir="ltr"
+                        value={brandNameEn}
+                        onChange={(e) => setBrandNameEn(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'اسم المنشأة (AR)' : 'Display Name (AR)'}
+                      </label>
+                      <input
+                        dir="rtl"
+                        value={brandNameAr}
+                        onChange={(e) => setBrandNameAr(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Taglines */}
+                  <div className="grid grid-cols-1 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'الشعار التعريفي (EN)' : 'Tagline (EN)'}
+                      </label>
+                      <input
+                        dir="ltr"
+                        value={brandTaglineEn}
+                        onChange={(e) => setBrandTaglineEn(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'الشعار التعريفي (AR)' : 'Tagline (AR)'}
+                      </label>
+                      <input
+                        dir="rtl"
+                        value={brandTaglineAr}
+                        onChange={(e) => setBrandTaglineAr(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Brand Colors */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'اللون الرئيسي' : 'Primary Color'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={/^#[0-9a-fA-F]{6}$/.test(brandPrimaryColor) ? brandPrimaryColor : '#0f766e'}
+                          onChange={(e) => setBrandPrimaryColor(e.target.value)}
+                          className="w-8 h-8 rounded cursor-pointer border border-slate-300"
+                        />
+                        <input
+                          dir="ltr"
+                          value={brandPrimaryColor}
+                          onChange={(e) => setBrandPrimaryColor(e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'لون التمييز' : 'Accent Color'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={/^#[0-9a-fA-F]{6}$/.test(brandAccentColor) ? brandAccentColor : '#f59e0b'}
+                          onChange={(e) => setBrandAccentColor(e.target.value)}
+                          className="w-8 h-8 rounded cursor-pointer border border-slate-300"
+                        />
+                        <input
+                          dir="ltr"
+                          value={brandAccentColor}
+                          onChange={(e) => setBrandAccentColor(e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Contact Profile Metadata */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'البريد الرسمي للمنشأة' : 'Contact Email'}
+                      </label>
+                      <input
+                        type="email"
+                        dir="ltr"
+                        value={brandEmail}
+                        onChange={(e) => setBrandEmail(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {isAr ? 'واتساب المنشأة' : 'WhatsApp'}
+                      </label>
+                      <input
+                        dir="ltr"
+                        value={brandWhatsapp}
+                        onChange={(e) => setBrandWhatsapp(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={brandSaving || brandLoading}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-colors disabled:opacity-60"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>
+                      {brandSaving
+                        ? isAr ? 'جارٍ الحفظ...' : 'Saving...'
+                        : isAr ? 'حفظ هوية وشعار المنشأة' : 'Save Brand & Logo Settings'}
+                    </span>
+                  </button>
+                </form>
+              )}
               {activeTab === 'identity' && (
                 <>
                   {/* SUPER ADMIN IDENTITY SECTION (NO <slug> SWITCHER!) */}

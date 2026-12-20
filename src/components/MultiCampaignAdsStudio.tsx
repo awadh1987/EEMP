@@ -16,7 +16,7 @@ import { BilingualBlock } from './BilingualBlock';
 import { triggerDownload } from '../utils/manualExport';
 import { triggerDataUrlDownload } from '../utils/packageZip';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
-import { extractApiErrorMessage } from '../utils/authHeaders';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
 import type { WorkProduction } from './ClientSwitcherBar';
 import type { TenantBrandIdentity } from '../types/enterpriseStudio';
@@ -49,6 +49,7 @@ interface MultiCampaignAdsStudioProps {
   hideProductionStrip?: boolean;
   brandIdentity?: TenantBrandIdentity | null;
   authHeaders?: Record<string, string>;
+  onBillingRequired?: (message: string) => void;
   uiLang?: UiLanguage;
   onChangeViewMode: (mode: ViewLanguageMode) => void;
   onUpdateMultiCampaign: (plan: GeneratedMultiCampaignPlan) => void;
@@ -88,6 +89,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   hideProductionStrip = false,
   brandIdentity = null,
   authHeaders,
+  onBillingRequired,
   uiLang,
   onChangeViewMode,
   onUpdateMultiCampaign,
@@ -223,7 +225,14 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Multi-campaign generation failed.', isAr));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد خطة الحملات المتعددة' : 'Multi-Campaign Plan', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Multi-campaign generation failed.', isAr));
+      }
       onUpdateMultiCampaign(data.plan);
       onNotify(
         'success',
@@ -265,7 +274,14 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Paid Ads generation failed.', isAr));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد حزمة الإعلانات المدفوعة' : 'Paid Ads Matrix', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Paid Ads generation failed.', isAr));
+      }
       onUpdateAdsKit(data.adsKit);
       onNotify(
         'success',
@@ -279,6 +295,11 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   };
 
   const extractApiError = (res: Response, data: Record<string, unknown>, fallback: string): string => {
+    if (res.status === 402) {
+      const msg402 = formatBilling402Context(data, fallback, isAr);
+      onBillingRequired?.(msg402);
+      return msg402;
+    }
     const rawMsg = extractApiErrorMessage(data, '', isAr);
     return rawMsg ? `${rawMsg} (HTTP ${res.status})` : `${fallback} (HTTP ${res.status})`;
   };

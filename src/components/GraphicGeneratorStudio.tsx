@@ -33,6 +33,7 @@ import {
   renderCompositedGraphicPng,
 } from '../utils/graphicCanvasExport';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
+import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
 
 function deriveClientMonogram(nameEn?: string, nameAr?: string): string {
   const raw = (nameEn || nameAr || '').trim();
@@ -72,6 +73,8 @@ interface GraphicGeneratorStudioProps {
   uiLang: UiLanguage;
   /** Hides the inner tenant dropdown so the top Active Client switcher is the single source of truth. */
   hideProductionStrip?: boolean;
+  authHeaders?: Record<string, string>;
+  onBillingRequired?: (message: string) => void;
   onSelectProduction: (prod: ProductionProfile) => void;
   onSaveGraphic: (asset: GeneratedGraphicAsset) => void;
   onDeleteGraphic: (assetId: string) => void;
@@ -250,6 +253,8 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
   initialSeed,
   uiLang,
   hideProductionStrip = false,
+  authHeaders,
+  onBillingRequired,
   onSelectProduction,
   onSaveGraphic,
   onDeleteGraphic,
@@ -433,7 +438,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     try {
       const res = await fetch('/api/ai/enhance-graphic-brief', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -446,8 +451,15 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
           secondaryHex: brandColors.secondary,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Art direction enhancement failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'صياغة التوجيه الفني AI' : 'AI Art Direction Brief', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Art direction enhancement failed.', isAr));
+      }
 
       if (data.title) setDesignTitle(data.title);
       if (data.artDirectionPrompt) setArtPrompt(data.artDirectionPrompt);
@@ -495,7 +507,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -504,8 +516,15 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
           quality,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Graphic generation failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'توليد التصميم الجرافيكي AI' : 'AI Graphic Generation', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'Graphic generation failed.', isAr));
+      }
 
       setCurrentImageUrl(data.imageDataUrl);
       setLastModel(data.model || (quality === 'standard' ? 'gemini-3.1-flash-lite-image' : 'gemini-nano-banana-3'));
@@ -570,7 +589,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     try {
       const res = await fetch('/api/ai/edit-graphic', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        headers: { 'Content-Type': 'application/json', ...(authHeaders || {}), 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
           clientId: production.clientId,
@@ -580,8 +599,15 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
           quality,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI graphic remix failed.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402) {
+          const msg402 = formatBilling402Context(data, isAr ? 'تعديل التصميم بالذكاء الاصطناعي' : 'AI Graphic Remix', isAr);
+          onBillingRequired?.(msg402);
+          throw new Error(msg402);
+        }
+        throw new Error(extractApiErrorMessage(data, 'AI graphic remix failed.', isAr));
+      }
 
       setCurrentImageUrl(data.imageDataUrl);
       setLastModel(data.model || lastModel);

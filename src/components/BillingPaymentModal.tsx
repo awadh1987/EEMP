@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   CreditCard,
@@ -21,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { extractApiErrorMessage } from '../utils/authHeaders';
+import type { AiPricingItem } from './WorkspaceAiBillingGate';
 import type { UiLanguage } from '../i18n/uiStrings';
 import type { PortalRegisteredUser } from '../types/enterpriseStudio';
 
@@ -226,6 +229,8 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
 
   // AI Credits & PAYG state
   const [creditCosts, setCreditCosts] = useState<Record<string, CreditCostMeta>>({});
+  const [pricingCatalog, setPricingCatalog] = useState<AiPricingItem[]>([]);
+  const [pricingExpanded, setPricingExpanded] = useState(false);
   const [topupPacks, setTopupPacks] = useState<TopupPack[]>([]);
   const [recentLedger, setRecentLedger] = useState<CreditLedgerEntry[]>([]);
   const [byClient, setByClient] = useState<ClientCreditSummary[]>([]);
@@ -270,7 +275,7 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
     setLoading(true);
     try {
       const headers = { ...authHeaders, 'X-Tenant-Slug': tenantSlug };
-      const [billingRes, creditsRes, clientPayRes] = await Promise.all([
+      const [billingRes, creditsRes, clientPayRes, aiBillingRes] = await Promise.all([
         isClientOnly
           ? Promise.resolve(null)
           : fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/billing`, { headers }),
@@ -278,6 +283,9 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           ? Promise.resolve(null)
           : fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/credits`, { headers }),
         fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/client-payments`, { headers }),
+        isClientOnly || tenantSlug === 'eemp'
+          ? Promise.resolve(null)
+          : fetch(`/api/workspaces/${encodeURIComponent(tenantSlug)}/ai-billing`, { headers }),
       ]);
       if (billingRes && billingRes.ok) {
         const data = await billingRes.json();
@@ -315,6 +323,12 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
       if (clientPayRes.ok) {
         const cData = await clientPayRes.json();
         if (Array.isArray(cData?.payments)) setClientPayments(cData.payments);
+      }
+      if (aiBillingRes && aiBillingRes.ok) {
+        const aiData = await aiBillingRes.json().catch(() => ({}));
+        if (Array.isArray(aiData?.pricingCatalog)) {
+          setPricingCatalog(aiData.pricingCatalog as AiPricingItem[]);
+        }
       }
     } catch {
       onNotify(
@@ -1083,36 +1097,86 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
                 </form>
               </div>
 
-              {/* Action Credit Weighting Table */}
-              <div className="space-y-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {isAr ? 'جدول أوزان استهلاك رصيد الذكاء الاصطناعي (تكلفة واقعية)' : 'Cost-Aware AI Credit Weighting Table'}
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {Object.entries(creditCosts).map(([key, meta]) => (
-                    <div
-                      key={key}
-                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <span className="text-slate-700 dark:text-slate-300 leading-snug">
-                        {isAr ? meta.labelAr : meta.labelEn}
-                      </span>
-                      <span
-                        className={`shrink-0 px-2 py-0.5 rounded-full font-mono font-bold text-[11px] ${
-                          meta.credits === 0
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                            : meta.credits <= 2
-                            ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
-                            : meta.credits <= 10
-                            ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                            : 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300'
-                        }`}
-                      >
-                        {meta.credits === 0 ? (isAr ? 'مجاني (0)' : '0 Free') : `${meta.credits} cr`}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+              {/* Collapsible 3-Column AI Pricing Transparency Drawer */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setPricingExpanded((v) => !v)}
+                  aria-expanded={pricingExpanded}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100/80 dark:hover:bg-slate-900/70 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                    <span>
+                      {isAr
+                        ? 'عرض تسعير عمليات الذكاء الاصطناعي / View AI Pricing'
+                        : 'View AI Pricing / عرض تسعير عمليات الذكاء الاصطناعي'}
+                    </span>
+                  </span>
+                  {pricingExpanded ? (
+                    <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                </button>
+                {pricingExpanded && (
+                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 bg-white dark:bg-slate-950">
+                    {pricingCatalog.length > 0 ? (
+                      <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                        <table className="w-full text-xs">
+                          <thead className="bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="text-start px-3 py-2">{isAr ? 'العملية الذكية (AI Tool)' : 'AI Operation'}</th>
+                              <th className="text-start px-3 py-2">{isAr ? 'الرصيد / تكلفة المساحة' : 'Workspace Credits & Cost'}</th>
+                              <th className="text-start px-3 py-2">{isAr ? 'السعر المقترح للعميل' : 'Suggested Client Price'}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                            {pricingCatalog.map((item) => (
+                              <tr key={item.toolKey}>
+                                <td className="px-3 py-2 font-medium text-slate-800 dark:text-slate-200">
+                                  {isAr ? item.labelAr : item.labelEn}
+                                </td>
+                                <td className="px-3 py-2 font-mono font-bold text-teal-700 dark:text-teal-300">
+                                  {item.workspaceCreditsCost} cr (${item.workspaceChargeUsd.toFixed(2)})
+                                </td>
+                                <td className="px-3 py-2 text-slate-600 dark:text-slate-400">
+                                  {item.suggestedClientPriceHint || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {Object.entries(creditCosts).map(([key, meta]) => (
+                          <div
+                            key={key}
+                            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="text-slate-700 dark:text-slate-300 leading-snug">
+                              {isAr ? meta.labelAr : meta.labelEn}
+                            </span>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded-full font-mono font-bold text-[11px] ${
+                                meta.credits === 0
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : meta.credits <= 2
+                                  ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                                  : meta.credits <= 10
+                                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                  : 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300'
+                              }`}
+                            >
+                              {meta.credits === 0 ? (isAr ? 'مجاني (0)' : '0 Free') : `${meta.credits} cr`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Per-Client Cost Visibility & Recent Ledger */}
