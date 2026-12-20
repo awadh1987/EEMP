@@ -4769,7 +4769,7 @@ export default function App() {
           ) : workspaceView === 'e2ePlatform' ? (
             <EndToEndMarketingSuite
               uiLang={uiLang}
-              selectedProduction={selectedProduction}
+              selectedProduction={workProduction}
               authHeaders={workspaceAuthHeaders}
               onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
               onNotifyFeedback={setBrandedFeedback}

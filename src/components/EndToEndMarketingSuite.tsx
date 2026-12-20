@@ -148,6 +148,24 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   const [expVarA, setExpVarA] = useState('Control A: Standard Offer');
   const [expVarB, setExpVarB] = useState('Challenger B: Instant WhatsApp Quote');
 
+  const activeClientId = (selectedProduction as { clientId?: string }).clientId;
+  const e2eHeaders = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(authHeaders || {}),
+      'X-Tenant-Slug': activeTenantSlug,
+    }),
+    [authHeaders, activeTenantSlug]
+  );
+
+  const extractApiError = (res: Response, data: Record<string, unknown>, fallback: string): string => {
+    const raw =
+      (typeof data?.error === 'string' && data.error.trim()) ||
+      (typeof data?.detail === 'string' && data.detail.trim()) ||
+      '';
+    return raw ? `${raw} (HTTP ${res.status})` : `${fallback} (HTTP ${res.status})`;
+  };
+
   const fetchOverview = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
@@ -156,8 +174,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
         `/api/e2e/overview?tenantSlug=${encodeURIComponent(activeTenantSlug)}`,
         { headers: { ...(authHeaders || {}), 'X-Tenant-Slug': activeTenantSlug } }
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.detail || 'Failed to load End-to-End overview');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractApiError(res, data, 'Failed to load End-to-End overview'));
       setSnapshot(data as E2eMarketingSnapshot);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load workspace');
@@ -199,9 +217,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/orchestrate-launch', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             brandName: activeBrandName,
             domainUrl: activeDomainUrl,
             goal:
@@ -209,8 +228,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
               `Launch commercial End-to-End campaign for ${activeBrandName} to scale qualified leads & revenue`,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Orchestration failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Orchestration failed'));
         if (data.snapshot) setSnapshot(data.snapshot);
         setLaunchGoal('');
         notify(
@@ -221,11 +240,13 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
           `تمت إضافة المحتوى ورحلة الأتمتة وذكاء السوق وتجربة A/B بنجاح`
         );
       } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Request failed';
         notify(
           'error',
           'Orchestration Failed',
           'تعذر تشغيل المحرك المتكامل',
-          err instanceof Error ? err.message : 'Request failed'
+          msg,
+          msg
         );
       }
     });
@@ -240,9 +261,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/calendar', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             channel: calChannel,
             campaignName: calCampaign.trim() || 'Always-On Growth',
             titleEn: calTitleEn.trim(),
@@ -253,8 +275,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
             status: 'scheduled',
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to save post');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Failed to save post'));
         setCalTitleEn('');
         setCalTitleAr('');
         setCalCaptionEn('');
@@ -278,17 +300,18 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/calendar/ai-generate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             brandName: activeBrandName,
             domainUrl: activeDomainUrl,
             campaignGoal:
               launchGoal.trim() || 'Drive qualified leads, instant quotes, and high-trust brand authority',
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'AI generation failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'AI generation failed'));
         await fetchOverview();
         notify(
           'success',
@@ -308,20 +331,25 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch(`/api/e2e/calendar/${id}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status }),
+          headers: e2eHeaders,
+          body: JSON.stringify({ tenantSlug: activeTenantSlug, status }),
         });
-        if (!res.ok) throw new Error('Update failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Update failed'));
         await fetchOverview();
-      } catch {
-        notify('error', 'Update Failed', 'تعذر تحديث الحالة');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'Update Failed', 'تعذر تحديث الحالة', msg, msg);
       }
     });
   };
 
   const handleDeletePost = async (id: number) => {
     await runGuarded(`del-post-${id}`, async () => {
-      const res = await fetch(`/api/e2e/calendar/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/e2e/calendar/${id}?tenantSlug=${encodeURIComponent(activeTenantSlug)}`, {
+        method: 'DELETE',
+        headers: e2eHeaders,
+      });
       if (res.ok) await fetchOverview();
     });
   };
@@ -335,9 +363,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/workflows', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             nameEn: wfNameEn.trim(),
             nameAr: wfNameAr.trim() || wfNameEn.trim(),
             triggerEvent: wfTrigger,
@@ -361,7 +390,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
             ],
           }),
         });
-        if (!res.ok) throw new Error('Failed to create workflow');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Failed to create workflow'));
         setWfNameEn('');
         setWfNameAr('');
         setWfStepAction('');
@@ -369,7 +399,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
         await fetchOverview();
         notify('success', 'Workflow Activated', 'تم تفعيل رحلة الأتمتة');
       } catch (err) {
-        notify('error', 'Save Failed', 'فشل الحفظ', err instanceof Error ? err.message : '');
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'Save Failed', 'فشل الحفظ', msg, msg);
       }
     });
   };
@@ -380,19 +411,22 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/workflows/ai-build', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             brandName: activeBrandName,
             goal: aiWfGoal.trim() || 'Convert pricing visitors & proposal viewers into signed contracts',
           }),
         });
-        if (!res.ok) throw new Error('AI workflow failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'AI workflow failed'));
         setAiWfGoal('');
         await fetchOverview();
         notify('success', 'AI Journey Deployed', 'تم نشر رحلة الأتمتة الذكية');
       } catch (err) {
-        notify('error', 'AI Build Failed', 'تعذر البناء الذكي', err instanceof Error ? err.message : '');
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'AI Build Failed', 'تعذر البناء الذكي', msg, msg);
       }
     });
   };
@@ -401,8 +435,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
     await runGuarded(`wf-toggle-${id}`, async () => {
       const res = await fetch(`/api/e2e/workflows/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus }),
+        headers: e2eHeaders,
+        body: JSON.stringify({ tenantSlug: activeTenantSlug, status: nextStatus }),
       });
       if (res.ok) await fetchOverview();
     });
@@ -411,7 +445,11 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   const handleRunWorkflowNow = async (id: number) => {
     await runGuarded(`wf-run-${id}`, async () => {
       notify('processing', 'Executing Automation Batch…', 'جاري تشغيل دفعة الأتمتة…');
-      const res = await fetch(`/api/e2e/workflows/${id}/run`, { method: 'POST' });
+      const res = await fetch(`/api/e2e/workflows/${id}/run?tenantSlug=${encodeURIComponent(activeTenantSlug)}`, {
+        method: 'POST',
+        headers: e2eHeaders,
+      });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         await fetchOverview();
         notify(
@@ -422,7 +460,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
           'تم تحديث الإحصائيات وسجل التاريخ تلقائياً'
         );
       } else {
-        notify('error', 'Execution Failed', 'فشل التشغيل');
+        const msg = extractApiError(res, data, 'Execution failed');
+        notify('error', 'Execution Failed', 'فشل التشغيل', msg, msg);
       }
     });
   };
@@ -436,9 +475,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/intel', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             intelType,
             nameEn: intelNameEn.trim(),
             nameAr: intelNameAr.trim() || intelNameEn.trim(),
@@ -453,7 +493,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
             opportunities: ['Capture high-intent bilingual queries with instant quote CTA'],
           }),
         });
-        if (!res.ok) throw new Error('Save failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Save failed'));
         setIntelNameEn('');
         setIntelNameAr('');
         setIntelSummaryEn('');
@@ -461,8 +502,9 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
         setIntelFormOpen(false);
         await fetchOverview();
         notify('success', 'Intel Profile Saved', 'تم حفظ ملف الذكاء السوقي');
-      } catch {
-        notify('error', 'Save Failed', 'تعذر الحفظ');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'Save Failed', 'تعذر الحفظ', msg, msg);
       }
     });
   };
@@ -477,19 +519,22 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/intel/ai-analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             brandName: activeBrandName,
             sector: selectedProduction.sectorEn || 'Commercial Digital Services',
             domainUrl: activeDomainUrl,
           }),
         });
-        if (!res.ok) throw new Error('Scan failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Scan failed'));
         await fetchOverview();
         notify('success', 'Market Intelligence Updated', 'تم تحديث ذكاء السوق والمنافسين');
-      } catch {
-        notify('error', 'Market Scan Failed', 'تعذر إجراء المسح السوقي');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'Market Scan Failed', 'تعذر إجراء المسح السوقي', msg, msg);
       }
     });
   };
@@ -502,9 +547,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/attribution', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: e2eHeaders,
           body: JSON.stringify({
             tenantSlug: activeTenantSlug,
+            clientId: activeClientId,
             periodMonth: '2026-12',
             channel: attrChannel,
             spendUsd: Number(attrSpend || 0),
@@ -515,12 +561,14 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
             clicks: Math.max(100, Number(attrLeads || 10) * 18),
           }),
         });
-        if (!res.ok) throw new Error('Attribution update failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Attribution update failed'));
         setAttrFormOpen(false);
         await fetchOverview();
         notify('success', 'Channel Attribution Saved', 'تم تحديث نسب العائد بنجاح');
-      } catch {
-        notify('error', 'Save Failed', 'فشل حفظ البيانات');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'Save Failed', 'فشل حفظ البيانات', msg, msg);
       }
     });
   };
@@ -531,15 +579,16 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
       try {
         const res = await fetch('/api/e2e/attribution/ai-optimize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tenantSlug: activeTenantSlug }),
+          headers: e2eHeaders,
+          body: JSON.stringify({ tenantSlug: activeTenantSlug, clientId: activeClientId }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Optimization failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(extractApiError(res, data, 'Optimization failed'));
         setRoasAdvice(data.recommendation);
         notify('success', 'AI Budget Plan Ready', 'خطة إعادة توزيع الميزانية جاهزة');
-      } catch {
-        notify('error', 'Optimization Failed', 'تعذر التحليل الذكي');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        notify('error', 'Optimization Failed', 'تعذر التحليل الذكي', msg, msg);
       }
     });
   };
@@ -550,9 +599,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
     await runGuarded('create-exp', async () => {
       const res = await fetch('/api/e2e/experiments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: e2eHeaders,
         body: JSON.stringify({
           tenantSlug: activeTenantSlug,
+          clientId: activeClientId,
           nameEn: expNameEn.trim(),
           nameAr: expNameEn.trim(),
           channel: expChannel,
@@ -576,8 +626,9 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
     await runGuarded(`exp-win-${id}`, async () => {
       const res = await fetch(`/api/e2e/experiments/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: e2eHeaders,
         body: JSON.stringify({
+          tenantSlug: activeTenantSlug,
           status: winner,
           winnerNotes:
             winner === 'winner_b'
@@ -1611,7 +1662,10 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await fetch(`/api/e2e/intel/${item.id}`, { method: 'DELETE' });
+                      const res = await fetch(`/api/e2e/intel/${item.id}?tenantSlug=${encodeURIComponent(activeTenantSlug)}`, {
+                        method: 'DELETE',
+                        headers: e2eHeaders,
+                      });
                       if (res.ok) await fetchOverview();
                     }}
                     className="text-slate-400 hover:text-rose-500"

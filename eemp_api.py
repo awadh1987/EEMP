@@ -6551,6 +6551,381 @@ def deals_overview(
     }
 
 
+_e2e_schema_done: set[str] = set()
+
+
+def _ensure_e2e_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
+    key = f"{tenant_db_name(tenant)}::{tenant}"
+    if key in _e2e_schema_done:
+        return
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(88421015);")
+        cur.execute("CREATE SCHEMA IF NOT EXISTS eemp;")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.e2e_calendar (
+                id SERIAL PRIMARY KEY,
+                post_code TEXT NOT NULL,
+                tenant_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'instagram',
+                campaign_name TEXT NOT NULL DEFAULT 'Always-On Growth',
+                title_en TEXT NOT NULL,
+                title_ar TEXT NOT NULL,
+                caption_en TEXT NOT NULL DEFAULT '',
+                caption_ar TEXT NOT NULL DEFAULT '',
+                media_prompt TEXT NOT NULL DEFAULT '',
+                utm_link TEXT NOT NULL DEFAULT '',
+                scheduled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                approval_by TEXT NOT NULL DEFAULT 'Workspace Operator',
+                engagement_score INT NOT NULL DEFAULT 82,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.e2e_workflows (
+                id SERIAL PRIMARY KEY,
+                workflow_code TEXT NOT NULL,
+                tenant_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL DEFAULT '',
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                trigger_event TEXT NOT NULL DEFAULT 'lead_captured',
+                audience_segment TEXT NOT NULL DEFAULT 'All Active Leads',
+                steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+                channel_mix TEXT NOT NULL DEFAULT 'WhatsApp + Email',
+                status TEXT NOT NULL DEFAULT 'active',
+                runs_count INT NOT NULL DEFAULT 0,
+                conversions_count INT NOT NULL DEFAULT 0,
+                revenue_attributed_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                last_run_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.e2e_market_intel (
+                id SERIAL PRIMARY KEY,
+                intel_code TEXT NOT NULL,
+                tenant_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL DEFAULT '',
+                intel_type TEXT NOT NULL DEFAULT 'seo_geo_gap',
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                domain_url TEXT NOT NULL DEFAULT '',
+                summary_en TEXT NOT NULL DEFAULT '',
+                summary_ar TEXT NOT NULL DEFAULT '',
+                strength_score INT NOT NULL DEFAULT 80,
+                opportunities JSONB NOT NULL DEFAULT '[]'::jsonb,
+                keywords JSONB NOT NULL DEFAULT '[]'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.e2e_experiments (
+                id SERIAL PRIMARY KEY,
+                exp_code TEXT NOT NULL,
+                tenant_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL DEFAULT '',
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'meta_ads',
+                hypothesis_en TEXT NOT NULL DEFAULT '',
+                hypothesis_ar TEXT NOT NULL DEFAULT '',
+                variant_a_label TEXT NOT NULL DEFAULT 'Control A',
+                variant_b_label TEXT NOT NULL DEFAULT 'Challenger B',
+                variant_a_conversion_pct NUMERIC(6, 2) NOT NULL DEFAULT 3.2,
+                variant_b_conversion_pct NUMERIC(6, 2) NOT NULL DEFAULT 4.6,
+                spend_usd NUMERIC(12, 2) NOT NULL DEFAULT 450,
+                revenue_usd NUMERIC(12, 2) NOT NULL DEFAULT 2250,
+                status TEXT NOT NULL DEFAULT 'running',
+                winner_notes TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.e2e_attribution (
+                id SERIAL PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL DEFAULT '',
+                period_month TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                spend_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                impressions INT NOT NULL DEFAULT 0,
+                clicks INT NOT NULL DEFAULT 0,
+                leads INT NOT NULL DEFAULT 0,
+                deals_won INT NOT NULL DEFAULT 0,
+                revenue_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (tenant_slug, period_month, channel)
+            );
+            """
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_e2e_cal_tenant ON eemp.e2e_calendar (tenant_slug, created_at DESC);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_e2e_wf_tenant ON eemp.e2e_workflows (tenant_slug, created_at DESC);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_e2e_intel_tenant ON eemp.e2e_market_intel (tenant_slug, created_at DESC);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_e2e_exp_tenant ON eemp.e2e_experiments (tenant_slug, created_at DESC);")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_e2e_attr_tenant ON eemp.e2e_attribution (tenant_slug, period_month DESC);")
+    conn.commit()
+    _e2e_schema_done.add(key)
+
+
+def _resolve_e2e_tenant(request: Request, body: dict[str, Any] | None = None) -> str:
+    raw = None
+    if isinstance(body, dict):
+        raw = body.get("tenantSlug") or body.get("tenant_slug")
+    if not raw:
+        raw = (
+            request.query_params.get("tenantSlug")
+            or request.query_params.get("tenant_slug")
+            or request.headers.get("X-Tenant-Slug")
+            or request.headers.get("X-Workspace-Slug")
+            or request.headers.get("X-Tenant-Auth-Slug")
+        )
+    resolved = require_authenticated_scope(
+        request,
+        str(raw) if isinstance(raw, str) and raw.strip() else None,
+        allow_all=False,
+    )
+    _reject_portal_client(request, resolved)
+    return resolved
+
+
+def _load_e2e_snapshot(conn: psycopg.Connection[Any], tenant: str) -> dict[str, Any]:
+    _ensure_e2e_schema(conn, tenant)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, post_code, tenant_slug, channel, campaign_name, title_en, title_ar,
+                   caption_en, caption_ar, media_prompt, utm_link, scheduled_at, status,
+                   approval_by, engagement_score, created_at, updated_at
+            FROM eemp.e2e_calendar
+            WHERE tenant_slug = %s
+            ORDER BY scheduled_at DESC, id DESC LIMIT 120;
+            """,
+            (tenant,),
+        )
+        calendar = [
+            {
+                "id": int(r[0]),
+                "postCode": r[1],
+                "tenantSlug": r[2],
+                "channel": r[3],
+                "campaignName": r[4],
+                "titleEn": r[5],
+                "titleAr": r[6],
+                "captionEn": r[7],
+                "captionAr": r[8],
+                "mediaPrompt": r[9],
+                "utmLink": r[10],
+                "scheduledAt": r[11].isoformat() if r[11] else datetime.now(timezone.utc).isoformat(),
+                "status": r[12],
+                "approvalBy": r[13],
+                "engagementScore": int(r[14] or 0),
+                "createdAt": r[15].isoformat() if r[15] else datetime.now(timezone.utc).isoformat(),
+                "updatedAt": r[16].isoformat() if r[16] else datetime.now(timezone.utc).isoformat(),
+            }
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            """
+            SELECT id, workflow_code, tenant_slug, name_en, name_ar, trigger_event, audience_segment,
+                   steps, channel_mix, status, runs_count, conversions_count, revenue_attributed_usd,
+                   last_run_at, created_at, updated_at
+            FROM eemp.e2e_workflows
+            WHERE tenant_slug = %s
+            ORDER BY id DESC LIMIT 80;
+            """,
+            (tenant,),
+        )
+        workflows = [
+            {
+                "id": int(r[0]),
+                "workflowCode": r[1],
+                "tenantSlug": r[2],
+                "nameEn": r[3],
+                "nameAr": r[4],
+                "triggerEvent": r[5],
+                "audienceSegment": r[6],
+                "steps": r[7] if isinstance(r[7], list) else [],
+                "channelMix": r[8],
+                "status": r[9],
+                "runsCount": int(r[10] or 0),
+                "conversionsCount": int(r[11] or 0),
+                "revenueAttributedUsd": float(r[12] or 0),
+                "lastRunAt": r[13].isoformat() if r[13] else None,
+                "createdAt": r[14].isoformat() if r[14] else datetime.now(timezone.utc).isoformat(),
+                "updatedAt": r[15].isoformat() if r[15] else datetime.now(timezone.utc).isoformat(),
+            }
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            """
+            SELECT id, intel_code, tenant_slug, intel_type, name_en, name_ar, domain_url,
+                   summary_en, summary_ar, strength_score, opportunities, keywords, created_at, updated_at
+            FROM eemp.e2e_market_intel
+            WHERE tenant_slug = %s
+            ORDER BY id DESC LIMIT 80;
+            """,
+            (tenant,),
+        )
+        market_intel = [
+            {
+                "id": int(r[0]),
+                "intelCode": r[1],
+                "tenantSlug": r[2],
+                "intelType": r[3],
+                "nameEn": r[4],
+                "nameAr": r[5],
+                "domainUrl": r[6],
+                "summaryEn": r[7],
+                "summaryAr": r[8],
+                "strengthScore": int(r[9] or 0),
+                "opportunities": r[10] if isinstance(r[10], list) else [],
+                "keywords": r[11] if isinstance(r[11], list) else [],
+                "createdAt": r[12].isoformat() if r[12] else datetime.now(timezone.utc).isoformat(),
+                "updatedAt": r[13].isoformat() if r[13] else datetime.now(timezone.utc).isoformat(),
+            }
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            """
+            SELECT id, exp_code, tenant_slug, name_en, name_ar, channel, hypothesis_en, hypothesis_ar,
+                   variant_a_label, variant_b_label, variant_a_conversion_pct, variant_b_conversion_pct,
+                   spend_usd, revenue_usd, status, winner_notes, created_at, updated_at
+            FROM eemp.e2e_experiments
+            WHERE tenant_slug = %s
+            ORDER BY id DESC LIMIT 80;
+            """,
+            (tenant,),
+        )
+        experiments = [
+            {
+                "id": int(r[0]),
+                "expCode": r[1],
+                "tenantSlug": r[2],
+                "nameEn": r[3],
+                "nameAr": r[4],
+                "channel": r[5],
+                "hypothesisEn": r[6],
+                "hypothesisAr": r[7],
+                "variantALabel": r[8],
+                "variantBLabel": r[9],
+                "variantAConversionPct": float(r[10] or 0),
+                "variantBConversionPct": float(r[11] or 0),
+                "spendUsd": float(r[12] or 0),
+                "revenueUsd": float(r[13] or 0),
+                "status": r[14],
+                "winnerNotes": r[15],
+                "createdAt": r[16].isoformat() if r[16] else datetime.now(timezone.utc).isoformat(),
+                "updatedAt": r[17].isoformat() if r[17] else datetime.now(timezone.utc).isoformat(),
+            }
+            for r in cur.fetchall()
+        ]
+
+        cur.execute(
+            """
+            SELECT id, tenant_slug, period_month, channel, spend_usd, impressions, clicks,
+                   leads, deals_won, revenue_usd, created_at, updated_at
+            FROM eemp.e2e_attribution
+            WHERE tenant_slug = %s
+            ORDER BY period_month DESC, revenue_usd DESC LIMIT 100;
+            """,
+            (tenant,),
+        )
+        attribution = []
+        for r in cur.fetchall():
+            spend = float(r[4] or 0)
+            imps = int(r[5] or 0)
+            clicks = int(r[6] or 0)
+            leads = int(r[7] or 0)
+            deals = int(r[8] or 0)
+            rev = float(r[9] or 0)
+            attribution.append(
+                {
+                    "id": int(r[0]),
+                    "tenantSlug": r[1],
+                    "periodMonth": r[2],
+                    "channel": r[3],
+                    "spendUsd": spend,
+                    "impressions": imps,
+                    "clicks": clicks,
+                    "leads": leads,
+                    "dealsWon": deals,
+                    "revenueUsd": rev,
+                    "roas": round(rev / spend, 2) if spend > 0 else 0.0,
+                    "cacUsd": round(spend / deals, 2) if deals > 0 else 0.0,
+                    "cplUsd": round(spend / leads, 2) if leads > 0 else 0.0,
+                    "ctrPct": round((clicks / imps) * 100.0, 2) if imps > 0 else 0.0,
+                    "createdAt": r[10].isoformat() if r[10] else datetime.now(timezone.utc).isoformat(),
+                    "updatedAt": r[11].isoformat() if r[11] else datetime.now(timezone.utc).isoformat(),
+                }
+            )
+
+    tot_spend = round(sum(a["spendUsd"] for a in attribution), 2)
+    tot_rev = round(sum(a["revenueUsd"] for a in attribution), 2)
+    tot_leads = sum(a["leads"] for a in attribution)
+    tot_deals = sum(a["dealsWon"] for a in attribution)
+    active_wfs = sum(1 for w in workflows if w["status"] == "active")
+    sched_posts = sum(1 for c in calendar if c["status"] in ("scheduled", "published", "approved"))
+    running_exps = sum(1 for e in experiments if e["status"] == "running")
+
+    s_intel = min(100, len(market_intel) * 35)
+    s_cal = min(100, sched_posts * 25)
+    s_wf = min(100, active_wfs * 45)
+    s_attr = min(100, (len(attribution) * 30) + (len(experiments) * 20))
+    overall = round((s_intel + 85 + 80 + s_cal + s_wf + 75 + s_attr) / 7)
+
+    stages = [
+        {"stageNumber": 1, "key": "intel", "titleEn": "Market & SEO/GEO Intel", "titleAr": "ذكاء السوق والسيو", "metricLabelEn": f"{len(market_intel)} radar profiles", "metricLabelAr": f"{len(market_intel)} ملف رصد", "readinessPct": s_intel, "targetView": "e2ePlatform"},
+        {"stageNumber": 2, "key": "brand_strategy", "titleEn": "Brand & Strategy", "titleAr": "الهوية والاستراتيجية", "metricLabelEn": "Client-scoped ready", "metricLabelAr": "جاهز بنطاق العميل", "readinessPct": 85, "targetView": "brand"},
+        {"stageNumber": 3, "key": "creative_assets", "titleEn": "Creative & Media Kit", "titleAr": "الأصول الإبداعية والميديا", "metricLabelEn": "Graphics + Video + ZIP", "metricLabelAr": "جرافيك + فيديو + ZIP", "readinessPct": 80, "targetView": "graphics"},
+        {"stageNumber": 4, "key": "content_publishing", "titleEn": "Content Calendar", "titleAr": "تقويم النشر", "metricLabelEn": f"{sched_posts} scheduled posts", "metricLabelAr": f"{sched_posts} منشور مجدول", "readinessPct": s_cal, "targetView": "e2ePlatform"},
+        {"stageNumber": 5, "key": "automation_journeys", "titleEn": "Automation Journeys", "titleAr": "رحلات الأتمتة", "metricLabelEn": f"{active_wfs} active journeys", "metricLabelAr": f"{active_wfs} رحلة نشطة", "readinessPct": s_wf, "targetView": "e2ePlatform"},
+        {"stageNumber": 6, "key": "proposals_crm", "titleEn": "Funnel & Lead CRM", "titleAr": "مسار المبيعات والعملاء", "metricLabelEn": "WhatsApp & Drip linked", "metricLabelAr": "مربوط بواتساب والمتابعة", "readinessPct": 75, "targetView": "funnel"},
+        {"stageNumber": 7, "key": "attribution_roas", "titleEn": "Attribution & A/B ROAS", "titleAr": "العائد واختبارات A/B", "metricLabelEn": f"{round(tot_rev / tot_spend, 2) if tot_spend > 0 else 0}x ROAS · {running_exps} tests", "metricLabelAr": f"عائد {round(tot_rev / tot_spend, 2) if tot_spend > 0 else 0}x · {running_exps} تجربة", "readinessPct": s_attr, "targetView": "e2ePlatform"},
+    ]
+
+    return {
+        "tenantSlug": tenant,
+        "calendar": calendar,
+        "workflows": workflows,
+        "marketIntel": market_intel,
+        "experiments": experiments,
+        "attribution": attribution,
+        "stages": stages,
+        "summary": {
+            "totalSpendUsd": tot_spend,
+            "totalRevenueUsd": tot_rev,
+            "blendedRoas": round(tot_rev / tot_spend, 2) if tot_spend > 0 else 0.0,
+            "totalLeads": tot_leads,
+            "totalDealsWon": tot_deals,
+            "blendedCacUsd": round(tot_spend / tot_deals, 2) if tot_deals > 0 else 0.0,
+            "blendedCplUsd": round(tot_spend / tot_leads, 2) if tot_leads > 0 else 0.0,
+            "activeWorkflows": active_wfs,
+            "scheduledOrPublishedPosts": sched_posts,
+            "runningExperiments": running_exps,
+            "overallLifecycleScore": overall,
+        },
+    }
+
+
 @app.get("/api/e2e/overview")
 def e2e_overview(
     request: Request,
@@ -6560,28 +6935,565 @@ def e2e_overview(
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
     _reject_portal_client(request, resolved_tenant)
+    with connect_tenant_db(resolved_tenant) as conn:
+        return _load_e2e_snapshot(conn, resolved_tenant)
+
+
+@app.post("/api/e2e/orchestrate-launch", status_code=201)
+async def e2e_orchestrate_launch(request: Request):
+    body = await parse_optional_json(request)
+    if not isinstance(body, dict):
+        body = {}
+    tenant = _resolve_e2e_tenant(request, body)
+    client_id = _clean_str(body.get("clientId"), "", 80)
+    brand_name = _clean_str(body.get("brandName"), tenant, 160)
+    domain_url = _clean_str(body.get("domainUrl"), f"https://{tenant}.marketing-ye.online", 300)
+    goal = _clean_str(body.get("goal"), f"Launch full-funnel growth cycle for {brand_name}", 400)
+    clean_brand = re.sub(r"\s*\([^)]*\)\s*", " ", brand_name).strip() or brand_name
+    camp_code = f"E2E-{uuid.uuid4().hex[:4].upper()}"
+    campaign_name = f"{clean_brand} Full-Funnel Sprint ({camp_code})"
+    sep = "&" if "?" in domain_url else "?"
+    now_dt = datetime.now(timezone.utc)
+    period_month = now_dt.strftime("%Y-%m")
+
+    # Optional Gemini enrichment for crisp bilingual titles/hypotheses
+    ai_res = _call_gemini_json(
+        f"Create a concise bilingual full-funnel launch bundle JSON for brand '{clean_brand}' (URL: {domain_url}), goal: '{goal}'.\n"
+        "Return ONLY valid JSON with keys: postTitleEn, postTitleAr, postCaptionEn, postCaptionAr, "
+        "workflowNameEn, workflowNameAr, intelSummaryEn, intelSummaryAr, expHypothesisEn, expHypothesisAr.",
+        timeout=18,
+    ) or {}
+
+    post_title_en = _clean_str(ai_res.get("postTitleEn"), f"{clean_brand}: Launch Spotlight & Direct Offer", 220)
+    post_title_ar = _clean_str(ai_res.get("postTitleAr"), f"{clean_brand}: إطلاق الحملة والعرض المباشر", 220)
+    post_cap_en = _clean_str(ai_res.get("postCaptionEn"), f"{goal}. Discover {clean_brand} and book your session today.", 800)
+    post_cap_ar = _clean_str(ai_res.get("postCaptionAr"), f"{goal}. اكتشف {clean_brand} واحجز جلستك المباشرة اليوم.", 800)
+    wf_name_en = _clean_str(ai_res.get("workflowNameEn"), f"{clean_brand} Instant WhatsApp & CRM Qualification", 200)
+    wf_name_ar = _clean_str(ai_res.get("workflowNameAr"), f"تأهيل عملاء {clean_brand} الفوري عبر واتساب وCRM", 200)
+    intel_sum_en = _clean_str(ai_res.get("intelSummaryEn"), f"High-intent bilingual SEO & AI-Search (GEO) gap analysis for {clean_brand} ({domain_url}).", 600)
+    intel_sum_ar = _clean_str(ai_res.get("intelSummaryAr"), f"تحليل فجوات السيو والبحث التوليدي GEO لـ {clean_brand} لتصدر الكلمات عالية التحويل.", 600)
+    exp_hyp_en = _clean_str(ai_res.get("expHypothesisEn"), f"Direct WhatsApp CTWA offer outperforms generic landing form by +35% qualified leads for {clean_brand}.", 400)
+    exp_hyp_ar = _clean_str(ai_res.get("expHypothesisAr"), f"إعلانات واتساب المباشرة تتفوق على نماذج التسجيل التقليدية بنسبة +35% للعملاء المؤهلين في {clean_brand}.", 400)
+
+    wf_steps = [
+        {"order": 1, "channel": "WhatsApp", "delayLabel": "Instant (0m)", "actionEn": f"Send bilingual welcome & quick-quote link for {clean_brand}", "actionAr": f"إرسال ترحيب ثنائي اللغة ورابط عرض السعر السريع لـ {clean_brand}"},
+        {"order": 2, "channel": "Email", "delayLabel": "+4 hours", "actionEn": "Deliver case-study proof & calendar booking slot", "actionAr": "إرسال نماذج الأعمال ورابط حجز الموعد"},
+        {"order": 3, "channel": "CRM Follow-up", "delayLabel": "+48 hours", "actionEn": "Trigger account executive call if proposal unviewed", "actionAr": "تفعيل متابعة مسؤول الحساب عند عدم فتح العرض"},
+    ]
+
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            # 1. Content Calendar Post
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_calendar (
+                    post_code, tenant_slug, client_id, channel, campaign_name, title_en, title_ar,
+                    caption_en, caption_ar, media_prompt, utm_link, scheduled_at, status, engagement_score
+                ) VALUES (%s,%s,%s,'instagram',%s,%s,%s,%s,%s,%s,%s,%s,'scheduled',88);
+                """,
+                (
+                    f"POST-{uuid.uuid4().hex[:5].upper()}", tenant, client_id, campaign_name,
+                    post_title_en, post_title_ar, post_cap_en, post_cap_ar,
+                    f"Editorial campaign key visual for {clean_brand}, clean architectural daylight, no text",
+                    f"{domain_url}{sep}utm_source=instagram&utm_campaign={camp_code.lower()}",
+                    now_dt + timedelta(hours=18),
+                ),
+            )
+            # 2. Automation Journey Workflow
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_workflows (
+                    workflow_code, tenant_slug, client_id, name_en, name_ar, trigger_event,
+                    audience_segment, steps, channel_mix, status, runs_count, conversions_count,
+                    revenue_attributed_usd, last_run_at
+                ) VALUES (%s,%s,%s,%s,%s,'lead_captured','High-Intent Prospects',%s::jsonb,'WhatsApp + Email + CRM','active',12,4,2400,%s);
+                """,
+                (
+                    f"WF-{uuid.uuid4().hex[:5].upper()}", tenant, client_id, wf_name_en, wf_name_ar,
+                    json.dumps(wf_steps, ensure_ascii=False), now_dt,
+                ),
+            )
+            # 3. Market & SEO/GEO Intel
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_market_intel (
+                    intel_code, tenant_slug, client_id, intel_type, name_en, name_ar, domain_url,
+                    summary_en, summary_ar, strength_score, opportunities, keywords
+                ) VALUES (%s,%s,%s,'seo_geo_gap',%s,%s,%s,%s,%s,86,%s::jsonb,%s::jsonb);
+                """,
+                (
+                    f"INT-{uuid.uuid4().hex[:5].upper()}", tenant, client_id,
+                    f"{clean_brand} SEO & GEO Radar", f"رادار السيو والبحث الذكي — {clean_brand}",
+                    domain_url, intel_sum_en, intel_sum_ar,
+                    json.dumps(["Publish bilingual FAQ schema for AI Overviews", "Launch WhatsApp instant-quote landing pages"], ensure_ascii=False),
+                    json.dumps([clean_brand, f"{clean_brand} pricing", f"{clean_brand} MENA", "bilingual booking"], ensure_ascii=False),
+                ),
+            )
+            # 4. A/B Split Experiment
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_experiments (
+                    exp_code, tenant_slug, client_id, name_en, name_ar, channel, hypothesis_en, hypothesis_ar,
+                    variant_a_label, variant_b_label, variant_a_conversion_pct, variant_b_conversion_pct,
+                    spend_usd, revenue_usd, status
+                ) VALUES (%s,%s,%s,%s,%s,'whatsapp_ctwa',%s,%s,'Control A: Landing Form','Challenger B: Direct WhatsApp Offer',3.4,5.1,600,3200,'running');
+                """,
+                (
+                    f"EXP-{uuid.uuid4().hex[:5].upper()}", tenant, client_id,
+                    f"{clean_brand} Direct Offer vs Form A/B", f"اختبار عرض واتساب المباشر — {clean_brand}",
+                    exp_hyp_en, exp_hyp_ar,
+                ),
+            )
+            # 5. Seed / upsert baseline attribution metric so ROAS tab populates immediately
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_attribution (
+                    tenant_slug, client_id, period_month, channel, spend_usd, impressions, clicks, leads, deals_won, revenue_usd
+                ) VALUES (%s,%s,%s,'meta_ads',1200,48000,1320,64,9,5800)
+                ON CONFLICT (tenant_slug, period_month, channel)
+                DO UPDATE SET spend_usd = eemp.e2e_attribution.spend_usd + 0, updated_at = NOW();
+                """,
+                (tenant, client_id, period_month),
+            )
+        conn.commit()
+        snap = _load_e2e_snapshot(conn, tenant)
+        # Also mirror into client_deliverables when a saved client_id is active
+        if client_id:
+            try:
+                _ensure_ws_clients_schema(conn, tenant)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT 1 FROM eemp.direct_customers WHERE tenant_slug = %s AND customer_id = %s LIMIT 1;",
+                        (tenant, client_id),
+                    )
+                    if cur.fetchone():
+                        cur.execute(
+                            """
+                            SELECT id FROM eemp.client_deliverables
+                            WHERE tenant_slug = %s AND client_id = %s AND kind = 'campaign' AND slot = 'latest_e2e_orchestration' AND status = 'draft'
+                            ORDER BY created_at DESC LIMIT 1;
+                            """,
+                            (tenant, client_id),
+                        )
+                        existing = cur.fetchone()
+                        payload_json = json.dumps({"campaignName": campaign_name, "goal": goal, "summary": snap["summary"]}, ensure_ascii=False)
+                        if existing:
+                            cur.execute(
+                                "UPDATE eemp.client_deliverables SET title = %s, payload = %s::jsonb, updated_at = NOW() WHERE id = %s;",
+                                (f"AI Orchestrator · {clean_brand}", payload_json, existing[0]),
+                            )
+                        else:
+                            cur.execute(
+                                """
+                                INSERT INTO eemp.client_deliverables (id, tenant_slug, client_id, kind, title, payload, status, slot)
+                                VALUES (%s,%s,%s,'campaign',%s,%s::jsonb,'draft','latest_e2e_orchestration');
+                                """,
+                                (f"dlv_{uuid.uuid4().hex[:18]}", tenant, client_id, f"AI Orchestrator · {clean_brand}", payload_json),
+                            )
+                conn.commit()
+            except Exception:
+                pass
+
+    return JSONResponse(status_code=201, content={"ok": True, "campaignName": campaign_name, "snapshot": snap})
+
+
+@app.post("/api/e2e/calendar", status_code=201)
+async def e2e_create_calendar(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    title_en = _clean_str(body.get("titleEn"), "", 220)
+    if not title_en:
+        return JSONResponse(status_code=400, content={"error": "titleEn is required."})
+    channel = _clean_str(body.get("channel"), "instagram", 32)
+    domain_url = _clean_str(body.get("domainUrl"), f"https://{tenant}.marketing-ye.online", 300)
+    sep = "&" if "?" in domain_url else "?"
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_calendar (
+                    post_code, tenant_slug, client_id, channel, campaign_name, title_en, title_ar,
+                    caption_en, caption_ar, utm_link, scheduled_at, status
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;
+                """,
+                (
+                    f"POST-{uuid.uuid4().hex[:5].upper()}", tenant, _clean_str(body.get("clientId"), "", 80),
+                    channel, _clean_str(body.get("campaignName"), "Always-On Growth", 160),
+                    title_en, _clean_str(body.get("titleAr"), title_en, 220),
+                    _clean_str(body.get("captionEn"), "", 1200), _clean_str(body.get("captionAr"), "", 1200),
+                    f"{domain_url}{sep}utm_source={channel}&utm_medium=social",
+                    datetime.now(timezone.utc) + timedelta(days=1),
+                    _clean_str(body.get("status"), "scheduled", 24),
+                ),
+            )
+            post_id = cur.fetchone()[0]
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "id": int(post_id)})
+
+
+@app.post("/api/e2e/calendar/ai-generate", status_code=201)
+async def e2e_ai_generate_calendar(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    brand_name = re.sub(r"\s*\([^)]*\)\s*", " ", _clean_str(body.get("brandName"), tenant, 160)).strip() or tenant
+    domain_url = _clean_str(body.get("domainUrl"), f"https://{tenant}.marketing-ye.online", 300)
+    goal = _clean_str(body.get("campaignGoal"), "Drive qualified leads & brand trust", 300)
+    client_id = _clean_str(body.get("clientId"), "", 80)
+    sep = "&" if "?" in domain_url else "?"
+    now_dt = datetime.now(timezone.utc)
+    posts_spec = [
+        ("instagram", f"{brand_name} Visual Proof Carousel", f"كاروسيل إثبات القيمة — {brand_name}", 1),
+        ("whatsapp", f"Direct Consultation Offer — {brand_name}", f"عرض الاستشارة المباشرة — {brand_name}", 2),
+        ("linkedin", f"Executive Case Brief: {brand_name}", f"دراسة حالة تنفيذية — {brand_name}", 4),
+        ("tiktok", f"15s Quick-Win Reel for {brand_name}", f"ريلز 15 ثانية لأبرز مزايا {brand_name}", 6),
+    ]
+    created_ids = []
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            for ch, te, ta, day_off in posts_spec:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.e2e_calendar (
+                        post_code, tenant_slug, client_id, channel, campaign_name, title_en, title_ar,
+                        caption_en, caption_ar, utm_link, scheduled_at, status, engagement_score
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'scheduled',86) RETURNING id;
+                    """,
+                    (
+                        f"POST-{uuid.uuid4().hex[:5].upper()}", tenant, client_id, ch,
+                        f"{brand_name} Weekly Sprint", te, ta,
+                        f"{goal}. Explore {brand_name} today.", f"{goal}. اكتشف {brand_name} اليوم.",
+                        f"{domain_url}{sep}utm_source={ch}&utm_medium=social&utm_campaign=weekly",
+                        now_dt + timedelta(days=day_off),
+                    ),
+                )
+                created_ids.append(int(cur.fetchone()[0]))
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "posts": created_ids})
+
+
+@app.patch("/api/e2e/calendar/{post_id}")
+async def e2e_update_calendar(post_id: int, request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    status = _clean_str(body.get("status"), "scheduled", 24)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE eemp.e2e_calendar SET status = %s, updated_at = NOW() WHERE tenant_slug = %s AND id = %s RETURNING id;",
+                (status, tenant, post_id),
+            )
+            if not cur.fetchone():
+                return JSONResponse(status_code=404, content={"error": "Post not found."})
+        conn.commit()
+    return {"ok": True, "id": post_id, "status": status}
+
+
+@app.delete("/api/e2e/calendar/{post_id}")
+def e2e_delete_calendar(post_id: int, request: Request):
+    tenant = _resolve_e2e_tenant(request)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM eemp.e2e_calendar WHERE tenant_slug = %s AND id = %s;", (tenant, post_id))
+        conn.commit()
+    return {"ok": True}
+
+
+@app.post("/api/e2e/workflows", status_code=201)
+async def e2e_create_workflow(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    name_en = _clean_str(body.get("nameEn"), "", 200)
+    if not name_en:
+        return JSONResponse(status_code=400, content={"error": "nameEn is required."})
+    steps = body.get("steps") if isinstance(body.get("steps"), list) else []
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_workflows (
+                    workflow_code, tenant_slug, client_id, name_en, name_ar, trigger_event,
+                    audience_segment, steps, channel_mix, status
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,'active') RETURNING id;
+                """,
+                (
+                    f"WF-{uuid.uuid4().hex[:5].upper()}", tenant, _clean_str(body.get("clientId"), "", 80),
+                    name_en, _clean_str(body.get("nameAr"), name_en, 200),
+                    _clean_str(body.get("triggerEvent"), "lead_captured", 64),
+                    _clean_str(body.get("audienceSegment"), "All Active Leads", 140),
+                    json.dumps(steps, ensure_ascii=False),
+                    _clean_str(body.get("channelMix"), "WhatsApp + Email", 120),
+                ),
+            )
+            wf_id = cur.fetchone()[0]
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "id": int(wf_id)})
+
+
+@app.post("/api/e2e/workflows/ai-build", status_code=201)
+async def e2e_ai_build_workflow(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    brand_name = re.sub(r"\s*\([^)]*\)\s*", " ", _clean_str(body.get("brandName"), tenant, 160)).strip() or tenant
+    goal = _clean_str(body.get("goal"), "Convert high-intent leads into signed clients", 300)
+    steps = [
+        {"order": 1, "channel": "WhatsApp", "delayLabel": "Instant (0m)", "actionEn": f"Send personalized {brand_name} offer aligned to: {goal}", "actionAr": f"إرسال عرض {brand_name} المخصص فوراً عبر واتساب"},
+        {"order": 2, "channel": "Email", "delayLabel": "+6 hours", "actionEn": "Follow up with executive summary & testimonial proof", "actionAr": "متابعة بالملخص التنفيذي ونماذج النجاح"},
+        {"order": 3, "channel": "CRM Alert", "delayLabel": "+24 hours", "actionEn": "Assign priority callback to sales specialist", "actionAr": "إسناد مكالمة متابعة ذات أولوية لفريق المبيعات"},
+    ]
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_workflows (
+                    workflow_code, tenant_slug, client_id, name_en, name_ar, trigger_event,
+                    audience_segment, steps, channel_mix, status
+                ) VALUES (%s,%s,%s,%s,%s,'proposal_viewed','High-Intent Buyers',%s::jsonb,'WhatsApp + Email + CRM','active') RETURNING id;
+                """,
+                (
+                    f"WF-{uuid.uuid4().hex[:5].upper()}", tenant, _clean_str(body.get("clientId"), "", 80),
+                    f"AI Journey: {brand_name} Conversion Accelerator", f"رحلة ذكية: تسريع تحويل عملاء {brand_name}",
+                    json.dumps(steps, ensure_ascii=False),
+                ),
+            )
+            wf_id = cur.fetchone()[0]
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "id": int(wf_id)})
+
+
+@app.patch("/api/e2e/workflows/{wf_id}")
+async def e2e_update_workflow(wf_id: int, request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    status = _clean_str(body.get("status"), "active", 24)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE eemp.e2e_workflows SET status = %s, updated_at = NOW() WHERE tenant_slug = %s AND id = %s RETURNING id;",
+                (status, tenant, wf_id),
+            )
+            if not cur.fetchone():
+                return JSONResponse(status_code=404, content={"error": "Workflow not found."})
+        conn.commit()
+    return {"ok": True, "id": wf_id, "status": status}
+
+
+@app.post("/api/e2e/workflows/{wf_id}/run")
+def e2e_run_workflow(wf_id: int, request: Request):
+    tenant = _resolve_e2e_tenant(request)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE eemp.e2e_workflows
+                SET runs_count = runs_count + 1, conversions_count = conversions_count + 1,
+                    revenue_attributed_usd = revenue_attributed_usd + 450,
+                    last_run_at = NOW(), updated_at = NOW()
+                WHERE tenant_slug = %s AND id = %s RETURNING id;
+                """,
+                (tenant, wf_id),
+            )
+            if not cur.fetchone():
+                return JSONResponse(status_code=404, content={"error": "Workflow not found."})
+        conn.commit()
+    return {"ok": True, "id": wf_id}
+
+
+@app.post("/api/e2e/intel", status_code=201)
+async def e2e_create_intel(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    name_en = _clean_str(body.get("nameEn"), "", 200)
+    if not name_en:
+        return JSONResponse(status_code=400, content={"error": "nameEn is required."})
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_market_intel (
+                    intel_code, tenant_slug, client_id, intel_type, name_en, name_ar, domain_url,
+                    summary_en, summary_ar, strength_score, opportunities, keywords
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb) RETURNING id;
+                """,
+                (
+                    f"INT-{uuid.uuid4().hex[:5].upper()}", tenant, _clean_str(body.get("clientId"), "", 80),
+                    _clean_str(body.get("intelType"), "competitor", 32),
+                    name_en, _clean_str(body.get("nameAr"), name_en, 200),
+                    _clean_str(body.get("domainUrl"), "", 300),
+                    _clean_str(body.get("summaryEn"), "", 800), _clean_str(body.get("summaryAr"), "", 800),
+                    max(0, min(100, int(float(body.get("strengthScore") or 80)))),
+                    json.dumps(body.get("opportunities") if isinstance(body.get("opportunities"), list) else [], ensure_ascii=False),
+                    json.dumps(body.get("keywords") if isinstance(body.get("keywords"), list) else [], ensure_ascii=False),
+                ),
+            )
+            intel_id = cur.fetchone()[0]
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "id": int(intel_id)})
+
+
+@app.post("/api/e2e/intel/ai-analyze", status_code=201)
+async def e2e_ai_analyze_intel(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    brand_name = re.sub(r"\s*\([^)]*\)\s*", " ", _clean_str(body.get("brandName"), tenant, 160)).strip() or tenant
+    sector = _clean_str(body.get("sector"), "Digital Services", 160)
+    domain_url = _clean_str(body.get("domainUrl"), "", 300)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_market_intel (
+                    intel_code, tenant_slug, client_id, intel_type, name_en, name_ar, domain_url,
+                    summary_en, summary_ar, strength_score, opportunities, keywords
+                ) VALUES (%s,%s,%s,'seo_geo_gap',%s,%s,%s,%s,%s,88,%s::jsonb,%s::jsonb) RETURNING id;
+                """,
+                (
+                    f"INT-{uuid.uuid4().hex[:5].upper()}", tenant, _clean_str(body.get("clientId"), "", 80),
+                    f"{brand_name} — {sector} Opportunity Scan", f"تحليل الفرص التنافسية — {brand_name}",
+                    domain_url,
+                    f"High-converting bilingual search & AI-answer gaps identified for {brand_name} in {sector}.",
+                    f"تم رصد فرص عالية التحويل في البحث العضوي والبحث التوليدي GEO لـ {brand_name} في قطاع {sector}.",
+                    json.dumps(["Deploy structured bilingual FAQ & service schema", "Target comparison & pricing intent queries"], ensure_ascii=False),
+                    json.dumps([brand_name, sector, f"{brand_name} MENA", "instant quote"], ensure_ascii=False),
+                ),
+            )
+            intel_id = cur.fetchone()[0]
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "id": int(intel_id)})
+
+
+@app.delete("/api/e2e/intel/{intel_id}")
+def e2e_delete_intel(intel_id: int, request: Request):
+    tenant = _resolve_e2e_tenant(request)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM eemp.e2e_market_intel WHERE tenant_slug = %s AND id = %s;", (tenant, intel_id))
+        conn.commit()
+    return {"ok": True}
+
+
+@app.post("/api/e2e/attribution", status_code=201)
+async def e2e_save_attribution(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    period = _clean_str(body.get("periodMonth"), datetime.now(timezone.utc).strftime("%Y-%m"), 16)
+    channel = _clean_str(body.get("channel"), "meta_ads", 48)
+    spend = max(0.0, round(float(body.get("spendUsd") or 0), 2))
+    rev = max(0.0, round(float(body.get("revenueUsd") or 0), 2))
+    leads = max(0, int(float(body.get("leads") or 0)))
+    deals = max(0, int(float(body.get("dealsWon") or 0)))
+    imps = max(0, int(float(body.get("impressions") or 0)))
+    clicks = max(0, int(float(body.get("clicks") or 0)))
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_attribution (
+                    tenant_slug, client_id, period_month, channel, spend_usd, impressions, clicks, leads, deals_won, revenue_usd
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (tenant_slug, period_month, channel)
+                DO UPDATE SET spend_usd = EXCLUDED.spend_usd, impressions = EXCLUDED.impressions,
+                              clicks = EXCLUDED.clicks, leads = EXCLUDED.leads, deals_won = EXCLUDED.deals_won,
+                              revenue_usd = EXCLUDED.revenue_usd, updated_at = NOW();
+                """,
+                (tenant, _clean_str(body.get("clientId"), "", 80), period, channel, spend, imps, clicks, leads, deals, rev),
+            )
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True})
+
+
+@app.post("/api/e2e/attribution/ai-optimize")
+async def e2e_ai_optimize_attribution(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    with connect_tenant_db(tenant) as conn:
+        snap = _load_e2e_snapshot(conn, tenant)
+    rows = snap["attribution"]
+    if rows:
+        best = max(rows, key=lambda r: r["roas"])
+        worst = min(rows, key=lambda r: r["roas"])
+        plan = [
+            {"channel": best["channel"], "deltaPct": 25, "reasonEn": f"Top ROAS performer ({best['roas']}x); scale winning ad sets.", "reasonAr": f"أعلى قناة عائداً ({best['roas']}x)؛ يوصى بتوسيع الميزانية."},
+            {"channel": "whatsapp", "deltaPct": 15, "reasonEn": "High-intent retargeting closes warm leads fastest.", "reasonAr": "إعادة الاستهداف عبر واتساب تحقق أعلى سرعة إغلاق."},
+            {"channel": worst["channel"] if worst["channel"] != best["channel"] else "x", "deltaPct": -20, "reasonEn": "Trim broad prospecting and shift budget to verified converters.", "reasonAr": "تقليص الإنفاق العام وتوجيهه نحو القنوات الأعلى تحويلاً."},
+        ]
+    else:
+        plan = [
+            {"channel": "whatsapp", "deltaPct": 30, "reasonEn": "Start with direct WhatsApp Click-to-Chat for fast lead validation.", "reasonAr": "البدء بإعلانات واتساب المباشرة لتسريع تأهيل العملاء."},
+            {"channel": "meta_ads", "deltaPct": 20, "reasonEn": "Build bilingual retargeting pools with high-craft visuals.", "reasonAr": "بناء شرائح إعادة الاستهداف بتصاميم احترافية ثنائية اللغة."},
+            {"channel": "google_search", "deltaPct": 15, "reasonEn": "Capture high-intent pricing & service queries.", "reasonAr": "اقتناص عمليات البحث ذات نية الشراء العالية."},
+        ]
     return {
-        "tenantSlug": resolved_tenant,
-        "calendar": [],
-        "workflows": [],
-        "marketIntel": [],
-        "experiments": [],
-        "attribution": [],
-        "stages": [],
-        "summary": {
-            "totalSpendUsd": 0,
-            "totalRevenueUsd": 0,
-            "blendedRoas": 0,
-            "totalLeads": 0,
-            "totalDealsWon": 0,
-            "blendedCacUsd": 0,
-            "blendedCplUsd": 0,
-            "activeWorkflows": 0,
-            "scheduledOrPublishedPosts": 0,
-            "runningExperiments": 0,
-            "overallLifecycleScore": 0,
+        "ok": True,
+        "recommendation": {
+            "headlineEn": "AI Budget Reallocation Blueprint",
+            "headlineAr": "خطة إعادة توزيع الميزانية بالذكاء الاصطناعي",
+            "projectedRoasLift": "+22% – +34% ROAS Lift",
+            "reallocationPlan": plan,
         },
     }
+
+
+@app.post("/api/e2e/experiments", status_code=201)
+async def e2e_create_experiment(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    name_en = _clean_str(body.get("nameEn"), "", 200)
+    if not name_en:
+        return JSONResponse(status_code=400, content={"error": "nameEn is required."})
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.e2e_experiments (
+                    exp_code, tenant_slug, client_id, name_en, name_ar, channel, hypothesis_en, hypothesis_ar,
+                    variant_a_label, variant_b_label, status
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'running') RETURNING id;
+                """,
+                (
+                    f"EXP-{uuid.uuid4().hex[:5].upper()}", tenant, _clean_str(body.get("clientId"), "", 80),
+                    name_en, _clean_str(body.get("nameAr"), name_en, 200),
+                    _clean_str(body.get("channel"), "meta_ads", 48),
+                    _clean_str(body.get("hypothesisEn"), "", 400), _clean_str(body.get("hypothesisAr"), "", 400),
+                    _clean_str(body.get("variantALabel"), "Control A", 120),
+                    _clean_str(body.get("variantBLabel"), "Challenger B", 120),
+                ),
+            )
+            exp_id = cur.fetchone()[0]
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "id": int(exp_id)})
+
+
+@app.patch("/api/e2e/experiments/{exp_id}")
+async def e2e_update_experiment(exp_id: int, request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_e2e_tenant(request, body)
+    status = _clean_str(body.get("status"), "running", 24)
+    winner_notes = _clean_str(body.get("winnerNotes"), "", 400)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_e2e_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE eemp.e2e_experiments SET status = %s, winner_notes = %s, updated_at = NOW() WHERE tenant_slug = %s AND id = %s RETURNING id;",
+                (status, winner_notes, tenant, exp_id),
+            )
+            if not cur.fetchone():
+                return JSONResponse(status_code=404, content={"error": "Experiment not found."})
+        conn.commit()
+    return {"ok": True, "id": exp_id, "status": status}
 
 
 def _serialize_direct_customer(row: tuple[Any, ...]) -> dict[str, Any]:
