@@ -37,10 +37,14 @@ interface BillingPlanCatalogItem {
   nameEn: string;
   nameAr: string;
   monthlyPriceUsd: number;
+  annualDiscountPct?: number;
   annualMonthlyUsd: number;
   annualTotalUsd: number;
   trialDays: number;
-  includedCreditsMonthly?: number;
+  includedCreditsMonthly: number;
+  isFeatured?: boolean;
+  badgeEn?: string;
+  badgeAr?: string;
   featuresEn?: string[];
   featuresAr?: string[];
   limits?: {
@@ -48,6 +52,136 @@ interface BillingPlanCatalogItem {
     aiCreditsPerMonth?: string;
     teamSeats?: string;
     database?: string;
+  };
+}
+
+interface PublicPlatformTierApiRecord {
+  id?: string;
+  tierKey?: string;
+  nameEn?: string;
+  nameAr?: string;
+  monthlyPriceUsd?: number;
+  annualDiscountPct?: number;
+  annualMonthlyUsd?: number;
+  annualTotalUsd?: number;
+  includedCredits?: number;
+  includedCreditsMonthly?: number;
+  trialDays?: number;
+  badgeEn?: string;
+  badgeAr?: string;
+  bulletsEn?: string[];
+  bulletsAr?: string[];
+  isFeatured?: boolean;
+  isVisible?: boolean;
+  sortOrder?: number;
+}
+
+const AGENCY_BILLING_ADMIN_ROLES = new Set([
+  'super_admin',
+  'admin',
+  'tenant_admin',
+  'agency_admin',
+  'workspace_admin',
+  'owner',
+  'tenant_owner',
+]);
+
+const VALID_TIER_KEYS = new Set<BillingPlanCatalogItem['id']>([
+  'free',
+  'starter',
+  'growth',
+  'enterprise',
+]);
+
+const FALLBACK_SAAS_PLANS: BillingPlanCatalogItem[] = [
+  {
+    id: 'free',
+    nameEn: 'Free Starter',
+    nameAr: 'الباقة المجانية',
+    monthlyPriceUsd: 0,
+    annualDiscountPct: 20,
+    annualMonthlyUsd: 0,
+    annualTotalUsd: 0,
+    trialDays: 30,
+    includedCreditsMonthly: 50,
+  },
+  {
+    id: 'starter',
+    nameEn: 'Agency Starter',
+    nameAr: 'باقة انطلاقة الوكالات',
+    monthlyPriceUsd: 49,
+    annualDiscountPct: 20,
+    annualMonthlyUsd: 39.2,
+    annualTotalUsd: 470.4,
+    trialDays: 14,
+    includedCreditsMonthly: 350,
+  },
+  {
+    id: 'growth',
+    nameEn: 'Growth Studio',
+    nameAr: 'باقة النمو للوكالات',
+    monthlyPriceUsd: 149,
+    annualDiscountPct: 20,
+    annualMonthlyUsd: 119.2,
+    annualTotalUsd: 1430.4,
+    trialDays: 30,
+    includedCreditsMonthly: 1200,
+    isFeatured: true,
+  },
+  {
+    id: 'enterprise',
+    nameEn: 'Enterprise Group',
+    nameAr: 'باقة المؤسسات والمجموعات',
+    monthlyPriceUsd: 399,
+    annualDiscountPct: 20,
+    annualMonthlyUsd: 319.2,
+    annualTotalUsd: 3830.4,
+    trialDays: 30,
+    includedCreditsMonthly: 4000,
+  },
+];
+
+function normalizePublicTierToPlan(
+  raw: PublicPlatformTierApiRecord
+): BillingPlanCatalogItem | null {
+  const key = String(raw.tierKey || raw.id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^tier_/, '') as BillingPlanCatalogItem['id'];
+  if (!VALID_TIER_KEYS.has(key)) return null;
+  if (raw.isVisible === false) return null;
+
+  const monthly = Math.max(0, Number(raw.monthlyPriceUsd ?? 0));
+  const discountPct = Math.min(90, Math.max(0, Number(raw.annualDiscountPct ?? 20)));
+  const annualMonthly =
+    typeof raw.annualMonthlyUsd === 'number' && Number.isFinite(raw.annualMonthlyUsd)
+      ? Math.max(0, raw.annualMonthlyUsd)
+      : Number((monthly * (1 - discountPct / 100)).toFixed(2));
+  const annualTotal =
+    typeof raw.annualTotalUsd === 'number' && Number.isFinite(raw.annualTotalUsd)
+      ? Math.max(0, raw.annualTotalUsd)
+      : Number((annualMonthly * 12).toFixed(2));
+  const trialDays = Math.max(0, Math.round(Number(raw.trialDays ?? (monthly > 0 ? 30 : 0))));
+  const includedCreditsMonthly = Math.max(
+    0,
+    Math.round(Number(raw.includedCredits ?? raw.includedCreditsMonthly ?? 0))
+  );
+
+  return {
+    id: key,
+    nameEn: raw.nameEn || key.toUpperCase(),
+    nameAr: raw.nameAr || raw.nameEn || key.toUpperCase(),
+    monthlyPriceUsd: monthly,
+    annualDiscountPct: discountPct,
+    annualMonthlyUsd: annualMonthly,
+    annualTotalUsd: annualTotal,
+    trialDays,
+    includedCreditsMonthly,
+    isFeatured: Boolean(raw.isFeatured),
+    badgeEn: raw.badgeEn || '',
+    badgeAr: raw.badgeAr || '',
+    featuresEn: Array.isArray(raw.bulletsEn) ? raw.bulletsEn : undefined,
+    featuresAr: Array.isArray(raw.bulletsAr) ? raw.bulletsAr : undefined,
   };
 }
 
@@ -213,13 +347,12 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
 }) => {
   const isAr = uiLang === 'ar';
   const actionFeedback = useActionFeedback();
-  const isClientOnly =
-    !isSuperAdmin &&
-    Boolean(clientUser) &&
-    (!clientUser?.role || clientUser.role === 'client' || clientUser.role === 'client_viewer');
+  const normalizedRole = (clientUser?.role || '').trim().toLowerCase();
+  const isAgencyAdmin = Boolean(isSuperAdmin || AGENCY_BILLING_ADMIN_ROLES.has(normalizedRole));
+  const isClientOnly = !isAgencyAdmin;
 
   const [activeTab, setActiveTab] = useState<'subscription' | 'credits' | 'client_invoices'>(
-    initialTab || (isClientOnly ? 'client_invoices' : 'credits')
+    isClientOnly ? 'client_invoices' : initialTab || 'credits'
   );
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -267,7 +400,7 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setActiveTab(initialTab || (isClientOnly ? 'client_invoices' : 'credits'));
+      setActiveTab(isClientOnly ? 'client_invoices' : initialTab || 'credits');
       if (clientUser?.email) setClientEmailInput(clientUser.email);
     }
   }, [isOpen, initialTab, isClientOnly, clientUser?.email]);
@@ -277,7 +410,10 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
     setLoading(true);
     try {
       const headers = { ...authHeaders, 'X-Tenant-Slug': tenantSlug };
-      const [billingRes, creditsRes, clientPayRes, aiBillingRes] = await Promise.all([
+      const [publicTiersRes, billingRes, creditsRes, clientPayRes, aiBillingRes] = await Promise.all([
+        isClientOnly
+          ? Promise.resolve(null)
+          : fetch('/api/public/tiers').catch(() => null),
         isClientOnly
           ? Promise.resolve(null)
           : fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/billing`, { headers }),
@@ -289,6 +425,19 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           ? Promise.resolve(null)
           : fetch(`/api/workspaces/${encodeURIComponent(tenantSlug)}/ai-billing`, { headers }),
       ]);
+
+      let livePublicPlans: BillingPlanCatalogItem[] = [];
+      if (publicTiersRes && publicTiersRes.ok) {
+        const ptData = await publicTiersRes.json().catch(() => null);
+        if (Array.isArray(ptData?.tiers)) {
+          livePublicPlans = (ptData.tiers as PublicPlatformTierApiRecord[])
+            .slice()
+            .sort((a, b) => Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99))
+            .map(normalizePublicTierToPlan)
+            .filter((p): p is BillingPlanCatalogItem => Boolean(p));
+        }
+      }
+
       if (billingRes && billingRes.ok) {
         const data = await billingRes.json();
         if (data?.billing) {
@@ -302,11 +451,28 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
             setBillingCycle(data.billing.billingCycle);
           }
         }
-        if (Array.isArray(data?.plans)) setPlans(data.plans);
+        if (livePublicPlans.length > 0) {
+          // Merge any extra limit metadata from /billing onto live /api/public/tiers records
+          const billingPlansById = new Map<string, BillingPlanCatalogItem>(
+            Array.isArray(data?.plans)
+              ? (data.plans as BillingPlanCatalogItem[]).map((p) => [p.id, p])
+              : []
+          );
+          setPlans(
+            livePublicPlans.map((p) => ({
+              ...p,
+              limits: billingPlansById.get(p.id)?.limits || p.limits,
+            }))
+          );
+        } else if (Array.isArray(data?.plans) && data.plans.length > 0) {
+          setPlans(data.plans as BillingPlanCatalogItem[]);
+        }
         if (data?.currencies && typeof data.currencies === 'object') {
           setFxRates({ ...DEFAULT_FX, ...data.currencies });
         }
         if (Array.isArray(data?.payments)) setSubPayments(data.payments);
+      } else if (livePublicPlans.length > 0) {
+        setPlans(livePublicPlans);
       }
       if (creditsRes && creditsRes.ok) {
         const crData = await creditsRes.json();
@@ -357,17 +523,12 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
     return `${val.toLocaleString()} ${curr}`;
   };
 
+  const effectivePlans = plans.length > 0 ? plans : FALLBACK_SAAS_PLANS;
+
   const selectedPlanObj =
-    plans.find((p) => p.id === selectedTier) || {
-      id: selectedTier,
-      nameEn: selectedTier.toUpperCase(),
-      nameAr: selectedTier.toUpperCase(),
-      monthlyPriceUsd: selectedTier === 'free' ? 0 : selectedTier === 'starter' ? 79 : selectedTier === 'growth' ? 199 : 499,
-      annualMonthlyUsd: selectedTier === 'free' ? 0 : selectedTier === 'starter' ? 63 : selectedTier === 'growth' ? 159 : 399,
-      annualTotalUsd: selectedTier === 'free' ? 0 : selectedTier === 'starter' ? 758 : selectedTier === 'growth' ? 1910 : 4790,
-      trialDays: selectedTier === 'free' ? 0 : 30,
-      includedCreditsMonthly: selectedTier === 'free' ? 25 : selectedTier === 'starter' ? 300 : selectedTier === 'growth' ? 1200 : 5000,
-    };
+    effectivePlans.find((p) => p.id === selectedTier) ||
+    effectivePlans.find((p) => p.isFeatured) ||
+    effectivePlans[0];
 
   const checkoutTotalUsd =
     billingCycle === 'annual' ? selectedPlanObj.annualTotalUsd : selectedPlanObj.monthlyPriceUsd;
@@ -783,7 +944,11 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                {isAr
+                {isClientOnly
+                  ? isAr
+                    ? `مدفوعات فواتير وعروض العملاء · ${tenantName}`
+                    : `Client Invoice & Quote Payments · ${tenantName}`
+                  : isAr
                   ? `رصيد الذكاء الاصطناعي، الباقات، PAYG وطرق الدفع · ${tenantName}`
                   : `AI Credits, Plans, PAYG & Payment Methods · ${tenantName}`}
               </h2>
@@ -1410,15 +1575,7 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {(plans.length > 0
-                    ? plans
-                    : [
-                        { id: 'free' as const, nameEn: 'Free Sandbox', nameAr: 'الباقة المجانية', monthlyPriceUsd: 0, annualMonthlyUsd: 0, annualTotalUsd: 0, trialDays: 0, includedCreditsMonthly: 25 },
-                        { id: 'starter' as const, nameEn: 'Starter Agency', nameAr: 'باقة الانطلاق', monthlyPriceUsd: 79, annualMonthlyUsd: 63, annualTotalUsd: 758, trialDays: 30, includedCreditsMonthly: 300 },
-                        { id: 'growth' as const, nameEn: 'Growth OS', nameAr: 'باقة النمو', monthlyPriceUsd: 199, annualMonthlyUsd: 159, annualTotalUsd: 1910, trialDays: 30, includedCreditsMonthly: 1200 },
-                        { id: 'enterprise' as const, nameEn: 'Enterprise', nameAr: 'باقة المؤسسات', monthlyPriceUsd: 499, annualMonthlyUsd: 399, annualTotalUsd: 4790, trialDays: 30, includedCreditsMonthly: 5000 },
-                      ]
-                  ).map((plan) => {
+                  {effectivePlans.map((plan) => {
                     const isSelected = selectedTier === plan.id;
                     const priceShown =
                       billingCycle === 'annual' ? plan.annualMonthlyUsd : plan.monthlyPriceUsd;
@@ -1438,9 +1595,11 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
                             <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                               {isAr ? plan.nameAr : plan.nameEn}
                             </span>
-                            {plan.id === 'growth' && (
+                            {(plan.isFeatured || plan.id === 'growth') && (
                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
-                                {isAr ? 'الأكثر طلباً' : 'Popular'}
+                                {isAr
+                                  ? plan.badgeAr || 'الأكثر طلباً'
+                                  : plan.badgeEn || 'Popular'}
                               </span>
                             )}
                           </div>
@@ -1452,8 +1611,15 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
                               : `${formatAmount(priceShown)}/${isAr ? 'شهر' : 'mo'}`}
                           </div>
                           <div className="mt-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                            ⚡ {(plan.includedCreditsMonthly ?? 300).toLocaleString()} {isAr ? 'رصيد AI / شهر + PAYG' : 'AI credits / mo + PAYG'}
+                            ⚡ {plan.includedCreditsMonthly.toLocaleString()} {isAr ? 'رصيد AI / شهر + PAYG' : 'AI credits / mo + PAYG'}
                           </div>
+                          {plan.trialDays > 0 && plan.monthlyPriceUsd > 0 && (
+                            <div className="text-[11px] text-teal-700 dark:text-teal-300 mt-0.5">
+                              {isAr
+                                ? `تجربة مجانية ${plan.trialDays} يوماً`
+                                : `${plan.trialDays}-day free trial`}
+                            </div>
+                          )}
                           {plan.monthlyPriceUsd > 0 && billingCycle === 'annual' && (
                             <div className="text-[11px] text-slate-500 mt-0.5">
                               {isAr
