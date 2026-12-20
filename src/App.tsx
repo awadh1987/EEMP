@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  hasStoredPlatformSessionHint,
   isPlatformSuperAdminUser,
   platformLogout,
   platformMe,
@@ -906,8 +907,74 @@ interface ActiveDraftPlan {
   planContent: MarketingPlanContent;
 }
 
+const PUBLIC_OR_AUTH_VIEWS = new Set<WorkspaceViewId>(['home', 'tenantHome', 'clientAuth']);
+const VALID_PERSISTED_WORKSPACE_VIEWS = new Set<WorkspaceViewId>([
+  'overview',
+  'e2ePlatform',
+  'directAgency',
+  'idControlHub',
+  'studio',
+  'graphics',
+  'brand',
+  'campaigns',
+  'media',
+  'funnel',
+  'portal',
+  'learning',
+  'manual',
+  'library',
+  'admin',
+  'concierge',
+  'domains',
+  'commerce',
+  'accounting',
+  'commsInfra',
+  'docsCycle',
+  'tenantUsers',
+  'proposalsHub',
+  'locationsMap',
+  'analyticsHub',
+  'historyHub',
+  'backupsHub',
+  'templatesHub',
+]);
+
+function workspaceViewStorageKey(): string {
+  if (typeof window === 'undefined') return 'eemp_active_view_v1';
+  return `eemp_active_view_v1:${window.location.hostname.toLowerCase()}`;
+}
+
+function loadPersistedWorkspaceView(allowAdmin: boolean): WorkspaceViewId | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(workspaceViewStorageKey()) as WorkspaceViewId | null;
+    if (!raw || PUBLIC_OR_AUTH_VIEWS.has(raw) || !VALID_PERSISTED_WORKSPACE_VIEWS.has(raw)) {
+      return null;
+    }
+    if (raw === 'admin' && !allowAdmin) return 'overview';
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedWorkspaceView(view: WorkspaceViewId | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = workspaceViewStorageKey();
+    if (!view || PUBLIC_OR_AUTH_VIEWS.has(view) || !VALID_PERSISTED_WORKSPACE_VIEWS.has(view)) {
+      sessionStorage.removeItem(key);
+      return;
+    }
+    sessionStorage.setItem(key, view);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState<boolean>(() => !hasStoredPlatformSessionHint());
+  const authHydrating = !authReady;
   const [user, setUser] = useState<PlatformUser | null>(null);
   const [platformSessionToken, setPlatformSessionToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
@@ -983,6 +1050,10 @@ export default function App() {
     // Never open internal control panels or workspaces before valid authentication
     return 'clientAuth';
   });
+  const workspaceViewRef = useRef<WorkspaceViewId>(workspaceView);
+  workspaceViewRef.current = workspaceView;
+  const pendingAuthTargetRef = useRef(pendingAuthTarget);
+  pendingAuthTargetRef.current = pendingAuthTarget;
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [dealsSnapshot, setDealsSnapshot] = useState<DealsAndLocationsSnapshot>(() => ({
     proposals: [],
@@ -1641,12 +1712,16 @@ export default function App() {
   useEffect(() => {
     setLocalGuestActive(false);
     let cancelled = false;
-    void platformMe().then((u) => {
-      if (cancelled) return;
-      setUser(u);
-      setPlatformSessionToken(u ? 'cookie-session' : null);
+    if (hasStoredPlatformSessionHint()) {
+      void platformMe().then((u) => {
+        if (cancelled) return;
+        setUser(u);
+        setPlatformSessionToken(u ? 'cookie-session' : null);
+        setAuthReady(true);
+      });
+    } else {
       setAuthReady(true);
-    });
+    }
     const onAuthChanged = (e: Event) => {
       const u = ((e as CustomEvent).detail as PlatformUser | null) || null;
       setUser(u);
@@ -1753,6 +1828,7 @@ export default function App() {
       }
 
       if (targetView === 'home') {
+        savePersistedWorkspaceView(null);
         setIsTenantPortalScoped(false);
         setWorkspaceView('home');
         if (typeof window !== 'undefined' && ROOT_PLATFORM_HOSTS.has(window.location.hostname.toLowerCase()) && window.location.pathname !== '/') {
@@ -1762,6 +1838,7 @@ export default function App() {
       }
 
       if (targetView === 'tenantHome') {
+        savePersistedWorkspaceView(null);
         const nextSlug = (opts?.tenantSlug || selectedSlug || 'eemp').trim().toLowerCase();
         if (typeof window !== 'undefined') {
           const curHost = window.location.hostname.toLowerCase();
@@ -1906,64 +1983,88 @@ export default function App() {
     [allProductions, hostWorkspaceSlug, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedProduction?.slug, selectedSlug, showBanner, uiLang]
   );
 
-  // Sync direct URL / hash / hostname changes and enforce subdomain redirect when /<slug> is visited on marketing-ye.online
-  useEffect(() => {
-    const syncFromUrl = () => {
-      if (isDirectCustomerSession) {
-        if (window.location.hash || window.location.pathname !== '/client/portal') {
-          window.history.replaceState(null, '', '/client/portal');
-        }
+  // Sync direct URL / hash / hostname changes ONLY on initial mount and real popstate/hashchange events
+  // (never re-trigger on tenant list refreshes, brand saves, or auth state transitions)
+  const syncFromUrlRef = useRef<() => void>(() => {});
+  syncFromUrlRef.current = () => {
+    if (isDirectCustomerSession) {
+      if (window.location.hash || window.location.pathname !== '/client/portal') {
+        window.history.replaceState(null, '', '/client/portal');
+      }
+      setWorkspaceView('clientAuth');
+      return;
+    }
+    const pathname = window.location.pathname;
+    const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+    const hostLower = window.location.hostname.toLowerCase();
+    const onPlatformAdminHost =
+      hostLower === 'marketing-ye.online' ||
+      hostLower === 'www.marketing-ye.online' ||
+      hostLower === 'eemp.marketing-ye.online' ||
+      hostLower === 'localhost' ||
+      hostLower === '127.0.0.1';
+    if (isAdminPath) {
+      if (!onPlatformAdminHost) {
+        // Never expose Platform Super-Admin login on tenant subdomains (e.g. auslob.marketing-ye.online/admin)
+        window.history.replaceState(null, '', '/');
+        setWorkspaceView('tenantHome');
+        return;
+      }
+      if (!isWorkspaceAuthenticated) {
+        setPendingAuthTarget({ view: 'admin' });
         setWorkspaceView('clientAuth');
         return;
       }
-      const pathname = window.location.pathname;
-      const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
-      const hostLower = window.location.hostname.toLowerCase();
-      const onPlatformAdminHost =
-        hostLower === 'marketing-ye.online' ||
-        hostLower === 'www.marketing-ye.online' ||
-        hostLower === 'eemp.marketing-ye.online' ||
-        hostLower === 'localhost' ||
-        hostLower === '127.0.0.1';
-      if (isAdminPath) {
-        if (!onPlatformAdminHost) {
-          // Never expose Platform Super-Admin login on tenant subdomains (e.g. auslob.marketing-ye.online/admin)
-          window.history.replaceState(null, '', '/');
-          setWorkspaceView('tenantHome');
-          return;
-        }
-        if (!isWorkspaceAuthenticated) {
-          setPendingAuthTarget({ view: 'admin' });
-          setWorkspaceView('clientAuth');
-          return;
-        }
-      }
-      const target = parseWorkspaceUrlTarget(
-        window.location.pathname,
-        window.location.hash,
-        allProductions.map((p) => p.slug),
-        window.location.hostname,
-        allProductions
-      );
-      if (!target) return;
-      if (
-        target.redirectToUrl &&
-        (window.location.hostname.toLowerCase() === 'marketing-ye.online' ||
-          window.location.hostname.toLowerCase() === 'www.marketing-ye.online')
-      ) {
-        window.location.replace(target.redirectToUrl);
-        return;
-      }
-      requestWorkspaceNavigation(target.view, { tenantSlug: target.tenantSlug });
-    };
-    syncFromUrl();
-    window.addEventListener('popstate', syncFromUrl);
-    window.addEventListener('hashchange', syncFromUrl);
+    }
+    const target = parseWorkspaceUrlTarget(
+      window.location.pathname,
+      window.location.hash,
+      allProductions.map((p) => p.slug),
+      window.location.hostname,
+      allProductions
+    );
+    if (!target) return;
+    if (
+      target.redirectToUrl &&
+      (window.location.hostname.toLowerCase() === 'marketing-ye.online' ||
+        window.location.hostname.toLowerCase() === 'www.marketing-ye.online')
+    ) {
+      window.location.replace(target.redirectToUrl);
+      return;
+    }
+    // Never bounce an authenticated user out of an active workspace view back to home/tenantHome on root '/'
+    const isRootWithoutHash =
+      (!window.location.hash || window.location.hash === '#') &&
+      (pathname === '/' || pathname === '' || pathname === '/index.html');
+    if (
+      isWorkspaceAuthenticated &&
+      !isDirectCustomerSession &&
+      !PUBLIC_OR_AUTH_VIEWS.has(workspaceViewRef.current) &&
+      (target.view === 'home' || target.view === 'tenantHome') &&
+      isRootWithoutHash
+    ) {
+      return;
+    }
+    requestWorkspaceNavigation(target.view, { tenantSlug: target.tenantSlug });
+  };
+
+  useEffect(() => {
+    const runSync = () => syncFromUrlRef.current();
+    runSync();
+    window.addEventListener('popstate', runSync);
+    window.addEventListener('hashchange', runSync);
     return () => {
-      window.removeEventListener('popstate', syncFromUrl);
-      window.removeEventListener('hashchange', syncFromUrl);
+      window.removeEventListener('popstate', runSync);
+      window.removeEventListener('hashchange', runSync);
     };
-  }, [allProductions, isDirectCustomerSession, isWorkspaceAuthenticated, requestWorkspaceNavigation]);
+  }, []);
+
+  // Persist active non-public workspace view so refreshes and save callbacks never drop back to Home
+  useEffect(() => {
+    if (isWorkspaceAuthenticated && !isDirectCustomerSession && !PUBLIC_OR_AUTH_VIEWS.has(workspaceView)) {
+      savePersistedWorkspaceView(workspaceView);
+    }
+  }, [isWorkspaceAuthenticated, isDirectCustomerSession, workspaceView]);
 
   // Reset transient drafts, overlays & selections cleanly across tenant switches, logouts & error recovery
   const resetTransientWorkspaceState = useCallback(() => {
@@ -2034,14 +2135,26 @@ export default function App() {
       return;
     }
 
-    // If a platform super-admin signed in while on clientAuth, enter workspace
+    // If a platform super-admin or hydrated session lands on clientAuth or public home with a persisted view, enter workspace cleanly
     if (workspaceView === 'clientAuth' && !clientUser) {
       if (!isSuperAdmin && lockedTenantSlug) {
         setSelectedSlug(lockedTenantSlug);
       }
-      setWorkspaceView('e2ePlatform');
+      setWorkspaceView(loadPersistedWorkspaceView(isSuperAdmin) || 'e2ePlatform');
+      return;
+    }
+
+    if (authReady && !clientUser && (workspaceView === 'home' || workspaceView === 'tenantHome')) {
+      const restored = loadPersistedWorkspaceView(isSuperAdmin);
+      if (restored) {
+        if (!isSuperAdmin && lockedTenantSlug) {
+          setSelectedSlug(lockedTenantSlug);
+        }
+        setWorkspaceView(restored);
+      }
     }
   }, [
+    authReady,
     isWorkspaceAuthenticated,
     isSuperAdmin,
     isDirectCustomerSession,
@@ -2125,6 +2238,7 @@ export default function App() {
     setClientToken(null);
     setAdminToken(null);
     setIsTenantPortalScoped(false);
+    savePersistedWorkspaceView(null);
     resetTransientWorkspaceState();
     setWorkspaceView('home');
     if (typeof window !== 'undefined' && window.location.pathname !== '/') {
@@ -3240,6 +3354,24 @@ export default function App() {
         if (typeof window !== 'undefined') {
           window.history.replaceState(null, '', '/client/portal');
         }
+      } else {
+        const pending = pendingAuthTargetRef.current;
+        const staffTenantSlug = (portalUser.tenantSlug || '').trim().toLowerCase();
+        if (staffTenantSlug && !isSuperAdmin) {
+          setSelectedSlug(staffTenantSlug);
+        } else if (pending?.tenantSlug) {
+          setSelectedSlug(pending.tenantSlug.trim().toLowerCase());
+        }
+        if (pending?.graphicSeed) {
+          setPendingGraphicSeed(pending.graphicSeed);
+        }
+        const nextView: WorkspaceViewId = pending
+          ? pending.view === 'admin' && !isSuperAdmin
+            ? 'overview'
+            : pending.view
+          : loadPersistedWorkspaceView(isSuperAdmin) || 'e2ePlatform';
+        setPendingAuthTarget(null);
+        setWorkspaceView(nextView);
       }
       const emailLower = portalUser.email.toLowerCase();
       const existingClient = portalState.clients.find(
@@ -3310,6 +3442,7 @@ export default function App() {
   const handleClientLogout = useCallback(() => {
     setClientUser(null);
     setClientToken(null);
+    savePersistedWorkspaceView(null);
     resetTransientWorkspaceState();
     if (!isSuperAdmin && !platformBoundTenantSlug) {
       setIsTenantPortalScoped(false);
@@ -4148,6 +4281,25 @@ export default function App() {
           uiLang={uiLang}
           onDismiss={() => setBrandedFeedback(null)}
         />
+      </div>
+    );
+  }
+
+  if (authHydrating) {
+    return (
+      <div className="relative min-h-screen flex items-center justify-center bg-[#0e0d0b] text-white">
+        <EempAuroraBackdrop
+          surfaceTheme={surfaceTheme}
+          auroraPalette={auroraPalette}
+          auroraMotion={auroraMotion}
+          glassEnabled={glassEnabled}
+        />
+        <div className="relative z-10 flex flex-col items-center gap-3 px-6 py-5 rounded-2xl border border-white/10 bg-black/40 backdrop-blur-md">
+          <div className="h-7 w-7 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
+          <p className="text-xs font-medium tracking-wide text-slate-200">
+            {uiLang === 'ar' ? 'جاري استعادة جلسة مساحة العمل…' : 'Restoring workspace session…'}
+          </p>
+        </div>
       </div>
     );
   }

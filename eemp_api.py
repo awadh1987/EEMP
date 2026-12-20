@@ -11121,19 +11121,29 @@ def direct_customer_lookup(
                         q_low = q.lower()
                         if q_low not in (actor_cid, actor_email):
                             raise HTTPException(status_code=403, detail="Cannot look up another client's records")
-                        return _portal_error(
-                            404,
-                            f"No customer record found in tenant '{resolved_tenant}'. / لم يتم العثور على حساب عميل ضمن هذه المنشأة.",
-                        )
+                        return {
+                            "ok": True,
+                            "found": False,
+                            "customer": None,
+                            "requests": [],
+                            "results": [],
+                            "tenantSlug": resolved_tenant,
+                            "message": f"No customer record found in tenant '{resolved_tenant}'. / لم يتم العثور على حساب عميل ضمن هذه المنشأة.",
+                        }
                     row_cid = str(cust_row[1] or "").strip().lower()
                     row_email = str(cust_row[5] or "").strip().lower()
                     if (not actor_cid or row_cid != actor_cid) and (not actor_email or row_email != actor_email):
                         raise HTTPException(status_code=403, detail="Cannot access another client's records")
                 if not cust_row:
-                    return _portal_error(
-                        404,
-                        f"No customer record found in tenant '{resolved_tenant}'. / لم يتم العثور على حساب عميل ضمن هذه المنشأة.",
-                    )
+                    return {
+                        "ok": True,
+                        "found": False,
+                        "customer": None,
+                        "requests": [],
+                        "results": [],
+                        "tenantSlug": resolved_tenant,
+                        "message": f"No customer record found in tenant '{resolved_tenant}'. / لم يتم العثور على حساب عميل ضمن هذه المنشأة.",
+                    }
                 cur.execute(
                     """
                     SELECT id, request_id, customer_id, tenant_slug, project_title,
@@ -11152,7 +11162,14 @@ def direct_customer_lookup(
         if is_public_lookup:
             cust_out = _comms_public_customer(cust_out)
             reqs_out = [_comms_public_request(r) for r in reqs_out]
-        return {"tenantSlug": resolved_tenant, "customer": cust_out, "requests": reqs_out}
+        return {
+            "ok": True,
+            "found": True,
+            "tenantSlug": resolved_tenant,
+            "customer": cust_out,
+            "requests": reqs_out,
+            "results": reqs_out,
+        }
     except HTTPException:
         raise
     except Exception as exc:

@@ -318,8 +318,8 @@ export const DirectMarketingAgencyHub: React.FC<DirectMarketingAgencyHubProps> =
       headers: { ...(authHeaders || {}), 'X-Tenant-Slug': scopedTenantSlug },
     });
     const data = await res.json();
-    if (!res.ok) {
-      setLookupError(data.error || 'Not found');
+    if (!res.ok || data?.found === false || !data?.customer) {
+      setLookupError(data?.error || data?.message || 'Not found');
       return;
     }
     setPortalCustomer(data.customer);

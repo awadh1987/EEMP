@@ -24,6 +24,15 @@ function readCsrfCookie(): string {
   return m ? decodeURIComponent(m[1]) : '';
 }
 
+export function hasStoredPlatformSessionHint(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(readCsrfCookie()) || localStorage.getItem(SESSION_FLAG) === '1';
+  } catch {
+    return Boolean(readCsrfCookie());
+  }
+}
+
 let refreshing: Promise<boolean> | null = null;
 let installed = false;
 
@@ -82,6 +91,9 @@ export function installAuthFetch(): void {
 }
 
 export async function platformMe(): Promise<PlatformUser | null> {
+  if (!hasStoredPlatformSessionHint()) {
+    return null;
+  }
   try {
     let res = await fetch('/api/auth/me', { credentials: 'same-origin' });
     if (res.status === 401 && localStorage.getItem(SESSION_FLAG) === '1') {

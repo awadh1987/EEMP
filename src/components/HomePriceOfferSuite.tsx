@@ -277,14 +277,21 @@ export const HomePriceOfferSuite: React.FC<HomePriceOfferSuiteProps> = ({
           }
         );
         const data = await res.json();
-        if (!res.ok) {
+        if (!res.ok || data?.found === false || !data?.customer) {
           if (!silent) {
             setLookupError(
               data?.error ||
+                data?.message ||
                 (isAr
                   ? 'لم يتم العثور على حساب عميل مباشر بهذا المعرف أو البريد.'
                   : 'No direct customer account found for that ID, access code, or email.')
             );
+          } else {
+            try {
+              localStorage.removeItem(storageKey);
+            } catch {
+              // ignore
+            }
           }
           return;
         }

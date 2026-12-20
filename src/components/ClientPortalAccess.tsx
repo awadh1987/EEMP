@@ -482,7 +482,9 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           })
           .catch(() => {});
 
-        const lookupQuery = clientUser.customerId || clientUser.email;
+        const normalizedRole = (clientUser.role || '').trim().toLowerCase();
+        const isAgencyStaffRole = ['admin', 'tenant_admin', 'super_admin', 'owner', 'manager', 'staff'].includes(normalizedRole);
+        const lookupQuery = clientUser.customerId || (!isAgencyStaffRole ? clientUser.email : '');
         if (lookupQuery) {
           fetch(
             `/api/direct/lookup?query=${encodeURIComponent(lookupQuery)}&tenantSlug=${encodeURIComponent(clientUser.tenantSlug)}`,
@@ -490,13 +492,13 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
           )
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
-              if (d && Array.isArray(d.requests)) {
+              if (d && d.found !== false && Array.isArray(d.requests)) {
                 setOwnRfpRequests(d.requests);
                 if (d.requests.length > 0) {
                   setSelectedRfpRequestId((prev) => prev || d.requests[0].requestId);
                 }
               }
-              const resolvedCid = d?.customer?.customerId || clientUser.customerId || '';
+              const resolvedCid = (d && d.found !== false ? d?.customer?.customerId : '') || clientUser.customerId || '';
               if (resolvedCid) {
                 fetch(
                   `/api/direct/chat?customerId=${encodeURIComponent(resolvedCid)}&tenantSlug=${encodeURIComponent(clientUser.tenantSlug)}`,
