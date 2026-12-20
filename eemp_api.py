@@ -10044,7 +10044,8 @@ def _ws_deliverable_out(r: tuple[Any, ...], with_payload: bool = True) -> dict[s
         "id": r[0], "clientId": r[1], "kind": r[2], "title": r[3], "status": r[4],
         "createdAt": r[5].isoformat() if r[5] else None,
         "approvedAt": r[6].isoformat() if r[6] else None,
-        **({"payload": r[7]} if with_payload else {}),
+        "slot": (r[8] or "") if len(r) > 8 else "",
+        **({"payload": r[7]} if with_payload and len(r) > 7 else {}),
     }
 
 
@@ -10075,7 +10076,7 @@ async def ws_save_deliverable(client_id: str, request: Request):
                 cur.execute(
                     "UPDATE eemp.client_deliverables SET title = %s, payload = %s::jsonb, updated_at = NOW() "
                     "WHERE tenant_slug = %s AND client_id = %s AND kind = %s AND slot = %s AND status = 'draft' "
-                    "RETURNING id, client_id, kind, title, status, created_at, approved_at, payload;",
+                    "RETURNING id, client_id, kind, title, status, created_at, approved_at, payload, slot;",
                     (_clean_str(body.get("title"), "", 200), json.dumps(payload, ensure_ascii=False), tenant, client_id, kind, slot),
                 )
                 row = cur.fetchone()
@@ -10084,7 +10085,7 @@ async def ws_save_deliverable(client_id: str, request: Request):
                     """
                     INSERT INTO eemp.client_deliverables (id, tenant_slug, client_id, kind, title, payload, status, created_by, approved_at, slot)
                     VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s, CASE WHEN %s = 'approved' THEN NOW() END, %s)
-                    RETURNING id, client_id, kind, title, status, created_at, approved_at, payload;
+                    RETURNING id, client_id, kind, title, status, created_at, approved_at, payload, slot;
                     """,
                     (did, tenant, client_id, kind, _clean_str(body.get("title"), "", 200),
                      json.dumps(payload, ensure_ascii=False), status,
@@ -10096,19 +10097,27 @@ async def ws_save_deliverable(client_id: str, request: Request):
 
 
 @app.get("/api/workspace/clients/{client_id}/deliverables")
-def ws_list_deliverables(client_id: str, request: Request, tenantSlug: str | None = None, tenant_slug: str | None = None):
+def ws_list_deliverables(
+    client_id: str,
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    includePayload: bool = False,
+    include_payload: bool = False,
+):
     tenant = _ws_staff_tenant(request, tenantSlug or tenant_slug)
+    with_payload = bool(includePayload or include_payload)
     with connect_tenant_db(tenant) as conn:
         _ensure_ws_clients_schema(conn, tenant)
         _ws_require_client(conn, tenant, client_id)
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, client_id, kind, title, status, created_at, approved_at, payload FROM eemp.client_deliverables "
-                "WHERE tenant_slug = %s AND client_id = %s ORDER BY created_at DESC LIMIT 200;",
+                "SELECT id, client_id, kind, title, status, created_at, approved_at, payload, slot FROM eemp.client_deliverables "
+                "WHERE tenant_slug = %s AND client_id = %s ORDER BY updated_at DESC NULLS LAST, created_at DESC LIMIT 200;",
                 (tenant, client_id),
             )
             rows = cur.fetchall()
-    return {"tenantSlug": tenant, "clientId": client_id, "deliverables": [_ws_deliverable_out(r, False) for r in rows]}
+    return {"tenantSlug": tenant, "clientId": client_id, "deliverables": [_ws_deliverable_out(r, with_payload) for r in rows]}
 
 
 @app.patch("/api/workspace/deliverables/{deliverable_id}")
@@ -10125,7 +10134,7 @@ async def ws_update_deliverable(deliverable_id: str, request: Request):
             cur.execute(
                 "UPDATE eemp.client_deliverables SET status = %s, updated_at = NOW(), "
                 "approved_at = CASE WHEN %s = 'approved' THEN NOW() ELSE approved_at END "
-                "WHERE id = %s AND tenant_slug = %s RETURNING id, client_id, kind, title, status, created_at, approved_at;",
+                "WHERE id = %s AND tenant_slug = %s RETURNING id, client_id, kind, title, status, created_at, approved_at, NULL::jsonb, slot;",
                 (status, status, deliverable_id, tenant),
             )
             row = cur.fetchone()
@@ -10149,7 +10158,7 @@ def client_portal_deliverables(request: Request, tenantSlug: str | None = None, 
             return {"tenantSlug": tenant, "deliverables": []}
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, client_id, kind, title, status, created_at, approved_at, payload FROM eemp.client_deliverables "
+                "SELECT id, client_id, kind, title, status, created_at, approved_at, payload, slot FROM eemp.client_deliverables "
                 "WHERE tenant_slug = %s AND client_id = %s AND status = 'approved' ORDER BY approved_at DESC NULLS LAST LIMIT 100;",
                 (tenant, cid),
             )

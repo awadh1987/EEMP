@@ -504,6 +504,21 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
           })}
         </div>
 
+        {snapshot.invoices.length === 0 &&
+          snapshot.journalEntries.length === 0 &&
+          snapshot.expenses.length === 0 && (
+            <div className="px-3.5 py-2.5 rounded-lg text-xs border bg-sky-50 dark:bg-sky-950/30 border-sky-200 dark:border-sky-900/70 text-sky-900 dark:text-sky-200 flex items-center justify-between gap-3 flex-wrap">
+              <span>
+                {isAr
+                  ? `تمت تهيئة دليل الحسابات (${snapshot.chartOfAccounts.length} حساباً) في PostgreSQL بأرصدة افتتاحية 0.00 — لم يتم ترحيل فواتير أو مصروفات أو قيود يومية بعد لهذه المساحة.`
+                  : `Chart of Accounts initialized (${snapshot.chartOfAccounts.length} accounts) in PostgreSQL with 0.00 opening balances — no invoices, expenses, or journal entries have been posted for this workspace yet.`}
+              </span>
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300 shrink-0">
+                {isAr ? 'جاهز للترحيل الأول' : 'Ready for first entry'}
+              </span>
+            </div>
+          )}
+
         {statusMsg && (
           <div
             className={`px-3.5 py-2.5 rounded-lg text-xs border ${statusMsg.type === 'ok'

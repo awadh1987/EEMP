@@ -2815,6 +2815,63 @@ export default function App() {
     [workProduction.clientId, workProduction.slug, workspaceAuthHeaders]
   );
 
+  // Hydrate latest_* slot deliverables (latest_brand, latest_media, latest_ads, latest_funnel, latest_campaign)
+  // directly from PostgreSQL eemp.client_deliverables so hard reloads (Ctrl+Shift+R) always restore saved state
+  useEffect(() => {
+    if (!clientsEnabled || !activeClient || activeClient.adHoc || !activeClient.customerId || !clientKey) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/workspace/clients/${encodeURIComponent(activeClient.customerId)}/deliverables?tenantSlug=${encodeURIComponent(selectedProduction.slug)}&includePayload=true`,
+          {
+            headers: {
+              ...workspaceAuthHeaders,
+              'X-Tenant-Slug': selectedProduction.slug,
+            },
+          }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => ({}));
+        const rows: Array<{ slot?: string; kind?: string; payload?: unknown }> = Array.isArray(data?.deliverables)
+          ? data.deliverables
+          : [];
+        const slotMap: Record<string, keyof ClientArtifacts> = {
+          latest_brand: 'brand',
+          latest_media: 'media',
+          latest_ads: 'ads',
+          latest_funnel: 'funnel',
+          latest_campaign: 'campaign',
+        };
+        const hydrated: Partial<ClientArtifacts> = {};
+        for (const row of rows) {
+          const field = row.slot ? slotMap[row.slot] : undefined;
+          if (field && !hydrated[field] && row.payload && typeof row.payload === 'object') {
+            hydrated[field] = row.payload as never;
+          }
+        }
+        if (cancelled || Object.keys(hydrated).length === 0) return;
+        setClientArtifacts((prev) => {
+          const mergedForKey = { ...(prev[clientKey] || {}), ...hydrated };
+          const next = { ...prev, [clientKey]: mergedForKey };
+          try {
+            localStorage.setItem('eemp_client_artifacts_v1', JSON.stringify(next));
+          } catch {
+            // quota
+          }
+          return next;
+        });
+      } catch {
+        // non-blocking offline fallback to localStorage
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [clientsEnabled, activeClient?.customerId, activeClient?.adHoc, selectedProduction.slug, clientKey, workspaceAuthHeaders]);
+
   // Default the brief (budget / markets / goal / horizon / notes) from the selected client, not the agency profile
   useEffect(() => {
     if (!workspaceClientsLoaded) return;
