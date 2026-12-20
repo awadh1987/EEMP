@@ -1057,8 +1057,11 @@ function AppContent() {
 
   const [commsFocus, setCommsFocus] = useState<{ threadId: string; customerId: string; nonce: number } | null>(null);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceViewId>(() => {
-    if (!initialUrlTarget) return 'home';
+    const initialHostSlug = detectHostWorkspaceSlug();
+    const isIsolatedHost = Boolean(initialHostSlug && initialHostSlug !== 'eemp');
+    if (!initialUrlTarget) return isIsolatedHost ? 'tenantHome' : 'home';
     if (initialUrlTarget.view === 'tenantHome') return 'tenantHome';
+    if (initialUrlTarget.view === 'home' && isIsolatedHost) return 'tenantHome';
     // Never open internal control panels or workspaces before valid authentication
     return 'clientAuth';
   });
@@ -1488,6 +1491,13 @@ function AppContent() {
 
   const isIsolatedAgencyContext = Boolean(isolatedAgencySlug);
   const activeBrandSlug = isolatedAgencySlug || selectedProduction?.slug || 'eemp';
+
+  // Strictly coerce 'home' / 'overview' to 'tenantHome' on isolated tenant hosts so EEMP root identity never renders
+  useEffect(() => {
+    if (isIsolatedAgencyContext && (workspaceView === 'home' || workspaceView === 'overview')) {
+      setWorkspaceView('tenantHome');
+    }
+  }, [isIsolatedAgencyContext, workspaceView]);
 
   useEffect(() => {
     if (!activeBrandSlug || activeBrandSlug === '_platform' || activeBrandSlug === 'all') {
@@ -1932,7 +1942,13 @@ const requestWorkspaceNavigation = useCallback(
       return;
     }
 
-    if (targetView === 'home') {
+    // Isolated tenant hosts never navigate to EEMP root 'home' or multi-tenant 'overview'
+    const resolvedTargetView: WorkspaceViewId =
+      isIsolatedAgencyContext && (targetView === 'home' || targetView === 'overview')
+        ? 'tenantHome'
+        : targetView;
+
+    if (resolvedTargetView === 'home') {
       savePersistedWorkspaceView(null);
       setIsTenantPortalScoped(false);
       setWorkspaceView('home');
@@ -1942,9 +1958,16 @@ const requestWorkspaceNavigation = useCallback(
       return;
     }
 
-    if (targetView === 'tenantHome') {
+    if (resolvedTargetView === 'tenantHome') {
       savePersistedWorkspaceView(null);
-      const nextSlug = (opts?.tenantSlug || selectedSlug || 'eemp').trim().toLowerCase();
+      const nextSlug = (
+        (isIsolatedAgencyContext && isolatedAgencySlug ? isolatedAgencySlug : '') ||
+        opts?.tenantSlug ||
+        selectedSlug ||
+        'eemp'
+      )
+        .trim()
+        .toLowerCase();
       if (typeof window !== 'undefined') {
         const curHost = window.location.hostname.toLowerCase();
         if (curHost === 'marketing-ye.online' || curHost === 'www.marketing-ye.online') {
@@ -2083,9 +2106,9 @@ const requestWorkspaceNavigation = useCallback(
     if (opts?.graphicSeed) {
       setPendingGraphicSeed(opts.graphicSeed);
     }
-    setWorkspaceView(targetView);
+    setWorkspaceView(resolvedTargetView);
   },
-  [allProductions, hostWorkspaceSlug, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedProduction?.slug, selectedSlug, showBanner, uiLang]
+  [allProductions, hostWorkspaceSlug, isIsolatedAgencyContext, isolatedAgencySlug, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedProduction?.slug, selectedSlug, showBanner, uiLang]
 );
 
 // Sync direct URL / hash / hostname changes and enforce subdomain redirect when /<slug> is visited on marketing-ye.online
@@ -4458,7 +4481,7 @@ if (authHydrating) {
   );
 }
 
-if (workspaceView === 'home') {
+if (workspaceView === 'home' && !isIsolatedAgencyContext) {
   return (
     <>
       <EempAuroraBackdrop
@@ -4563,24 +4586,45 @@ if (workspaceView === 'home') {
   );
 }
 
-if (workspaceView === 'tenantHome') {
+if (workspaceView === 'tenantHome' || (workspaceView === 'home' && isIsolatedAgencyContext)) {
+  const resolvedTenantForHome: ProductionProfile = (() => {
+    if (isIsolatedAgencyContext && isolatedAgencySlug) {
+      const matched = allProductions.find(
+        (p) => p.slug.toLowerCase() === isolatedAgencySlug
+      );
+      if (matched) return matched;
+      // Never fall back to EEMP while allProductions is still hydrating on a tenant host
+      return {
+        ...selectedProduction,
+        id: `tenant-${isolatedAgencySlug}`,
+        slug: isolatedAgencySlug,
+        subdomain: isolatedAgencySlug,
+        isPlatformTenant: false,
+        nameEn: liveAgencyBrand?.nameEn || effectiveBrandSettings.brandNameEn || isolatedAgencySlug,
+        nameAr: liveAgencyBrand?.nameAr || effectiveBrandSettings.brandNameAr || isolatedAgencySlug,
+        url: `https://${isolatedAgencySlug}.marketing-ye.online/`,
+      };
+    }
+    return selectedProduction;
+  })();
+
   return (
     <>
       {renderGmpQuotaBanner()}
       <TenantHomeLanding
-        tenant={selectedProduction}
-        allTenants={allProductions}
-        tenantBrand={brandsBySlug[selectedProduction.slug]}
+        tenant={resolvedTenantForHome}
+        allTenants={isIsolatedAgencyContext ? [resolvedTenantForHome] : allProductions}
+        tenantBrand={brandsBySlug[resolvedTenantForHome.slug]}
         brandSettings={effectiveBrandSettings}
         savedGraphics={
           isWorkspaceAuthenticated
-            ? savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)
+            ? savedGraphics.filter((g) => g.tenantSlug === resolvedTenantForHome.slug)
             : []
         }
         locations={dealsSnapshot.locations.filter((l) =>
-          selectedProduction.slug === 'eemp'
+          resolvedTenantForHome.slug === 'eemp'
             ? l.tenantSlug === 'eemp' || l.tenantSlug === '_platform'
-            : l.tenantSlug === selectedProduction.slug
+            : l.tenantSlug === resolvedTenantForHome.slug
         )}
         defaultCurrency={adminSettings.defaultCurrency}
         surfaceTheme={surfaceTheme}
@@ -4596,10 +4640,10 @@ if (workspaceView === 'tenantHome') {
         onOpenClientPortal={() => {
           setPortalInitialTab('login');
           setIsTenantPortalScoped(true);
-          requestWorkspaceNavigation('clientAuth', { tenantSlug: selectedProduction.slug });
+          requestWorkspaceNavigation('clientAuth', { tenantSlug: resolvedTenantForHome.slug });
         }}
         onOpenTenantWorkspace={() =>
-          requestWorkspaceNavigation('e2ePlatform', { tenantSlug: selectedProduction.slug })
+          requestWorkspaceNavigation('e2ePlatform', { tenantSlug: resolvedTenantForHome.slug })
         }
       />
       <UserProfileDrawer
