@@ -1,3 +1,4 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -794,7 +795,7 @@ function loadStoredAdminSettings(): StudioAdminSettings {
           : parsed.studioNameAr;
       const migratedContactEmail =
         storedLanding.contactEmail === 'sales@mada-studio.online' ||
-        storedLanding.contactEmail === 'sales@eemp-studio.online'
+          storedLanding.contactEmail === 'sales@eemp-studio.online'
           ? DEFAULT_LANDING_CONFIG.contactEmail
           : storedLanding.contactEmail || DEFAULT_LANDING_CONFIG.contactEmail;
       const storedBrand = parsed.brandSettings || {};
@@ -973,6 +974,7 @@ function savePersistedWorkspaceView(view: WorkspaceViewId | null): void {
 }
 
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
   const [authReady, setAuthReady] = useState<boolean>(() => !hasStoredPlatformSessionHint());
   const authHydrating = !authReady;
   const [user, setUser] = useState<PlatformUser | null>(null);
@@ -1321,9 +1323,9 @@ export default function App() {
             nameAr: String(item.nameAr || item.nameEn || item.slug || 'منشأة'),
             url: String(
               item.url ||
-                (item.customDomain
-                  ? `https://${item.customDomain}/`
-                  : `https://${item.slug}.marketing-ye.online/`)
+              (item.customDomain
+                ? `https://${item.customDomain}/`
+                : `https://${item.slug}.marketing-ye.online/`)
             ),
             customDomain: String(item.customDomain || ''),
             subdomain: String(item.subdomain || ''),
@@ -1490,7 +1492,7 @@ export default function App() {
           setLiveAgencyBrand(data.brand);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -1712,281 +1714,283 @@ export default function App() {
   useEffect(() => {
     setLocalGuestActive(false);
     let cancelled = false;
-    if (hasStoredPlatformSessionHint()) {
-      void platformMe().then((u) => {
-        if (cancelled) return;
-        setUser(u);
-        setPlatformSessionToken(u ? 'cookie-session' : null);
-        setAuthReady(true);
-      });
-    } else {
-      setAuthReady(true);
-    }
-    const onAuthChanged = (e: Event) => {
-      const u = ((e as CustomEvent).detail as PlatformUser | null) || null;
+    void platformMe().then((u) => {
+      if (cancelled) return;
       setUser(u);
-      setPlatformSessionToken(u ? 'cookie-session' : null);
-      setAuthReady(true);
-      setAuthLoading(false);
-      if (u) {
-        setGoogleAuthError(null);
-        showBanner(
-          'success',
-          uiLang === 'ar' ? 'تم تسجيل الدخول بنجاح' : 'Signed in successfully'
-        );
-      }
-    };
-    window.addEventListener('eemp:auth-changed', onAuthChanged);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('eemp:auth-changed', onAuthChanged);
-    };
-  }, [showBanner, uiLang]);
-
-  useEffect(() => {
-    if (!authReady) return;
-    if (user && !user.isAnonymous && isWorkspaceAuthenticated) {
-      let cancelled = false;
-      setLoadingCloudData(true);
-      (async () => {
-        try {
-          const [prefMode, plans, customProds] = await Promise.all([
-            ensureUserProfile(user, viewMode),
-            loadSavedMarketingPlans(user.uid),
-            loadCustomProductions(user.uid),
-          ]);
+      if (hasStoredPlatformSessionHint()) {
+        void platformMe().then((u) => {
           if (cancelled) return;
-          setViewMode(prefMode);
-          setSavedPlans(plans);
-          setCustomProductions(customProds);
-        } catch (err) {
-          if (!cancelled) {
-            let friendlyMsg = 'Unable to load saved plans from PostgreSQL workspace.';
-            if (err instanceof Error) {
-              try {
-                const parsed = JSON.parse(err.message) as { error?: string };
-                friendlyMsg = parsed.error || err.message;
-              } catch {
-                friendlyMsg = err.message;
-              }
-            }
-            if (friendlyMsg.toLowerCase().includes('offline')) {
-              setSavedPlans(loadLocalPlans());
-              setCustomProductions(loadLocalCustomProductions());
-            } else {
-              showBanner('error', friendlyMsg);
+          setUser(u);
+          setPlatformSessionToken(u ? 'cookie-session' : null);
+          setAuthReady(true);
+        });
+      } else {
+        setAuthReady(true);
+      }
+    const onAuthChanged = (e: Event) => {
+    const u = ((e as CustomEvent).detail as PlatformUser | null) || null;
+    setUser(u);
+    setPlatformSessionToken(u ? 'cookie-session' : null);
+    setAuthReady(true);
+    setAuthLoading(false);
+    if (u) {
+      setGoogleAuthError(null);
+      showBanner(
+        'success',
+        uiLang === 'ar' ? 'تم تسجيل الدخول بنجاح' : 'Signed in successfully'
+      );
+    }
+  };
+  window.addEventListener('eemp:auth-changed', onAuthChanged);
+  return () => {
+    cancelled = true;
+    window.removeEventListener('eemp:auth-changed', onAuthChanged);
+  };
+}, [showBanner, uiLang]);
+
+useEffect(() => {
+  if (!authReady) return;
+  if (user && !user.isAnonymous && isWorkspaceAuthenticated) {
+    let cancelled = false;
+    setLoadingCloudData(true);
+    (async () => {
+      try {
+        const [prefMode, plans, customProds] = await Promise.all([
+          ensureUserProfile(user, viewMode),
+          loadSavedMarketingPlans(user.uid),
+          loadCustomProductions(user.uid),
+        ]);
+        if (cancelled) return;
+        setViewMode(prefMode);
+        setSavedPlans(plans);
+        setCustomProductions(customProds);
+      } catch (err) {
+        if (!cancelled) {
+          let friendlyMsg = 'Unable to load saved plans from PostgreSQL workspace.';
+          if (err instanceof Error) {
+            try {
+              const parsed = JSON.parse(err.message) as { error?: string };
+              friendlyMsg = parsed.error || err.message;
+            } catch {
+              friendlyMsg = err.message;
             }
           }
-        } finally {
-          if (!cancelled) setLoadingCloudData(false);
+          if (friendlyMsg.toLowerCase().includes('offline')) {
+            setSavedPlans(loadLocalPlans());
+            setCustomProductions(loadLocalCustomProductions());
+          } else {
+            showBanner('error', friendlyMsg);
+          }
         }
-      })();
+      } finally {
+        if (!cancelled) setLoadingCloudData(false);
+      }
+    })();
 
-      return () => {
-        cancelled = true;
-      };
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  setSavedPlans([]);
+  setCustomProductions([]);
+}, [authReady, user, isWorkspaceAuthenticated, showBanner]);
+
+// Lock selectedSlug strictly to authorized tenant for non-super-admin accounts
+useEffect(() => {
+  if (isWorkspaceAuthenticated && !isSuperAdmin && lockedTenantSlug && selectedSlug !== lockedTenantSlug) {
+    setSelectedSlug(lockedTenantSlug);
+  }
+}, [isWorkspaceAuthenticated, isSuperAdmin, lockedTenantSlug, selectedSlug]);
+
+const requestWorkspaceNavigation = useCallback(
+  (
+    targetView: WorkspaceViewId,
+    opts?: { tenantSlug?: string; graphicSeed?: GraphicQuickSeed }
+  ) => {
+    // STRICT CLIENT SELF-SERVICE PORTAL LOCK:
+    // Portal clients (role === 'client') cannot navigate to agency views, /admin, #agency-process, #contacts-map, or workspace tabs.
+    if (isDirectCustomerSession) {
+      if (typeof window !== 'undefined') {
+        if (window.location.hash || window.location.pathname !== '/client/portal') {
+          window.history.replaceState(null, '', '/client/portal');
+        }
+      }
+      setPendingAuthTarget(null);
+      setConciergeDrawerOpen(false);
+      setCommandPaletteOpen(false);
+      setOnboardingWizardOpen(false);
+      if (targetView !== 'clientAuth') {
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? 'حساب العميل مقفل على بوابة العميل الذاتية فقط — لا يُسمح بالدخول إلى مساحة عمل الوكالة أو روابط الإدارة.'
+            : 'Client accounts are strictly locked to the Client Self-Service Portal — agency workspace and admin routes are restricted.'
+        );
+      }
+      setWorkspaceView('clientAuth');
+      return;
     }
 
-    setSavedPlans([]);
-    setCustomProductions([]);
-  }, [authReady, user, isWorkspaceAuthenticated, showBanner]);
-
-  // Lock selectedSlug strictly to authorized tenant for non-super-admin accounts
-  useEffect(() => {
-    if (isWorkspaceAuthenticated && !isSuperAdmin && lockedTenantSlug && selectedSlug !== lockedTenantSlug) {
-      setSelectedSlug(lockedTenantSlug);
+    if (targetView === 'home') {
+      savePersistedWorkspaceView(null);
+      setIsTenantPortalScoped(false);
+      setWorkspaceView('home');
+      if (typeof window !== 'undefined' && ROOT_PLATFORM_HOSTS.has(window.location.hostname.toLowerCase()) && window.location.pathname !== '/') {
+        window.history.replaceState(null, '', '/');
+      }
+      return;
     }
-  }, [isWorkspaceAuthenticated, isSuperAdmin, lockedTenantSlug, selectedSlug]);
 
-  const requestWorkspaceNavigation = useCallback(
-    (
-      targetView: WorkspaceViewId,
-      opts?: { tenantSlug?: string; graphicSeed?: GraphicQuickSeed }
-    ) => {
-      // STRICT CLIENT SELF-SERVICE PORTAL LOCK:
-      // Portal clients (role === 'client') cannot navigate to agency views, /admin, #agency-process, #contacts-map, or workspace tabs.
-      if (isDirectCustomerSession) {
-        if (typeof window !== 'undefined') {
-          if (window.location.hash || window.location.pathname !== '/client/portal') {
+    if (targetView === 'tenantHome') {
+      savePersistedWorkspaceView(null);
+      const nextSlug = (opts?.tenantSlug || selectedSlug || 'eemp').trim().toLowerCase();
+      if (typeof window !== 'undefined') {
+        const curHost = window.location.hostname.toLowerCase();
+        if (curHost === 'marketing-ye.online' || curHost === 'www.marketing-ye.online') {
+          const targetAgency = allProductions.find((p) => p.slug.toLowerCase() === nextSlug);
+          const urls = buildWorkspaceUrls({
+            slug: nextSlug,
+            customDomain: targetAgency?.customDomain,
+            subdomain: targetAgency?.subdomain,
+          });
+          window.location.assign(urls.homeUrl);
+          return;
+        }
+        if (window.location.pathname !== '/') {
+          window.history.replaceState(null, '', '/');
+        }
+      }
+      setSelectedSlug(nextSlug);
+      setIsTenantPortalScoped(true);
+      setWorkspaceView('tenantHome');
+      return;
+    }
+
+    if (targetView === 'clientAuth') {
+      const nextSlug = (opts?.tenantSlug || selectedSlug || 'eemp').trim().toLowerCase();
+      if (opts?.tenantSlug) {
+        setSelectedSlug(nextSlug);
+        setIsTenantPortalScoped(true);
+      }
+      if (typeof window !== 'undefined' && (opts?.tenantSlug || isTenantPortalScoped)) {
+        const curHost = window.location.hostname.toLowerCase();
+        if (curHost !== 'marketing-ye.online' && curHost !== 'www.marketing-ye.online') {
+          if (window.location.pathname !== '/client/portal' && !window.location.pathname.startsWith('/client/portal/')) {
             window.history.replaceState(null, '', '/client/portal');
           }
         }
-        setPendingAuthTarget(null);
-        setConciergeDrawerOpen(false);
-        setCommandPaletteOpen(false);
-        setOnboardingWizardOpen(false);
-        if (targetView !== 'clientAuth') {
-          showBanner(
-            'error',
-            uiLang === 'ar'
-              ? 'حساب العميل مقفل على بوابة العميل الذاتية فقط — لا يُسمح بالدخول إلى مساحة عمل الوكالة أو روابط الإدارة.'
-              : 'Client accounts are strictly locked to the Client Self-Service Portal — agency workspace and admin routes are restricted.'
-          );
-        }
-        setWorkspaceView('clientAuth');
-        return;
       }
+      setWorkspaceView('clientAuth');
+      setConciergeDrawerOpen(false);
+      setCommandPaletteOpen(false);
+      return;
+    }
 
-      if (targetView === 'home') {
-        savePersistedWorkspaceView(null);
-        setIsTenantPortalScoped(false);
-        setWorkspaceView('home');
-        if (typeof window !== 'undefined' && ROOT_PLATFORM_HOSTS.has(window.location.hostname.toLowerCase()) && window.location.pathname !== '/') {
-          window.history.replaceState(null, '', '/');
-        }
-        return;
-      }
+    // Protected internal control panel / workspace route
+    if (!isWorkspaceAuthenticated) {
+      setPendingAuthTarget({
+        view: targetView,
+        tenantSlug: opts?.tenantSlug,
+        graphicSeed: opts?.graphicSeed,
+      });
+      setConciergeDrawerOpen(false);
+      setCommandPaletteOpen(false);
+      setWorkspaceView('clientAuth');
+      return;
+    }
 
-      if (targetView === 'tenantHome') {
-        savePersistedWorkspaceView(null);
-        const nextSlug = (opts?.tenantSlug || selectedSlug || 'eemp').trim().toLowerCase();
-        if (typeof window !== 'undefined') {
-          const curHost = window.location.hostname.toLowerCase();
-          if (curHost === 'marketing-ye.online' || curHost === 'www.marketing-ye.online') {
-            const targetAgency = allProductions.find((p) => p.slug.toLowerCase() === nextSlug);
-            const urls = buildWorkspaceUrls({
-              slug: nextSlug,
-              customDomain: targetAgency?.customDomain,
-              subdomain: targetAgency?.subdomain,
-            });
-            window.location.assign(urls.homeUrl);
-            return;
-          }
-          if (window.location.pathname !== '/') {
-            window.history.replaceState(null, '', '/');
-          }
-        }
-        setSelectedSlug(nextSlug);
-        setIsTenantPortalScoped(true);
-        setWorkspaceView('tenantHome');
-        return;
-      }
+    if (targetView === 'admin' && !isSuperAdmin) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'لوحة الإدارة العامة مخصصة لمدير النظام العام فقط.'
+          : 'The Admin Control Panel is restricted to Platform Super-Admin.'
+      );
+      return;
+    }
 
-      if (targetView === 'clientAuth') {
-        const nextSlug = (opts?.tenantSlug || selectedSlug || 'eemp').trim().toLowerCase();
-        if (opts?.tenantSlug) {
-          setSelectedSlug(nextSlug);
-          setIsTenantPortalScoped(true);
-        }
-        if (typeof window !== 'undefined' && (opts?.tenantSlug || isTenantPortalScoped)) {
-          const curHost = window.location.hostname.toLowerCase();
-          if (curHost !== 'marketing-ye.online' && curHost !== 'www.marketing-ye.online') {
-            if (window.location.pathname !== '/client/portal' && !window.location.pathname.startsWith('/client/portal/')) {
-              window.history.replaceState(null, '', '/client/portal');
-            }
-          }
-        }
-        setWorkspaceView('clientAuth');
-        setConciergeDrawerOpen(false);
-        setCommandPaletteOpen(false);
-        return;
-      }
+    const SUPER_ADMIN_ALLOWED_VIEWS = new Set<WorkspaceViewId>([
+      'admin',
+      'domains',
+      'commerce',
+      'home',
+      'manual',
+      'concierge',
+    ]);
+    const targetSlug = (opts?.tenantSlug || selectedProduction?.slug || hostWorkspaceSlug || '').trim().toLowerCase();
+    const isSuperAdminOnEemp = isSuperAdmin && targetSlug === 'eemp';
+    if (isSuperAdmin && !isSuperAdminOnEemp && !SUPER_ADMIN_ALLOWED_VIEWS.has(targetView)) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'عزل صارم: لا يملك المدير العام للمنصة صلاحية الدخول إلى مساحات عمل الوكالات أو بيانات عملائها.'
+          : 'Strict isolation: Platform Super Admin cannot enter isolated agency workspaces or view end-client data.'
+      );
+      setWorkspaceView('admin');
+      return;
+    }
 
-      // Protected internal control panel / workspace route
-      if (!isWorkspaceAuthenticated) {
-        setPendingAuthTarget({
-          view: targetView,
-          tenantSlug: opts?.tenantSlug,
-          graphicSeed: opts?.graphicSeed,
-        });
-        setConciergeDrawerOpen(false);
-        setCommandPaletteOpen(false);
-        setWorkspaceView('clientAuth');
-        return;
-      }
+    const AGENCY_ONLY_VIEWS = new Set<WorkspaceViewId>([
+      'admin',
+      'tenantUsers',
+      'domains',
+      'commsInfra',
+      'accounting',
+      'backupsHub',
+      'commerce',
+      'idControlHub',
+      'historyHub',
+      // internal operator tools (audit / plan / brand / media / campaign builders) never open for portal clients
+      'studio',
+      'brand',
+      'graphics',
+      'media',
+      'campaigns',
+      'funnel',
+      'templatesHub',
+      'e2ePlatform',
+      'directAgency',
+      'proposalsHub',
+      'analyticsHub',
+    ]);
+    if (isDirectCustomerSession && AGENCY_ONLY_VIEWS.has(targetView)) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'حساب العميل مخصص لبوابة العميل والطلبات والعروض والفواتير فقط، ولا يمنح صلاحيات إدارة الوكالة.'
+          : 'Customer portal accounts are scoped strictly to your requests, quotes, invoices, and deliverables—agency administration is restricted.'
+      );
+      setWorkspaceView('portal');
+      return;
+    }
 
-      if (targetView === 'admin' && !isSuperAdmin) {
+    if (opts?.tenantSlug) {
+      const reqSlug = opts.tenantSlug.trim().toLowerCase();
+      if (!isSuperAdmin && lockedTenantSlug && reqSlug !== lockedTenantSlug) {
         showBanner(
           'error',
           uiLang === 'ar'
-            ? 'لوحة الإدارة العامة مخصصة لمدير النظام العام فقط.'
-            : 'The Admin Control Panel is restricted to Platform Super-Admin.'
+            ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) ولا يمكنه الدخول إلى منشآت أخرى.`
+            : `Your account is locked to workspace "${lockedTenantSlug}" and cannot open other organizations.`
         );
+        setSelectedSlug(lockedTenantSlug);
         return;
       }
+      setSelectedSlug(reqSlug);
+    }
 
-      const SUPER_ADMIN_ALLOWED_VIEWS = new Set<WorkspaceViewId>([
-        'admin',
-        'domains',
-        'commerce',
-        'home',
-        'manual',
-        'concierge',
-      ]);
-      const targetSlug = (opts?.tenantSlug || selectedProduction?.slug || hostWorkspaceSlug || '').trim().toLowerCase();
-      const isSuperAdminOnEemp = isSuperAdmin && targetSlug === 'eemp';
-      if (isSuperAdmin && !isSuperAdminOnEemp && !SUPER_ADMIN_ALLOWED_VIEWS.has(targetView)) {
-        showBanner(
-          'error',
-          uiLang === 'ar'
-            ? 'عزل صارم: لا يملك المدير العام للمنصة صلاحية الدخول إلى مساحات عمل الوكالات أو بيانات عملائها.'
-            : 'Strict isolation: Platform Super Admin cannot enter isolated agency workspaces or view end-client data.'
-        );
-        setWorkspaceView('admin');
-        return;
-      }
+    if (opts?.graphicSeed) {
+      setPendingGraphicSeed(opts.graphicSeed);
+    }
+    setWorkspaceView(targetView);
+  },
+  [allProductions, hostWorkspaceSlug, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedProduction?.slug, selectedSlug, showBanner, uiLang]
+);
 
-      const AGENCY_ONLY_VIEWS = new Set<WorkspaceViewId>([
-        'admin',
-        'tenantUsers',
-        'domains',
-        'commsInfra',
-        'accounting',
-        'backupsHub',
-        'commerce',
-        'idControlHub',
-        'historyHub',
-        // internal operator tools (audit / plan / brand / media / campaign builders) never open for portal clients
-        'studio',
-        'brand',
-        'graphics',
-        'media',
-        'campaigns',
-        'funnel',
-        'templatesHub',
-        'e2ePlatform',
-        'directAgency',
-        'proposalsHub',
-        'analyticsHub',
-      ]);
-      if (isDirectCustomerSession && AGENCY_ONLY_VIEWS.has(targetView)) {
-        showBanner(
-          'error',
-          uiLang === 'ar'
-            ? 'حساب العميل مخصص لبوابة العميل والطلبات والعروض والفواتير فقط، ولا يمنح صلاحيات إدارة الوكالة.'
-            : 'Customer portal accounts are scoped strictly to your requests, quotes, invoices, and deliverables—agency administration is restricted.'
-        );
-        setWorkspaceView('portal');
-        return;
-      }
-
-      if (opts?.tenantSlug) {
-        const reqSlug = opts.tenantSlug.trim().toLowerCase();
-        if (!isSuperAdmin && lockedTenantSlug && reqSlug !== lockedTenantSlug) {
-          showBanner(
-            'error',
-            uiLang === 'ar'
-              ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) ولا يمكنه الدخول إلى منشآت أخرى.`
-              : `Your account is locked to workspace "${lockedTenantSlug}" and cannot open other organizations.`
-          );
-          setSelectedSlug(lockedTenantSlug);
-          return;
-        }
-        setSelectedSlug(reqSlug);
-      }
-
-      if (opts?.graphicSeed) {
-        setPendingGraphicSeed(opts.graphicSeed);
-      }
-      setWorkspaceView(targetView);
-    },
-    [allProductions, hostWorkspaceSlug, isWorkspaceAuthenticated, isSuperAdmin, isDirectCustomerSession, isTenantPortalScoped, lockedTenantSlug, selectedProduction?.slug, selectedSlug, showBanner, uiLang]
-  );
-
-  // Sync direct URL / hash / hostname changes ONLY on initial mount and real popstate/hashchange events
-  // (never re-trigger on tenant list refreshes, brand saves, or auth state transitions)
-  const syncFromUrlRef = useRef<() => void>(() => {});
-  syncFromUrlRef.current = () => {
+// Sync direct URL / hash / hostname changes and enforce subdomain redirect when /<slug> is visited on marketing-ye.online
+useEffect(() => {
+  const syncFromUrl = () => {
     if (isDirectCustomerSession) {
       if (window.location.hash || window.location.pathname !== '/client/portal') {
         window.history.replaceState(null, '', '/client/portal');
@@ -2048,6 +2052,11 @@ export default function App() {
     requestWorkspaceNavigation(target.view, { tenantSlug: target.tenantSlug });
   };
 
+  // Sync direct URL / hash / hostname changes ONLY on initial mount and real popstate/hashchange events
+  // (never re-trigger on tenant list refreshes, brand saves, or auth state transitions)
+  const syncFromUrlRef = useRef<() => void>(() => {});
+  syncFromUrlRef.current = syncFromUrl;
+
   useEffect(() => {
     const runSync = () => syncFromUrlRef.current();
     runSync();
@@ -2059,346 +2068,348 @@ export default function App() {
     };
   }, []);
 
-  // Persist active non-public workspace view so refreshes and save callbacks never drop back to Home
-  useEffect(() => {
-    if (isWorkspaceAuthenticated && !isDirectCustomerSession && !PUBLIC_OR_AUTH_VIEWS.has(workspaceView)) {
-      savePersistedWorkspaceView(workspaceView);
-    }
-  }, [isWorkspaceAuthenticated, isDirectCustomerSession, workspaceView]);
+// Persist active non-public workspace view so refreshes and save callbacks never drop back to Home
+useEffect(() => {
+  if (isWorkspaceAuthenticated && !isDirectCustomerSession && !PUBLIC_OR_AUTH_VIEWS.has(workspaceView)) {
+    savePersistedWorkspaceView(workspaceView);
+  }
+}, [isWorkspaceAuthenticated, isDirectCustomerSession, workspaceView]);
 
-  // Reset transient drafts, overlays & selections cleanly across tenant switches, logouts & error recovery
-  const resetTransientWorkspaceState = useCallback(() => {
-    setActivePlan(null);
-    setPendingGraphicSeed(null);
-    setPendingAuthTarget(null);
-    setCommandPaletteOpen(false);
-    setConciergeDrawerOpen(false);
-    setBillingModalOpen(false);
-    setBillingGateMessage(null);
-    setStrategistContext('');
-    setBannerMessage(null);
-    setBrandedFeedback(null);
-  }, []);
+// Reset transient drafts, overlays & selections cleanly across tenant switches, logouts & error recovery
+const resetTransientWorkspaceState = useCallback(() => {
+  setActivePlan(null);
+  setPendingGraphicSeed(null);
+  setPendingAuthTarget(null);
+  setCommandPaletteOpen(false);
+  setConciergeDrawerOpen(false);
+  setBillingModalOpen(false);
+  setBillingGateMessage(null);
+  setStrategistContext('');
+  setBannerMessage(null);
+  setBrandedFeedback(null);
+}, []);
 
-  // Auto-enter requested workspace after valid authentication completes
-  useEffect(() => {
-    if (!isWorkspaceAuthenticated) return;
-    if (isDirectCustomerSession) {
-      if (lockedTenantSlug) {
-        setSelectedSlug(lockedTenantSlug);
-      }
-      if (pendingAuthTarget) {
-        setPendingAuthTarget(null);
-      }
-      if (workspaceView !== 'clientAuth') {
-        setWorkspaceView('clientAuth');
-      }
-      if (typeof window !== 'undefined' && (window.location.hash || window.location.pathname !== '/client/portal')) {
-        window.history.replaceState(null, '', '/client/portal');
-      }
-      return;
+// Auto-enter requested workspace after valid authentication completes
+useEffect(() => {
+  if (!isWorkspaceAuthenticated) return;
+  if (isDirectCustomerSession) {
+    if (lockedTenantSlug) {
+      setSelectedSlug(lockedTenantSlug);
     }
     if (pendingAuthTarget) {
-      const targetView: WorkspaceViewId =
-        pendingAuthTarget.view === 'admin' && !isSuperAdmin
-          ? 'overview'
-          : pendingAuthTarget.view;
-      if (pendingAuthTarget.view === 'admin' && !isSuperAdmin) {
+      setPendingAuthTarget(null);
+    }
+    if (workspaceView !== 'clientAuth') {
+      setWorkspaceView('clientAuth');
+    }
+    if (typeof window !== 'undefined' && (window.location.hash || window.location.pathname !== '/client/portal')) {
+      window.history.replaceState(null, '', '/client/portal');
+    }
+    return;
+  }
+  if (pendingAuthTarget) {
+    const targetView: WorkspaceViewId =
+      pendingAuthTarget.view === 'admin' && !isSuperAdmin
+        ? 'overview'
+        : pendingAuthTarget.view;
+    if (pendingAuthTarget.view === 'admin' && !isSuperAdmin) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'تم توجيهك إلى مساحة منشأتك — لوحة الإدارة مخصصة لمدير النظام العام.'
+          : 'Redirected to your organization workspace — Admin Panel is restricted to Platform Super-Admin.'
+      );
+    }
+    if (pendingAuthTarget.tenantSlug) {
+      const reqSlug = pendingAuthTarget.tenantSlug.trim().toLowerCase();
+      if (isSuperAdmin || reqSlug === lockedTenantSlug) {
+        setSelectedSlug(reqSlug);
+      } else if (lockedTenantSlug) {
+        setSelectedSlug(lockedTenantSlug);
         showBanner(
           'error',
           uiLang === 'ar'
-            ? 'تم توجيهك إلى مساحة منشأتك — لوحة الإدارة مخصصة لمدير النظام العام.'
-            : 'Redirected to your organization workspace — Admin Panel is restricted to Platform Super-Admin.'
+            ? `حسابك مقيّد بمنشأة (${lockedTenantSlug}) فقط.`
+            : `Your account is restricted to workspace "${lockedTenantSlug}".`
         );
       }
-      if (pendingAuthTarget.tenantSlug) {
-        const reqSlug = pendingAuthTarget.tenantSlug.trim().toLowerCase();
-        if (isSuperAdmin || reqSlug === lockedTenantSlug) {
-          setSelectedSlug(reqSlug);
-        } else if (lockedTenantSlug) {
-          setSelectedSlug(lockedTenantSlug);
-          showBanner(
-            'error',
-            uiLang === 'ar'
-              ? `حسابك مقيّد بمنشأة (${lockedTenantSlug}) فقط.`
-              : `Your account is restricted to workspace "${lockedTenantSlug}".`
-          );
-        }
-      } else if (!isSuperAdmin && lockedTenantSlug) {
-        setSelectedSlug(lockedTenantSlug);
-      }
-      if (pendingAuthTarget.graphicSeed) {
-        setPendingGraphicSeed(pendingAuthTarget.graphicSeed);
-      }
-      setPendingAuthTarget(null);
-      setWorkspaceView(targetView);
-      return;
+    } else if (!isSuperAdmin && lockedTenantSlug) {
+      setSelectedSlug(lockedTenantSlug);
     }
+    if (pendingAuthTarget.graphicSeed) {
+      setPendingGraphicSeed(pendingAuthTarget.graphicSeed);
+    }
+    setPendingAuthTarget(null);
+    setWorkspaceView(targetView);
+    return;
+  }
 
-    // If a platform super-admin or hydrated session lands on clientAuth or public home with a persisted view, enter workspace cleanly
-    if (workspaceView === 'clientAuth' && !clientUser) {
+  // If a platform super-admin signed in while on clientAuth, enter workspace
+  // If a platform super-admin or hydrated session lands on clientAuth or public home with a persisted view, enter workspace cleanly
+  if (workspaceView === 'clientAuth' && !clientUser) {
+    if (!isSuperAdmin && lockedTenantSlug) {
+      setSelectedSlug(lockedTenantSlug);
+    }
+    setWorkspaceView('e2ePlatform');
+    setWorkspaceView(loadPersistedWorkspaceView(isSuperAdmin) || 'e2ePlatform');
+    return;
+  }
+
+  if (authReady && !clientUser && (workspaceView === 'home' || workspaceView === 'tenantHome')) {
+    const restored = loadPersistedWorkspaceView(isSuperAdmin);
+    if (restored) {
       if (!isSuperAdmin && lockedTenantSlug) {
         setSelectedSlug(lockedTenantSlug);
       }
-      setWorkspaceView(loadPersistedWorkspaceView(isSuperAdmin) || 'e2ePlatform');
-      return;
+      setWorkspaceView(restored);
     }
+  }
+}, [
+  authReady,
+  isWorkspaceAuthenticated,
+  isSuperAdmin,
+  isDirectCustomerSession,
+  lockedTenantSlug,
+  pendingAuthTarget,
+  workspaceView,
+  clientUser,
+  showBanner,
+  uiLang,
+]);
 
-    if (authReady && !clientUser && (workspaceView === 'home' || workspaceView === 'tenantHome')) {
-      const restored = loadPersistedWorkspaceView(isSuperAdmin);
-      if (restored) {
-        if (!isSuperAdmin && lockedTenantSlug) {
-          setSelectedSlug(lockedTenantSlug);
-        }
-        setWorkspaceView(restored);
-      }
-    }
-  }, [
-    authReady,
-    isWorkspaceAuthenticated,
-    isSuperAdmin,
-    isDirectCustomerSession,
-    lockedTenantSlug,
-    pendingAuthTarget,
-    workspaceView,
-    clientUser,
-    showBanner,
-    uiLang,
-  ]);
+const handleSelectProduction = (prod: ProductionProfile) => {
+  if (
+    workspaceView !== 'home' &&
+    workspaceView !== 'tenantHome' &&
+    !isSuperAdmin &&
+    lockedTenantSlug &&
+    prod.slug !== lockedTenantSlug
+  ) {
+    showBanner(
+      'error',
+      uiLang === 'ar'
+        ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) فقط.`
+        : `Your account is locked to workspace "${lockedTenantSlug}".`
+    );
+    return;
+  }
+  resetTransientWorkspaceState();
+  setSelectedSlug(prod.slug);
+  if (
+    isWorkspaceAuthenticated &&
+    (workspaceView === 'library' || workspaceView === 'overview')
+  ) {
+    setWorkspaceView('studio');
+  }
+  setMonthlyBudgetUsd(prod.defaultBudgetUsd);
+  setTargetMarketsText((Array.isArray(prod.targetMarkets) ? prod.targetMarkets : []).join(', '));
 
-  const handleSelectProduction = (prod: ProductionProfile) => {
-    if (
-      workspaceView !== 'home' &&
-      workspaceView !== 'tenantHome' &&
-      !isSuperAdmin &&
-      lockedTenantSlug &&
-      prod.slug !== lockedTenantSlug
-    ) {
-      showBanner(
-        'error',
-        uiLang === 'ar'
-          ? `حسابك مقيّد بمساحة عمل المنشأة (${lockedTenantSlug}) فقط.`
-          : `Your account is locked to workspace "${lockedTenantSlug}".`
-      );
-      return;
-    }
-    resetTransientWorkspaceState();
-    setSelectedSlug(prod.slug);
-    if (
-      isWorkspaceAuthenticated &&
-      (workspaceView === 'library' || workspaceView === 'overview')
-    ) {
-      setWorkspaceView('studio');
-    }
-    setMonthlyBudgetUsd(prod.defaultBudgetUsd);
-    setTargetMarketsText((Array.isArray(prod.targetMarkets) ? prod.targetMarkets : []).join(', '));
+  const existingForProd = savedPlans.find((p) => p.productionSlug === prod.slug);
+  if (existingForProd) {
+    setActivePlan({
+      id: existingForProd.id,
+      productionSlug: existingForProd.productionSlug,
+      productionNameEn: existingForProd.productionNameEn,
+      productionNameAr: existingForProd.productionNameAr,
+      productionUrl: existingForProd.productionUrl,
+      titleEn: existingForProd.titleEn,
+      titleAr: existingForProd.titleAr,
+      campaignGoal: existingForProd.campaignGoal,
+      monthlyBudgetUsd: existingForProd.monthlyBudgetUsd,
+      timeframeDays: existingForProd.timeframeDays,
+      targetMarkets: existingForProd.targetMarkets,
+      status: existingForProd.status,
+      notes: existingForProd.notes,
+      liveAudit: existingForProd.liveAudit,
+      planContent: existingForProd.planContent,
+    });
+    setCampaignGoal(existingForProd.campaignGoal);
+    setMonthlyBudgetUsd(existingForProd.monthlyBudgetUsd);
+    setTimeframeDays(existingForProd.timeframeDays);
+    setTargetMarketsText(existingForProd.targetMarkets.join(', '));
+  } else {
+    setActivePlan(null);
+  }
+};
 
-    const existingForProd = savedPlans.find((p) => p.productionSlug === prod.slug);
-    if (existingForProd) {
-      setActivePlan({
-        id: existingForProd.id,
-        productionSlug: existingForProd.productionSlug,
-        productionNameEn: existingForProd.productionNameEn,
-        productionNameAr: existingForProd.productionNameAr,
-        productionUrl: existingForProd.productionUrl,
-        titleEn: existingForProd.titleEn,
-        titleAr: existingForProd.titleAr,
-        campaignGoal: existingForProd.campaignGoal,
-        monthlyBudgetUsd: existingForProd.monthlyBudgetUsd,
-        timeframeDays: existingForProd.timeframeDays,
-        targetMarkets: existingForProd.targetMarkets,
-        status: existingForProd.status,
-        notes: existingForProd.notes,
-        liveAudit: existingForProd.liveAudit,
-        planContent: existingForProd.planContent,
-      });
-      setCampaignGoal(existingForProd.campaignGoal);
-      setMonthlyBudgetUsd(existingForProd.monthlyBudgetUsd);
-      setTimeframeDays(existingForProd.timeframeDays);
-      setTargetMarketsText(existingForProd.targetMarkets.join(', '));
-    } else {
-      setActivePlan(null);
-    }
-  };
+const handleSignIn = async (): Promise<PlatformUser | null> => {
+  setBannerMessage(null);
+  setGoogleAuthError(null);
+  requestPlatformLogin(); // opens the PostgreSQL login modal; result arrives via `eemp:auth-changed`
+  return null;
+};
 
-  const handleSignIn = async (): Promise<PlatformUser | null> => {
-    setBannerMessage(null);
-    setGoogleAuthError(null);
-    requestPlatformLogin(); // opens the PostgreSQL login modal; result arrives via `eemp:auth-changed`
-    return null;
-  };
+const handleSignOut = async () => {
+  if (user) {
+    await platformLogout();
+  }
+  setLocalGuestActive(false);
+  setPlatformSessionToken(null);
+  setClientUser(null);
+  setClientToken(null);
+  setAdminToken(null);
+  setIsTenantPortalScoped(false);
+  savePersistedWorkspaceView(null);
+  resetTransientWorkspaceState();
+  setWorkspaceView('home');
+  if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+    window.history.replaceState(null, '', '/');
+  }
+  showBanner('success', uiLang === 'ar' ? 'تم تسجيل الخروج بنجاح.' : 'Signed out.');
+};
 
-  const handleSignOut = async () => {
-    if (user) {
-      await platformLogout();
-    }
-    setLocalGuestActive(false);
-    setPlatformSessionToken(null);
-    setClientUser(null);
-    setClientToken(null);
-    setAdminToken(null);
-    setIsTenantPortalScoped(false);
-    savePersistedWorkspaceView(null);
-    resetTransientWorkspaceState();
-    setWorkspaceView('home');
-    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-      window.history.replaceState(null, '', '/');
-    }
-    showBanner('success', uiLang === 'ar' ? 'تم تسجيل الخروج بنجاح.' : 'Signed out.');
-  };
-
-  const handleChangeViewMode = async (mode: ViewLanguageMode) => {
-    setViewMode(mode);
-    saveLocalViewMode(mode);
-    if (user) {
-      try {
-        await updatePreferredViewMode(user.uid, mode);
-      } catch {
-        // Non-blocking preference update
-      }
-    }
-  };
-
-  const handleInspectProduction = async (
-    prod: ProductionProfile,
-    silent = false
-  ): Promise<LiveSiteAudit | null> => {
+const handleChangeViewMode = async (mode: ViewLanguageMode) => {
+  setViewMode(mode);
+  saveLocalViewMode(mode);
+  if (user) {
     try {
-      const inspectHeaders = buildWorkspaceAuthHeaders({
-        tenantSlug: prod.slug,
-        platformUser: user,
-        platformSessionToken,
-        clientUser,
-        clientToken,
-        isSuperAdmin,
-        lockedTenantSlug,
-      });
-      const res = await fetch('/api/inspect-site', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...inspectHeaders },
-        body: JSON.stringify({
-          tenantSlug: prod.slug,
-          clientId: (prod as WorkProduction).clientId,
-          url: prod.url,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 402) {
-          const msg402 = formatBilling402Context(data, uiLang === 'ar' ? 'فحص الموقع المباشر' : 'Inspect Live Site', uiLang === 'ar');
-          openBillingGateModal(msg402);
-          throw new Error(msg402);
-        }
-        const msg = extractApiErrorMessage(data, 'Site inspection failed.', uiLang === 'ar');
-        throw new Error(msg);
-      }
-      const audit: LiveSiteAudit = data.audit;
-      setAuditBySlug((prev) => ({ ...prev, [(prod as WorkProduction).auditKey || prod.slug]: audit }));
-      const auditClientId = (prod as WorkProduction).clientId;
-      if (auditClientId) {
-        void saveClientDeliverable({
-          headers: inspectHeaders,
-          tenantSlug: prod.slug,
-          clientId: auditClientId,
-          kind: 'audit',
-          title: `Live site audit · ${prod.nameEn}`,
-          payload: { url: prod.url, audit },
-        });
-      }
-      if (!silent) {
-        if (audit.reachable) {
-          showBanner(
-            'success',
-            `Live inspection completed for ${prod.nameEn} (HTTP ${audit.httpStatus ?? 200}, ${audit.responseTimeMs ?? 0}ms).`
-          );
-        } else {
-          const reason = audit.note || `HTTP ${audit.httpStatus ?? 'unreachable'}`;
-          showBanner(
-            'error',
-            uiLang === 'ar'
-              ? `تعذر الوصول إلى ${prod.url}: ${reason}`
-              : `Site inspection could not reach ${prod.url}: ${reason}`
-          );
-        }
-      }
-      return audit;
-    } catch (err) {
-      if (!silent) {
-        showBanner('error', err instanceof Error ? err.message : 'Unable to inspect site.');
-      }
-      return null;
-    }
-  };
-
-  const handleInspectSite = async (): Promise<LiveSiteAudit | null> => {
-    if (activeClient && !workProduction.url) {
-      showBanner(
-        'error',
-        uiLang === 'ar'
-          ? 'لا يوجد موقع إلكتروني محفوظ لهذا العميل. أضف رابط الموقع أولاً.'
-          : 'This client has no website URL saved. Add one first.'
-      );
-      return null;
-    }
-    setIsAuditing(true);
-    setBannerMessage(null);
-    try {
-      return await handleInspectProduction(workProduction, false);
-    } finally {
-      setIsAuditing(false);
-    }
-  };
-
-  const handleBatchInspectAll = async () => {
-    setIsBatchAuditing(true);
-    setBannerMessage(null);
-    try {
-      const results = await Promise.all(
-        allProductions.map((prod) => handleInspectProduction(prod, true))
-      );
-      const reachableCount = results.filter((a) => a?.reachable).length;
-      showBanner(
-        'success',
-        `Batch live audit complete: ${reachableCount} of ${allProductions.length} domains responded live.`
-      );
-    } finally {
-      setIsBatchAuditing(false);
-    }
-  };
-
-  const handleUpdateSynergyReport = useCallback((report: PortfolioSynergyReport) => {
-    setSynergyReport(report);
-    try {
-      localStorage.setItem(SYNERGY_STORAGE_KEY, JSON.stringify(report));
+      await updatePreferredViewMode(user.uid, mode);
     } catch {
-      // ignore storage quota errors
+      // Non-blocking preference update
     }
-  }, []);
+  }
+};
 
-  const handleOpenProductionMedia = (prod: ProductionProfile) => {
-    handleSelectProduction(prod);
-    setWorkspaceView('media');
-  };
-
-  const handleOpenProductionManual = (prod: ProductionProfile) => {
-    handleSelectProduction(prod);
-    setWorkspaceView('manual');
-  };
-
-  const handleGeneratePlan = async () => {
-    await runGuarded('generate_marketing_plan', async () => {
-      setIsGenerating(true);
-      setBannerMessage(null);
-      setWorkspaceView('studio');
-      setBrandedFeedback({
-        visible: true,
-        phase: 'processing',
-        titleEn: `Generating Bilingual Marketing Plan for ${workProduction.nameEn}`,
-        titleAr: `جاري توليد الخطة التسويقية الثنائية لمنصة ${workProduction.nameAr}`,
-        detailEn: 'Running live site audit, regional strategy, paid ad copy, and 30-day calendar.',
-        detailAr: 'فحص الموقع المباشر وبناء الاستراتيجية الإقليمية ونصوص الإعلانات وخطة 30 يوماً.',
-        progress: 64,
+const handleInspectProduction = async (
+  prod: ProductionProfile,
+  silent = false
+): Promise<LiveSiteAudit | null> => {
+  try {
+    const inspectHeaders = buildWorkspaceAuthHeaders({
+      tenantSlug: prod.slug,
+      platformUser: user,
+      platformSessionToken,
+      clientUser,
+      clientToken,
+      isSuperAdmin,
+      lockedTenantSlug,
+    });
+    const res = await fetch('/api/inspect-site', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...inspectHeaders },
+      body: JSON.stringify({
+        tenantSlug: prod.slug,
+        clientId: (prod as WorkProduction).clientId,
+        url: prod.url,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 402) {
+        const msg402 = formatBilling402Context(data, uiLang === 'ar' ? 'فحص الموقع المباشر' : 'Inspect Live Site', uiLang === 'ar');
+        openBillingGateModal(msg402);
+        throw new Error(msg402);
+      }
+      const msg = extractApiErrorMessage(data, 'Site inspection failed.', uiLang === 'ar');
+      throw new Error(msg);
+    }
+    const audit: LiveSiteAudit = data.audit;
+    setAuditBySlug((prev) => ({ ...prev, [(prod as WorkProduction).auditKey || prod.slug]: audit }));
+    const auditClientId = (prod as WorkProduction).clientId;
+    if (auditClientId) {
+      void saveClientDeliverable({
+        headers: inspectHeaders,
+        tenantSlug: prod.slug,
+        clientId: auditClientId,
+        kind: 'audit',
+        title: `Live site audit · ${prod.nameEn}`,
+        payload: { url: prod.url, audit },
       });
+    }
+    if (!silent) {
+      if (audit.reachable) {
+        showBanner(
+          'success',
+          `Live inspection completed for ${prod.nameEn} (HTTP ${audit.httpStatus ?? 200}, ${audit.responseTimeMs ?? 0}ms).`
+        );
+      } else {
+        const reason = audit.note || `HTTP ${audit.httpStatus ?? 'unreachable'}`;
+        showBanner(
+          'error',
+          uiLang === 'ar'
+            ? `تعذر الوصول إلى ${prod.url}: ${reason}`
+            : `Site inspection could not reach ${prod.url}: ${reason}`
+        );
+      }
+    }
+    return audit;
+  } catch (err) {
+    if (!silent) {
+      showBanner('error', err instanceof Error ? err.message : 'Unable to inspect site.');
+    }
+    return null;
+  }
+};
+
+const handleInspectSite = async (): Promise<LiveSiteAudit | null> => {
+  if (activeClient && !workProduction.url) {
+    showBanner(
+      'error',
+      uiLang === 'ar'
+        ? 'لا يوجد موقع إلكتروني محفوظ لهذا العميل. أضف رابط الموقع أولاً.'
+        : 'This client has no website URL saved. Add one first.'
+    );
+    return null;
+  }
+  setIsAuditing(true);
+  setBannerMessage(null);
+  try {
+    return await handleInspectProduction(workProduction, false);
+  } finally {
+    setIsAuditing(false);
+  }
+};
+
+const handleBatchInspectAll = async () => {
+  setIsBatchAuditing(true);
+  setBannerMessage(null);
+  try {
+    const results = await Promise.all(
+      allProductions.map((prod) => handleInspectProduction(prod, true))
+    );
+    const reachableCount = results.filter((a) => a?.reachable).length;
+    showBanner(
+      'success',
+      `Batch live audit complete: ${reachableCount} of ${allProductions.length} domains responded live.`
+    );
+  } finally {
+    setIsBatchAuditing(false);
+  }
+};
+
+const handleUpdateSynergyReport = useCallback((report: PortfolioSynergyReport) => {
+  setSynergyReport(report);
+  try {
+    localStorage.setItem(SYNERGY_STORAGE_KEY, JSON.stringify(report));
+  } catch {
+    // ignore storage quota errors
+  }
+}, []);
+
+const handleOpenProductionMedia = (prod: ProductionProfile) => {
+  handleSelectProduction(prod);
+  setWorkspaceView('media');
+};
+
+const handleOpenProductionManual = (prod: ProductionProfile) => {
+  handleSelectProduction(prod);
+  setWorkspaceView('manual');
+};
+
+const handleGeneratePlan = async () => {
+  await runGuarded('generate_marketing_plan', async () => {
+    setIsGenerating(true);
+    setBannerMessage(null);
+    setWorkspaceView('studio');
+    setBrandedFeedback({
+      visible: true,
+      phase: 'processing',
+      titleEn: `Generating Bilingual Marketing Plan for ${workProduction.nameEn}`,
+      titleAr: `جاري توليد الخطة التسويقية الثنائية لمنصة ${workProduction.nameAr}`,
+      detailEn: 'Running live site audit, regional strategy, paid ad copy, and 30-day calendar.',
+      detailAr: 'فحص الموقع المباشر وبناء الاستراتيجية الإقليمية ونصوص الإعلانات وخطة 30 يوماً.',
+      progress: 64,
+    });
 
     const parsedMarkets = targetMarketsText
       .split(',')
@@ -2453,8 +2464,8 @@ export default function App() {
           (typeof data?.detail === 'string'
             ? data.detail
             : data?.detail?.error || data?.detail?.message) ||
-            data.error ||
-            'Marketing plan generation failed.'
+          data.error ||
+          'Marketing plan generation failed.'
         );
       }
 
@@ -2550,655 +2561,625 @@ export default function App() {
       setIsGenerating(false);
       setBrandedFeedback(null);
     }
-    });
-  };
+  });
+};
 
-  const handleSaveCurrentPlan = async () => {
-    if (!activePlan) return;
-    if (!isWorkspaceAuthenticated) {
-      setWorkspaceView('clientAuth');
+const handleSaveCurrentPlan = async () => {
+  if (!activePlan) return;
+  if (!isWorkspaceAuthenticated) {
+    setWorkspaceView('clientAuth');
+    return;
+  }
+
+  setIsSaving(true);
+  setBannerMessage(null);
+  try {
+    if (user && !user.isAnonymous) {
+      const saved = await createMarketingPlan({
+        ownerId: user.uid,
+        production: selectedProduction,
+        titleEn: activePlan.titleEn,
+        titleAr: activePlan.titleAr,
+        campaignGoal: activePlan.campaignGoal,
+        monthlyBudgetUsd: activePlan.monthlyBudgetUsd,
+        timeframeDays: activePlan.timeframeDays,
+        targetMarkets: activePlan.targetMarkets,
+        liveAudit: activePlan.liveAudit,
+        planContent: activePlan.planContent,
+        notes: activePlan.notes,
+      });
+      setSavedPlans((prev) => [saved, ...prev]);
+      setActivePlan({ ...activePlan, id: saved.id });
+      showBanner('success', 'Marketing plan saved to PostgreSQL deliverables.');
+    } else {
+      const saved = createLocalPlan({
+        production: selectedProduction,
+        titleEn: activePlan.titleEn,
+        titleAr: activePlan.titleAr,
+        campaignGoal: activePlan.campaignGoal,
+        monthlyBudgetUsd: activePlan.monthlyBudgetUsd,
+        timeframeDays: activePlan.timeframeDays,
+        targetMarkets: activePlan.targetMarkets,
+        liveAudit: activePlan.liveAudit,
+        planContent: activePlan.planContent,
+        notes: activePlan.notes,
+      });
+      setSavedPlans((prev) => [saved, ...prev]);
+      setActivePlan({ ...activePlan, id: saved.id });
+      showBanner('success', 'Marketing plan saved to your agency workspace.');
+    }
+  } catch (err) {
+    showBanner('error', err instanceof Error ? err.message : 'Failed to save plan.');
+  } finally {
+    setIsSaving(false);
+  }
+};
+
+const handleUpdateStatus = async (nextStatus: PlanStatus) => {
+  if (!activePlan?.id) return;
+  setIsSaving(true);
+  try {
+    if (user) {
+      await updatePlanStatus(activePlan.id, nextStatus);
+    } else {
+      updateLocalPlanStatus(activePlan.id, nextStatus);
+    }
+    setActivePlan((prev) => (prev ? { ...prev, status: nextStatus } : null));
+    setSavedPlans((prev) =>
+      prev.map((p) =>
+        p.id === activePlan.id ? { ...p, status: nextStatus, updatedAtMs: Date.now() } : p
+      )
+    );
+    showBanner('success', `Plan status updated to ${nextStatus}.`);
+  } catch (err) {
+    showBanner('error', err instanceof Error ? err.message : 'Failed to update status.');
+  } finally {
+    setIsSaving(false);
+  }
+};
+
+const handleSaveNotesAndTitle = async (
+  titleEn: string,
+  titleAr: string,
+  notes: string
+) => {
+  if (!activePlan?.id) return;
+  try {
+    if (user) {
+      await updatePlanNotesAndTitle(activePlan.id, titleEn, titleAr, notes);
+    } else {
+      updateLocalPlanNotesAndTitle(activePlan.id, titleEn, titleAr, notes);
+    }
+    setActivePlan((prev) => (prev ? { ...prev, titleEn, titleAr, notes } : null));
+    setSavedPlans((prev) =>
+      prev.map((p) =>
+        p.id === activePlan.id
+          ? { ...p, titleEn, titleAr, notes, updatedAtMs: Date.now() }
+          : p
+      )
+    );
+    showBanner('success', 'Plan title and strategist notes saved.');
+  } catch (err) {
+    showBanner('error', err instanceof Error ? err.message : 'Failed to save notes.');
+  }
+};
+
+const handleOpenSavedPlan = (plan: SavedMarketingPlan) => {
+  setSelectedSlug(plan.productionSlug);
+  setWorkspaceView('studio');
+  setCampaignGoal(plan.campaignGoal);
+  setMonthlyBudgetUsd(plan.monthlyBudgetUsd);
+  setTimeframeDays(plan.timeframeDays);
+  setTargetMarketsText(plan.targetMarkets.join(', '));
+  setAuditBySlug((prev) => ({ ...prev, [plan.productionSlug]: plan.liveAudit }));
+  setActivePlan({
+    id: plan.id,
+    productionSlug: plan.productionSlug,
+    productionNameEn: plan.productionNameEn,
+    productionNameAr: plan.productionNameAr,
+    productionUrl: plan.productionUrl,
+    titleEn: plan.titleEn,
+    titleAr: plan.titleAr,
+    campaignGoal: plan.campaignGoal,
+    monthlyBudgetUsd: plan.monthlyBudgetUsd,
+    timeframeDays: plan.timeframeDays,
+    targetMarkets: plan.targetMarkets,
+    status: plan.status,
+    notes: plan.notes,
+    liveAudit: plan.liveAudit,
+    planContent: plan.planContent,
+  });
+};
+
+const handleDeletePlan = async (planId: string) => {
+  try {
+    if (user) {
+      await deleteMarketingPlan(planId);
+    } else {
+      deleteLocalPlan(planId);
+    }
+    setSavedPlans((prev) => prev.filter((p) => p.id !== planId));
+    if (activePlan?.id === planId) {
+      setActivePlan(null);
+    }
+    showBanner('success', 'Saved plan deleted.');
+  } catch (err) {
+    showBanner('error', err instanceof Error ? err.message : 'Failed to delete plan.');
+  }
+};
+
+const handleAddProduction = async (
+  prod: Omit<ProductionProfile, 'isCustom' | 'recordId'>
+) => {
+  setIsSaving(true);
+  try {
+    if (user) {
+      const saved = await saveCustomProduction(user.uid, prod);
+      setCustomProductions((prev) => [...prev, saved]);
+      handleSelectProduction(saved);
+      showBanner('success', `${saved.nameEn} added and synced to PostgreSQL workspace.`);
+    } else {
+      const savedLocal = saveLocalCustomProduction(prod);
+      setCustomProductions((prev) => [...prev, savedLocal]);
+      handleSelectProduction(savedLocal);
+      showBanner('success', `${savedLocal.nameEn} added to your portfolio.`);
+    }
+  } finally {
+    setIsSaving(false);
+  }
+};
+
+const handleRemoveCustomProduction = async (prod: ProductionProfile) => {
+  if (prod.recordId && user) {
+    await deleteCustomProduction(prod.recordId);
+  } else {
+    deleteLocalCustomProduction(prod.slug);
+  }
+  setCustomProductions((prev) => prev.filter((p) => p.slug !== prod.slug));
+  if (selectedSlug === prod.slug) {
+    handleSelectProduction(DEFAULT_PRODUCTIONS[0]);
+  }
+};
+
+const handleUpdateMediaPackage = useCallback((pkg: MediaMarketingPackage) => {
+  setMediaPackagesBySlug((prev) => {
+    const next = { ...prev, [pkg.productionSlug]: pkg };
+    try {
+      localStorage.setItem(MEDIA_PACKAGES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    return next;
+  });
+}, []);
+
+const handleUpdateManual = useCallback((manual: GeneratedUserManual) => {
+  setManualsBySlug((prev) => {
+    const next = { ...prev, [manual.productionSlug]: manual };
+    try {
+      localStorage.setItem(MANUALS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    return next;
+  });
+}, []);
+
+const handleUpdateFunnelKit = useCallback((kit: GeneratedFunnelKit) => {
+  setFunnelKitsBySlug((prev) => {
+    const next = { ...prev, [kit.productionSlug]: kit };
+    try {
+      localStorage.setItem(FUNNELS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    return next;
+  });
+}, []);
+
+const handleSaveLeads = useCallback((leads: MarketingLead[]) => {
+  setCrmLeads(leads);
+  try {
+    localStorage.setItem(CRM_LEADS_STORAGE_KEY, JSON.stringify(leads));
+  } catch {
+    // ignore storage quota errors
+  }
+}, []);
+
+const handleUpdateMultiCampaign = useCallback((plan: GeneratedMultiCampaignPlan) => {
+  setMultiCampaignPlan(plan);
+  try {
+    localStorage.setItem(MULTI_CAMPAIGN_STORAGE_KEY, JSON.stringify(plan));
+  } catch {
+    // ignore storage quota errors
+  }
+}, []);
+
+const handleUpdateAdsKit = useCallback((kit: GeneratedPaidAdsKit) => {
+  setAdsKitsBySlug((prev) => {
+    const next = { ...prev, [kit.productionSlug]: kit };
+    try {
+      localStorage.setItem(ADS_KITS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    return next;
+  });
+}, []);
+
+const handleUpdateLearningHub = useCallback((hub: GeneratedLearningHub) => {
+  setLearningHubsBySlug((prev) => {
+    const next = { ...prev, [hub.productionSlug]: hub };
+    try {
+      localStorage.setItem(LEARNING_HUBS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    return next;
+  });
+}, []);
+
+const handleUpdateBrand = useCallback((brand: TenantBrandIdentity) => {
+  setBrandsBySlug((prev) => {
+    const next = { ...prev, [brand.tenantSlug]: brand };
+    try {
+      localStorage.setItem(BRANDS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    return next;
+  });
+}, []);
+
+const handleUpdatePortalState = useCallback((next: SalesClientPortalState) => {
+  setPortalState(next);
+  try {
+    localStorage.setItem(PORTAL_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}, []);
+
+const handleUpdateAdminSettings = useCallback(
+  (next: StudioAdminSettings) => {
+    if (!isSuperAdmin) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'يتطلب هذا الإجراء تسجيل الدخول بحساب مدير النظام العام.'
+          : 'Platform Super-Admin authentication is required.'
+      );
       return;
     }
-
-    setIsSaving(true);
-    setBannerMessage(null);
+    setAdminSettings(next);
     try {
-      if (user && !user.isAnonymous) {
-        const saved = await createMarketingPlan({
-          ownerId: user.uid,
-          production: selectedProduction,
-          titleEn: activePlan.titleEn,
-          titleAr: activePlan.titleAr,
-          campaignGoal: activePlan.campaignGoal,
-          monthlyBudgetUsd: activePlan.monthlyBudgetUsd,
-          timeframeDays: activePlan.timeframeDays,
-          targetMarkets: activePlan.targetMarkets,
-          liveAudit: activePlan.liveAudit,
-          planContent: activePlan.planContent,
-          notes: activePlan.notes,
-        });
-        setSavedPlans((prev) => [saved, ...prev]);
-        setActivePlan({ ...activePlan, id: saved.id });
-        showBanner('success', 'Marketing plan saved to PostgreSQL deliverables.');
-      } else {
-        const saved = createLocalPlan({
-          production: selectedProduction,
-          titleEn: activePlan.titleEn,
-          titleAr: activePlan.titleAr,
-          campaignGoal: activePlan.campaignGoal,
-          monthlyBudgetUsd: activePlan.monthlyBudgetUsd,
-          timeframeDays: activePlan.timeframeDays,
-          targetMarkets: activePlan.targetMarkets,
-          liveAudit: activePlan.liveAudit,
-          planContent: activePlan.planContent,
-          notes: activePlan.notes,
-        });
-        setSavedPlans((prev) => [saved, ...prev]);
-        setActivePlan({ ...activePlan, id: saved.id });
-        showBanner('success', 'Marketing plan saved to your agency workspace.');
-      }
-    } catch (err) {
-      showBanner('error', err instanceof Error ? err.message : 'Failed to save plan.');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleUpdateStatus = async (nextStatus: PlanStatus) => {
-    if (!activePlan?.id) return;
-    setIsSaving(true);
-    try {
-      if (user) {
-        await updatePlanStatus(activePlan.id, nextStatus);
-      } else {
-        updateLocalPlanStatus(activePlan.id, nextStatus);
-      }
-      setActivePlan((prev) => (prev ? { ...prev, status: nextStatus } : null));
-      setSavedPlans((prev) =>
-        prev.map((p) =>
-          p.id === activePlan.id ? { ...p, status: nextStatus, updatedAtMs: Date.now() } : p
-        )
-      );
-      showBanner('success', `Plan status updated to ${nextStatus}.`);
-    } catch (err) {
-      showBanner('error', err instanceof Error ? err.message : 'Failed to update status.');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleSaveNotesAndTitle = async (
-    titleEn: string,
-    titleAr: string,
-    notes: string
-  ) => {
-    if (!activePlan?.id) return;
-    try {
-      if (user) {
-        await updatePlanNotesAndTitle(activePlan.id, titleEn, titleAr, notes);
-      } else {
-        updateLocalPlanNotesAndTitle(activePlan.id, titleEn, titleAr, notes);
-      }
-      setActivePlan((prev) => (prev ? { ...prev, titleEn, titleAr, notes } : null));
-      setSavedPlans((prev) =>
-        prev.map((p) =>
-          p.id === activePlan.id
-            ? { ...p, titleEn, titleAr, notes, updatedAtMs: Date.now() }
-            : p
-        )
-      );
-      showBanner('success', 'Plan title and strategist notes saved.');
-    } catch (err) {
-      showBanner('error', err instanceof Error ? err.message : 'Failed to save notes.');
-    }
-  };
-
-  const handleOpenSavedPlan = (plan: SavedMarketingPlan) => {
-    setSelectedSlug(plan.productionSlug);
-    setWorkspaceView('studio');
-    setCampaignGoal(plan.campaignGoal);
-    setMonthlyBudgetUsd(plan.monthlyBudgetUsd);
-    setTimeframeDays(plan.timeframeDays);
-    setTargetMarketsText(plan.targetMarkets.join(', '));
-    setAuditBySlug((prev) => ({ ...prev, [plan.productionSlug]: plan.liveAudit }));
-    setActivePlan({
-      id: plan.id,
-      productionSlug: plan.productionSlug,
-      productionNameEn: plan.productionNameEn,
-      productionNameAr: plan.productionNameAr,
-      productionUrl: plan.productionUrl,
-      titleEn: plan.titleEn,
-      titleAr: plan.titleAr,
-      campaignGoal: plan.campaignGoal,
-      monthlyBudgetUsd: plan.monthlyBudgetUsd,
-      timeframeDays: plan.timeframeDays,
-      targetMarkets: plan.targetMarkets,
-      status: plan.status,
-      notes: plan.notes,
-      liveAudit: plan.liveAudit,
-      planContent: plan.planContent,
-    });
-  };
-
-  const handleDeletePlan = async (planId: string) => {
-    try {
-      if (user) {
-        await deleteMarketingPlan(planId);
-      } else {
-        deleteLocalPlan(planId);
-      }
-      setSavedPlans((prev) => prev.filter((p) => p.id !== planId));
-      if (activePlan?.id === planId) {
-        setActivePlan(null);
-      }
-      showBanner('success', 'Saved plan deleted.');
-    } catch (err) {
-      showBanner('error', err instanceof Error ? err.message : 'Failed to delete plan.');
-    }
-  };
-
-  const handleAddProduction = async (
-    prod: Omit<ProductionProfile, 'isCustom' | 'recordId'>
-  ) => {
-    setIsSaving(true);
-    try {
-      if (user) {
-        const saved = await saveCustomProduction(user.uid, prod);
-        setCustomProductions((prev) => [...prev, saved]);
-        handleSelectProduction(saved);
-        showBanner('success', `${saved.nameEn} added and synced to PostgreSQL workspace.`);
-      } else {
-        const savedLocal = saveLocalCustomProduction(prod);
-        setCustomProductions((prev) => [...prev, savedLocal]);
-        handleSelectProduction(savedLocal);
-        showBanner('success', `${savedLocal.nameEn} added to your portfolio.`);
-      }
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleRemoveCustomProduction = async (prod: ProductionProfile) => {
-    if (prod.recordId && user) {
-      await deleteCustomProduction(prod.recordId);
-    } else {
-      deleteLocalCustomProduction(prod.slug);
-    }
-    setCustomProductions((prev) => prev.filter((p) => p.slug !== prod.slug));
-    if (selectedSlug === prod.slug) {
-      handleSelectProduction(DEFAULT_PRODUCTIONS[0]);
-    }
-  };
-
-  const handleUpdateMediaPackage = useCallback((pkg: MediaMarketingPackage) => {
-    setMediaPackagesBySlug((prev) => {
-      const next = { ...prev, [pkg.productionSlug]: pkg };
-      try {
-        localStorage.setItem(MEDIA_PACKAGES_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleUpdateManual = useCallback((manual: GeneratedUserManual) => {
-    setManualsBySlug((prev) => {
-      const next = { ...prev, [manual.productionSlug]: manual };
-      try {
-        localStorage.setItem(MANUALS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleUpdateFunnelKit = useCallback((kit: GeneratedFunnelKit) => {
-    setFunnelKitsBySlug((prev) => {
-      const next = { ...prev, [kit.productionSlug]: kit };
-      try {
-        localStorage.setItem(FUNNELS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleSaveLeads = useCallback((leads: MarketingLead[]) => {
-    setCrmLeads(leads);
-    try {
-      localStorage.setItem(CRM_LEADS_STORAGE_KEY, JSON.stringify(leads));
+      localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(next));
     } catch {
       // ignore storage quota errors
     }
-  }, []);
+  },
+  [isSuperAdmin, showBanner, uiLang]
+);
 
-  const handleUpdateMultiCampaign = useCallback((plan: GeneratedMultiCampaignPlan) => {
-    setMultiCampaignPlan(plan);
-    try {
-      localStorage.setItem(MULTI_CAMPAIGN_STORAGE_KEY, JSON.stringify(plan));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, []);
+const activeTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
 
-  const handleUpdateAdsKit = useCallback((kit: GeneratedPaidAdsKit) => {
-    setAdsKitsBySlug((prev) => {
-      const next = { ...prev, [kit.productionSlug]: kit };
-      try {
-        localStorage.setItem(ADS_KITS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleUpdateLearningHub = useCallback((hub: GeneratedLearningHub) => {
-    setLearningHubsBySlug((prev) => {
-      const next = { ...prev, [hub.productionSlug]: hub };
-      try {
-        localStorage.setItem(LEARNING_HUBS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleUpdateBrand = useCallback((brand: TenantBrandIdentity) => {
-    setBrandsBySlug((prev) => {
-      const next = { ...prev, [brand.tenantSlug]: brand };
-      try {
-        localStorage.setItem(BRANDS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleUpdatePortalState = useCallback((next: SalesClientPortalState) => {
-    setPortalState(next);
-    try {
-      localStorage.setItem(PORTAL_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
-  }, []);
-
-  const handleUpdateAdminSettings = useCallback(
-    (next: StudioAdminSettings) => {
-      if (!isSuperAdmin) {
-        showBanner(
-          'error',
-          uiLang === 'ar'
-            ? 'يتطلب هذا الإجراء تسجيل الدخول بحساب مدير النظام العام.'
-            : 'Platform Super-Admin authentication is required.'
-        );
-        return;
-      }
-      setAdminSettings(next);
-      try {
-        localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-    },
-    [isSuperAdmin, showBanner, uiLang]
-  );
-
-  const activeTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
-
-  const workspaceAuthHeaders = useMemo(
-    () =>
-      buildWorkspaceAuthHeaders({
-        tenantSlug: activeTenantSlug,
-        platformUser: user,
-        platformSessionToken,
-        clientUser,
-        clientToken,
-        isSuperAdmin,
-        lockedTenantSlug,
-      }),
-    [
-      activeTenantSlug,
-      user,
+const workspaceAuthHeaders = useMemo(
+  () =>
+    buildWorkspaceAuthHeaders({
+      tenantSlug: activeTenantSlug,
+      platformUser: user,
       platformSessionToken,
       clientUser,
       clientToken,
       isSuperAdmin,
       lockedTenantSlug,
-    ]
-  );
+    }),
+  [
+    activeTenantSlug,
+    user,
+    platformSessionToken,
+    clientUser,
+    clientToken,
+    isSuperAdmin,
+    lockedTenantSlug,
+  ]
+);
 
-  // ---- Client context: workspace tools serve a tenant's CLIENTS (activeClientId), not the agency itself ----
-  const isOperatorSession = !isDirectCustomerSession && isWorkspaceAuthenticated;
-  const clientsEnabled =
-    isOperatorSession && Object.keys(workspaceAuthHeaders).length > 0 && (!isSuperAdmin || selectedProduction.slug === 'eemp');
-  const { clients: workspaceClients, loaded: workspaceClientsLoaded, reload: reloadWorkspaceClients } = useWorkspaceClients(
-    selectedProduction.slug,
-    workspaceAuthHeaders,
-    clientsEnabled
-  );
-  const [activeClientId, setActiveClientIdState] = useState<string>('');
-  useEffect(() => {
-    if (!workspaceClientsLoaded) return;
-    let stored = '';
+// ---- Client context: workspace tools serve a tenant's CLIENTS (activeClientId), not the agency itself ----
+const isOperatorSession = !isDirectCustomerSession && isWorkspaceAuthenticated;
+const clientsEnabled =
+  isOperatorSession && Object.keys(workspaceAuthHeaders).length > 0 && (!isSuperAdmin || selectedProduction.slug === 'eemp');
+const { clients: workspaceClients, loaded: workspaceClientsLoaded, reload: reloadWorkspaceClients } = useWorkspaceClients(
+  selectedProduction.slug,
+  workspaceAuthHeaders,
+  clientsEnabled
+);
+const [activeClientId, setActiveClientIdState] = useState<string>('');
+useEffect(() => {
+  if (!workspaceClientsLoaded) return;
+  let stored = '';
+  try {
+    stored = localStorage.getItem(`eemp_active_client_${selectedProduction.slug}`) || '';
+  } catch {
+    /* ignore */
+  }
+  setActiveClientIdState((prev) => {
+    if (prev === ADHOC_ID) return prev;
+    if (stored === AGENCY_CONTEXT) return AGENCY_CONTEXT;
+    if (stored && workspaceClients.some((c) => c.customerId === stored)) return stored;
+    return workspaceClients[0]?.customerId || '';
+  });
+}, [workspaceClientsLoaded, workspaceClients, selectedProduction.slug]);
+const setActiveClientId = useCallback(
+  (id: string) => {
+    setActiveClientIdState(id);
+    if (id === ADHOC_ID) return;
     try {
-      stored = localStorage.getItem(`eemp_active_client_${selectedProduction.slug}`) || '';
+      localStorage.setItem(`eemp_active_client_${selectedProduction.slug}`, id);
     } catch {
       /* ignore */
     }
-    setActiveClientIdState((prev) => {
-      if (prev === ADHOC_ID) return prev;
-      if (stored === AGENCY_CONTEXT) return AGENCY_CONTEXT;
-      if (stored && workspaceClients.some((c) => c.customerId === stored)) return stored;
-      return workspaceClients[0]?.customerId || '';
-    });
-  }, [workspaceClientsLoaded, workspaceClients, selectedProduction.slug]);
-  const setActiveClientId = useCallback(
-    (id: string) => {
-      setActiveClientIdState(id);
-      if (id === ADHOC_ID) return;
+  },
+  [selectedProduction.slug]
+);
+const [adHocClient, setAdHocClient] = useState<WorkspaceClient | null>(null);
+const activeClient = useMemo(
+  () =>
+    activeClientId === ADHOC_ID
+      ? adHocClient
+      : activeClientId && activeClientId !== AGENCY_CONTEXT
+        ? workspaceClients.find((c) => c.customerId === activeClientId) || null
+        : null,
+  [activeClientId, workspaceClients, adHocClient]
+);
+const workProduction: WorkProduction = useMemo(
+  () => buildWorkProduction(selectedProduction, activeClient),
+  [selectedProduction, activeClient]
+);
+// Per-client generator outputs (brand / media / ads / funnel / campaign) so clients never share state
+type ClientArtifacts = {
+  brand?: TenantBrandIdentity;
+  media?: MediaMarketingPackage;
+  ads?: GeneratedPaidAdsKit;
+  funnel?: GeneratedFunnelKit;
+  campaign?: GeneratedMultiCampaignPlan;
+};
+const [clientArtifacts, setClientArtifacts] = useState<Record<string, ClientArtifacts>>(() => {
+  try {
+    return JSON.parse(localStorage.getItem('eemp_client_artifacts_v1') || '{}');
+  } catch {
+    return {};
+  }
+});
+const clientKey = activeClient ? workProduction.auditKey || '' : '';
+const updateClientArtifact = useCallback(
+  <K extends keyof ClientArtifacts>(
+    key: string,
+    field: K,
+    value: NonNullable<ClientArtifacts[K]>,
+    kind: 'brand_kit' | 'media' | 'campaign' | 'other',
+    title: string
+  ) => {
+    setClientArtifacts((prev) => {
+      const next = { ...prev, [key]: { ...(prev[key] || {}), [field]: value } };
       try {
-        localStorage.setItem(`eemp_active_client_${selectedProduction.slug}`, id);
+        localStorage.setItem('eemp_client_artifacts_v1', JSON.stringify(next));
       } catch {
-        /* ignore */
+        // quota: keep in-memory copy only
       }
-    },
-    [selectedProduction.slug]
-  );
-  const [adHocClient, setAdHocClient] = useState<WorkspaceClient | null>(null);
-  const activeClient = useMemo(
-    () =>
-      activeClientId === ADHOC_ID
-        ? adHocClient
-        : activeClientId && activeClientId !== AGENCY_CONTEXT
-          ? workspaceClients.find((c) => c.customerId === activeClientId) || null
-          : null,
-    [activeClientId, workspaceClients, adHocClient]
-  );
-  const workProduction: WorkProduction = useMemo(
-    () => buildWorkProduction(selectedProduction, activeClient),
-    [selectedProduction, activeClient]
-  );
-  // Per-client generator outputs (brand / media / ads / funnel / campaign) so clients never share state
-  type ClientArtifacts = {
-    brand?: TenantBrandIdentity;
-    media?: MediaMarketingPackage;
-    ads?: GeneratedPaidAdsKit;
-    funnel?: GeneratedFunnelKit;
-    campaign?: GeneratedMultiCampaignPlan;
-  };
-  const [clientArtifacts, setClientArtifacts] = useState<Record<string, ClientArtifacts>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('eemp_client_artifacts_v1') || '{}');
-    } catch {
-      return {};
+      return next;
+    });
+    if (workProduction.clientId) {
+      void saveClientDeliverable({
+        headers: workspaceAuthHeaders,
+        tenantSlug: workProduction.slug,
+        clientId: workProduction.clientId,
+        kind,
+        title,
+        payload: value,
+        slot: `latest_${String(field)}`,
+      });
     }
-  });
-  const clientKey = activeClient ? workProduction.auditKey || '' : '';
-  const updateClientArtifact = useCallback(
-    <K extends keyof ClientArtifacts>(
-      key: string,
-      field: K,
-      value: NonNullable<ClientArtifacts[K]>,
-      kind: 'brand_kit' | 'media' | 'campaign' | 'other',
-      title: string
-    ) => {
+  },
+  [workProduction.clientId, workProduction.slug, workspaceAuthHeaders]
+);
+
+// Hydrate latest_* slot deliverables (latest_brand, latest_media, latest_ads, latest_funnel, latest_campaign)
+// directly from PostgreSQL eemp.client_deliverables so hard reloads (Ctrl+Shift+R) always restore saved state
+useEffect(() => {
+  if (!clientsEnabled || !activeClient || activeClient.adHoc || !activeClient.customerId || !clientKey) {
+    return;
+  }
+  let cancelled = false;
+  (async () => {
+    try {
+      const res = await fetch(
+        `/api/workspace/clients/${encodeURIComponent(activeClient.customerId)}/deliverables?tenantSlug=${encodeURIComponent(selectedProduction.slug)}&includePayload=true`,
+        {
+          headers: {
+            ...workspaceAuthHeaders,
+            'X-Tenant-Slug': selectedProduction.slug,
+          },
+        }
+      );
+      if (!res.ok || cancelled) return;
+      const data = await res.json().catch(() => ({}));
+      const rows: Array<{ slot?: string; kind?: string; payload?: unknown }> = Array.isArray(data?.deliverables)
+        ? data.deliverables
+        : [];
+      const slotMap: Record<string, keyof ClientArtifacts> = {
+        latest_brand: 'brand',
+        latest_media: 'media',
+        latest_ads: 'ads',
+        latest_funnel: 'funnel',
+        latest_campaign: 'campaign',
+      };
+      const hydrated: Partial<ClientArtifacts> = {};
+      for (const row of rows) {
+        const field = row.slot ? slotMap[row.slot] : undefined;
+        if (field && !hydrated[field] && row.payload && typeof row.payload === 'object') {
+          hydrated[field] = row.payload as never;
+        }
+      }
+      if (cancelled || Object.keys(hydrated).length === 0) return;
       setClientArtifacts((prev) => {
-        const next = { ...prev, [key]: { ...(prev[key] || {}), [field]: value } };
+        const mergedForKey = { ...(prev[clientKey] || {}), ...hydrated };
+        const next = { ...prev, [clientKey]: mergedForKey };
         try {
           localStorage.setItem('eemp_client_artifacts_v1', JSON.stringify(next));
         } catch {
-          // quota: keep in-memory copy only
+          // quota
         }
         return next;
       });
-      if (workProduction.clientId) {
-        void saveClientDeliverable({
-          headers: workspaceAuthHeaders,
-          tenantSlug: workProduction.slug,
-          clientId: workProduction.clientId,
-          kind,
-          title,
-          payload: value,
-          slot: `latest_${String(field)}`,
-        });
-      }
-    },
-    [workProduction.clientId, workProduction.slug, workspaceAuthHeaders]
-  );
+    } catch {
+      // non-blocking offline fallback to localStorage
+    }
+  })();
+  return () => {
+    cancelled = true;
+  };
+}, [clientsEnabled, activeClient?.customerId, activeClient?.adHoc, selectedProduction.slug, clientKey, workspaceAuthHeaders]);
 
-  // Hydrate latest_* slot deliverables (latest_brand, latest_media, latest_ads, latest_funnel, latest_campaign)
-  // directly from PostgreSQL eemp.client_deliverables so hard reloads (Ctrl+Shift+R) always restore saved state
-  useEffect(() => {
-    if (!clientsEnabled || !activeClient || activeClient.adHoc || !activeClient.customerId || !clientKey) {
+// Default the brief (budget / markets / goal / horizon / notes) from the selected client, not the agency profile
+useEffect(() => {
+  if (!workspaceClientsLoaded) return;
+  const brief = activeClient?.brief;
+  setCampaignGoal(brief?.goal || 'lead_gen');
+  setTimeframeDays(90);
+  setMonthlyBudgetUsd(workProduction.defaultBudgetUsd);
+  setTargetMarketsText((Array.isArray(workProduction.targetMarkets) ? workProduction.targetMarkets : []).join(', '));
+  setStrategistContext(
+    activeClient
+      ? [
+        `Client: ${activeClient.companyName}${activeClient.industry ? ` (${activeClient.industry})` : ''}`,
+        brief?.tone ? `Tone/brand direction: ${brief.tone}` : '',
+        brief?.notes || '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+      : ''
+  );
+  if (activeClient?.brief?.audit) {
+    const key = workProduction.auditKey || workProduction.slug;
+    setAuditBySlug((prev) => ({ ...prev, [key]: activeClient.brief!.audit as LiveSiteAudit }));
+  }
+  const existing = activeClient ? savedPlans.find((p) => p.clientId === activeClient.customerId) : undefined;
+  if (existing) {
+    setActivePlan({
+      id: existing.id,
+      productionSlug: existing.productionSlug,
+      productionNameEn: existing.productionNameEn,
+      productionNameAr: existing.productionNameAr,
+      productionUrl: existing.productionUrl,
+      titleEn: existing.titleEn,
+      titleAr: existing.titleAr,
+      campaignGoal: existing.campaignGoal,
+      monthlyBudgetUsd: existing.monthlyBudgetUsd,
+      timeframeDays: existing.timeframeDays,
+      targetMarkets: existing.targetMarkets,
+      status: existing.status,
+      notes: existing.notes,
+      liveAudit: existing.liveAudit,
+      planContent: existing.planContent,
+    });
+    setCampaignGoal(existing.campaignGoal);
+    setMonthlyBudgetUsd(existing.monthlyBudgetUsd);
+    setTimeframeDays(existing.timeframeDays);
+    setTargetMarketsText(existing.targetMarkets.join(', '));
+  } else {
+    setActivePlan(null);
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [activeClientId, workspaceClientsLoaded, selectedProduction.slug, adHocClient]);
+
+const recordAuditEvent = useCallback(
+  (action: string, details: string, severity: 'info' | 'warning' | 'critical' = 'info') => {
+    const actor = clientUser?.email || user?.email || user?.displayName || 'Studio Operator';
+    setAdminSettings((prev) => {
+      const event = {
+        id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timestampMs: Date.now(),
+        actor,
+        role: isSuperAdmin ? ('super_admin' as const) : ('client_viewer' as const),
+        tenantSlug: lockedTenantSlug || selectedSlug,
+        action,
+        details,
+        severity,
+      };
+      const next: StudioAdminSettings = {
+        ...prev,
+        auditLogs: [event, ...prev.auditLogs].slice(0, 120),
+      };
+      try {
+        localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    // Mirror non-blockingly to PostgreSQL History & Records Vault ONLY when authenticated agency/platform staff
+    if (!isWorkspaceAuthenticated || isDirectCustomerSession || Object.keys(workspaceAuthHeaders).length === 0) {
       return;
     }
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(
-          `/api/workspace/clients/${encodeURIComponent(activeClient.customerId)}/deliverables?tenantSlug=${encodeURIComponent(selectedProduction.slug)}&includePayload=true`,
-          {
-            headers: {
-              ...workspaceAuthHeaders,
-              'X-Tenant-Slug': selectedProduction.slug,
-            },
-          }
-        );
-        if (!res.ok || cancelled) return;
-        const data = await res.json().catch(() => ({}));
-        const rows: Array<{ slot?: string; kind?: string; payload?: unknown }> = Array.isArray(data?.deliverables)
-          ? data.deliverables
-          : [];
-        const slotMap: Record<string, keyof ClientArtifacts> = {
-          latest_brand: 'brand',
-          latest_media: 'media',
-          latest_ads: 'ads',
-          latest_funnel: 'funnel',
-          latest_campaign: 'campaign',
-        };
-        const hydrated: Partial<ClientArtifacts> = {};
-        for (const row of rows) {
-          const field = row.slot ? slotMap[row.slot] : undefined;
-          if (field && !hydrated[field] && row.payload && typeof row.payload === 'object') {
-            hydrated[field] = row.payload as never;
-          }
-        }
-        if (cancelled || Object.keys(hydrated).length === 0) return;
-        setClientArtifacts((prev) => {
-          const mergedForKey = { ...(prev[clientKey] || {}), ...hydrated };
-          const next = { ...prev, [clientKey]: mergedForKey };
-          try {
-            localStorage.setItem('eemp_client_artifacts_v1', JSON.stringify(next));
-          } catch {
-            // quota
-          }
-          return next;
-        });
-      } catch {
-        // non-blocking offline fallback to localStorage
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [clientsEnabled, activeClient?.customerId, activeClient?.adHoc, selectedProduction.slug, clientKey, workspaceAuthHeaders]);
-
-  // Default the brief (budget / markets / goal / horizon / notes) from the selected client, not the agency profile
-  useEffect(() => {
-    if (!workspaceClientsLoaded) return;
-    const brief = activeClient?.brief;
-    setCampaignGoal(brief?.goal || 'lead_gen');
-    setTimeframeDays(90);
-    setMonthlyBudgetUsd(workProduction.defaultBudgetUsd);
-    setTargetMarketsText((Array.isArray(workProduction.targetMarkets) ? workProduction.targetMarkets : []).join(', '));
-    setStrategistContext(
-      activeClient
-        ? [
-            `Client: ${activeClient.companyName}${activeClient.industry ? ` (${activeClient.industry})` : ''}`,
-            brief?.tone ? `Tone/brand direction: ${brief.tone}` : '',
-            brief?.notes || '',
-          ]
-            .filter(Boolean)
-            .join('\n')
-        : ''
-    );
-    if (activeClient?.brief?.audit) {
-      const key = workProduction.auditKey || workProduction.slug;
-      setAuditBySlug((prev) => ({ ...prev, [key]: activeClient.brief!.audit as LiveSiteAudit }));
-    }
-    const existing = activeClient ? savedPlans.find((p) => p.clientId === activeClient.customerId) : undefined;
-    if (existing) {
-      setActivePlan({
-        id: existing.id,
-        productionSlug: existing.productionSlug,
-        productionNameEn: existing.productionNameEn,
-        productionNameAr: existing.productionNameAr,
-        productionUrl: existing.productionUrl,
-        titleEn: existing.titleEn,
-        titleAr: existing.titleAr,
-        campaignGoal: existing.campaignGoal,
-        monthlyBudgetUsd: existing.monthlyBudgetUsd,
-        timeframeDays: existing.timeframeDays,
-        targetMarkets: existing.targetMarkets,
-        status: existing.status,
-        notes: existing.notes,
-        liveAudit: existing.liveAudit,
-        planContent: existing.planContent,
-      });
-      setCampaignGoal(existing.campaignGoal);
-      setMonthlyBudgetUsd(existing.monthlyBudgetUsd);
-      setTimeframeDays(existing.timeframeDays);
-      setTargetMarketsText(existing.targetMarkets.join(', '));
-    } else {
-      setActivePlan(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeClientId, workspaceClientsLoaded, selectedProduction.slug, adHocClient]);
-
-  const recordAuditEvent = useCallback(
-    (action: string, details: string, severity: 'info' | 'warning' | 'critical' = 'info') => {
-      const actor = clientUser?.email || user?.email || user?.displayName || 'Studio Operator';
-      setAdminSettings((prev) => {
-        const event = {
-          id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          timestampMs: Date.now(),
-          actor,
-          role: isSuperAdmin ? ('super_admin' as const) : ('client_viewer' as const),
-          tenantSlug: lockedTenantSlug || selectedSlug,
-          action,
-          details,
-          severity,
-        };
-        const next: StudioAdminSettings = {
-          ...prev,
-          auditLogs: [event, ...prev.auditLogs].slice(0, 120),
-        };
-        try {
-          localStorage.setItem(ADMIN_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
-
-      // Mirror non-blockingly to PostgreSQL History & Records Vault ONLY when authenticated agency/platform staff
-      if (!isWorkspaceAuthenticated || isDirectCustomerSession || Object.keys(workspaceAuthHeaders).length === 0) {
-        return;
-      }
-      const actionVerb = action.split('.')[1] || action;
-      const mappedAction = actionVerb.includes('delete')
-        ? 'delete'
-        : actionVerb.includes('export')
+    const actionVerb = action.split('.')[1] || action;
+    const mappedAction = actionVerb.includes('delete')
+      ? 'delete'
+      : actionVerb.includes('export')
         ? 'export'
         : actionVerb.includes('backup')
-        ? 'backup'
-        : actionVerb.includes('restore')
-        ? 'restore'
-        : actionVerb.includes('generate')
-        ? 'generate'
-        : actionVerb.includes('login') || actionVerb.includes('auth')
-        ? 'auth'
-        : 'update';
-      fetch('/api/ops/history', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...workspaceAuthHeaders },
-        body: JSON.stringify({
-          tenantSlug: lockedTenantSlug || selectedSlug || '_platform',
-          module: action.split('.')[0] || 'workspace',
-          entityType: action.split('.')[0] || 'workspace',
-          actionType: mappedAction,
-          title: action,
-          summary: details,
-          actorName: actor,
-          actorRole: isSuperAdmin ? 'admin' : 'tenant_member',
-          severity,
-        }),
-      }).catch(() => {
-        // Non-blocking audit mirror
-      });
-    },
-    [
-      user,
-      clientUser,
-      selectedSlug,
-      lockedTenantSlug,
-      isSuperAdmin,
-      isDirectCustomerSession,
-      isWorkspaceAuthenticated,
-      workspaceAuthHeaders,
-    ]
-  );
+          ? 'backup'
+          : actionVerb.includes('restore')
+            ? 'restore'
+            : actionVerb.includes('generate')
+              ? 'generate'
+              : actionVerb.includes('login') || actionVerb.includes('auth')
+                ? 'auth'
+                : 'update';
+    fetch('/api/ops/history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...workspaceAuthHeaders },
+      body: JSON.stringify({
+        tenantSlug: lockedTenantSlug || selectedSlug || '_platform',
+        module: action.split('.')[0] || 'workspace',
+        entityType: action.split('.')[0] || 'workspace',
+        actionType: mappedAction,
+        title: action,
+        summary: details,
+        actorName: actor,
+        actorRole: isSuperAdmin ? 'admin' : 'tenant_member',
+        severity,
+      }),
+    }).catch(() => {
+      // Non-blocking audit mirror
+    });
+  },
+  [
+    user,
+    clientUser,
+    selectedSlug,
+    lockedTenantSlug,
+    isSuperAdmin,
+    isDirectCustomerSession,
+    isWorkspaceAuthenticated,
+    workspaceAuthHeaders,
+  ]
+);
 
-  const handleExportFullBackup = useCallback(() => {
-    if (!isSuperAdmin) {
-      showBanner(
-        'error',
-        uiLang === 'ar'
-          ? 'يتطلب تصدير النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام العام.'
-          : 'Platform Super-Admin authentication is required to export full backups.'
-      );
-      return;
-    }
-    const snapshot = {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      uiLang,
-      surfaceTheme,
-      accentTheme,
-      brandsBySlug,
-      portalState,
-      adminSettings,
-      crmLeads,
-      mediaPackagesBySlug,
-      manualsBySlug,
-      funnelKitsBySlug,
-      adsKitsBySlug,
-      learningHubsBySlug,
-      multiCampaignPlan,
-    };
-    triggerTextDownload(
-      `eemp-studio-backup-${new Date().toISOString().slice(0, 10)}.json`,
-      JSON.stringify(snapshot, null, 2),
-      'application/json;charset=utf-8'
-    );
-    recordAuditEvent(
-      'backup.exported',
-      'Exported full End-to-End Marketing Platform (EEMP) JSON backup snapshot.'
-    );
+const handleExportFullBackup = useCallback(() => {
+  if (!isSuperAdmin) {
     showBanner(
-      'success',
+      'error',
       uiLang === 'ar'
-        ? 'تم تحميل النسخة الاحتياطية الكاملة بصيغة JSON.'
-        : 'Full studio backup JSON exported.'
+        ? 'يتطلب تصدير النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام العام.'
+        : 'Platform Super-Admin authentication is required to export full backups.'
     );
-  }, [
+    return;
+  }
+  const snapshot = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
     uiLang,
     surfaceTheme,
     accentTheme,
@@ -3212,112 +3193,236 @@ export default function App() {
     adsKitsBySlug,
     learningHubsBySlug,
     multiCampaignPlan,
-    recordAuditEvent,
-    showBanner,
-    isSuperAdmin,
-  ]);
-
-  const handleImportFullBackup = useCallback(
-    (jsonText: string) => {
-      if (!isSuperAdmin) {
-        showBanner(
-          'error',
-          uiLang === 'ar'
-            ? 'يتطلب استيراد النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام العام.'
-            : 'Platform Super-Admin authentication is required to restore backups.'
-        );
-        return;
-      }
-      try {
-        const parsed = JSON.parse(jsonText);
-        if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
-          throw new Error('Unrecognized backup format.');
-        }
-        if (parsed.brandsBySlug && typeof parsed.brandsBySlug === 'object') {
-          setBrandsBySlug(parsed.brandsBySlug);
-          localStorage.setItem(BRANDS_STORAGE_KEY, JSON.stringify(parsed.brandsBySlug));
-        }
-        if (parsed.portalState && Array.isArray(parsed.portalState.clients)) {
-          handleUpdatePortalState(parsed.portalState);
-        }
-        if (parsed.adminSettings && parsed.adminSettings.rolePermissions) {
-          handleUpdateAdminSettings(parsed.adminSettings);
-        }
-        if (Array.isArray(parsed.crmLeads)) {
-          handleSaveLeads(parsed.crmLeads);
-        }
-        recordAuditEvent('backup.restored', 'Restored studio workspace from JSON backup.', 'warning');
-        showBanner(
-          'success',
-          uiLang === 'ar'
-            ? 'تمت استعادة النسخة الاحتياطية بنجاح.'
-            : 'Workspace backup restored successfully.'
-        );
-      } catch (err) {
-        showBanner(
-          'error',
-          err instanceof Error ? err.message : 'Invalid backup JSON file.'
-        );
-      }
-    },
-    [handleUpdatePortalState, handleUpdateAdminSettings, handleSaveLeads, recordAuditEvent, showBanner, uiLang, isSuperAdmin]
+  };
+  triggerTextDownload(
+    `eemp-studio-backup-${new Date().toISOString().slice(0, 10)}.json`,
+    JSON.stringify(snapshot, null, 2),
+    'application/json;charset=utf-8'
   );
+  recordAuditEvent(
+    'backup.exported',
+    'Exported full End-to-End Marketing Platform (EEMP) JSON backup snapshot.'
+  );
+  showBanner(
+    'success',
+    uiLang === 'ar'
+      ? 'تم تحميل النسخة الاحتياطية الكاملة بصيغة JSON.'
+      : 'Full studio backup JSON exported.'
+  );
+}, [
+  uiLang,
+  surfaceTheme,
+  accentTheme,
+  brandsBySlug,
+  portalState,
+  adminSettings,
+  crmLeads,
+  mediaPackagesBySlug,
+  manualsBySlug,
+  funnelKitsBySlug,
+  adsKitsBySlug,
+  learningHubsBySlug,
+  multiCampaignPlan,
+  recordAuditEvent,
+  showBanner,
+  isSuperAdmin,
+]);
 
-  const handleSubmitSalesInquiry = useCallback(
-    (payload: {
-      companyName: string;
-      contactName: string;
-      email: string;
-      whatsapp: string;
-      tenantSlug: string;
-      tier: ClientAccountTier;
-      billingCycle: 'monthly' | 'annual';
-      monthlyValueUsd: number;
-      notes: string;
-    }) => {
+const handleImportFullBackup = useCallback(
+  (jsonText: string) => {
+    if (!isSuperAdmin) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'يتطلب استيراد النسخة الاحتياطية تسجيل الدخول بحساب مدير النظام العام.'
+          : 'Platform Super-Admin authentication is required to restore backups.'
+      );
+      return;
+    }
+    try {
+      const parsed = JSON.parse(jsonText);
+      if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
+        throw new Error('Unrecognized backup format.');
+      }
+      if (parsed.brandsBySlug && typeof parsed.brandsBySlug === 'object') {
+        setBrandsBySlug(parsed.brandsBySlug);
+        localStorage.setItem(BRANDS_STORAGE_KEY, JSON.stringify(parsed.brandsBySlug));
+      }
+      if (parsed.portalState && Array.isArray(parsed.portalState.clients)) {
+        handleUpdatePortalState(parsed.portalState);
+      }
+      if (parsed.adminSettings && parsed.adminSettings.rolePermissions) {
+        handleUpdateAdminSettings(parsed.adminSettings);
+      }
+      if (Array.isArray(parsed.crmLeads)) {
+        handleSaveLeads(parsed.crmLeads);
+      }
+      recordAuditEvent('backup.restored', 'Restored studio workspace from JSON backup.', 'warning');
+      showBanner(
+        'success',
+        uiLang === 'ar'
+          ? 'تمت استعادة النسخة الاحتياطية بنجاح.'
+          : 'Workspace backup restored successfully.'
+      );
+    } catch (err) {
+      showBanner(
+        'error',
+        err instanceof Error ? err.message : 'Invalid backup JSON file.'
+      );
+    }
+  },
+  [handleUpdatePortalState, handleUpdateAdminSettings, handleSaveLeads, recordAuditEvent, showBanner, uiLang, isSuperAdmin]
+);
+
+const handleSubmitSalesInquiry = useCallback(
+  (payload: {
+    companyName: string;
+    contactName: string;
+    email: string;
+    whatsapp: string;
+    tenantSlug: string;
+    tier: ClientAccountTier;
+    billingCycle: 'monthly' | 'annual';
+    monthlyValueUsd: number;
+    notes: string;
+  }) => {
+    const now = Date.now();
+    const newLead: MarketingLead = {
+      id: `lead_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      productionSlug: payload.tenantSlug,
+      name: payload.contactName,
+      company: payload.companyName,
+      city: 'GCC / MENA',
+      whatsapp: payload.whatsapp,
+      channel: `Landing Sales Tier (${payload.tier}, ${payload.billingCycle})`,
+      stage: 'new',
+      dealValueUsd: payload.monthlyValueUsd,
+      notes: `${payload.email}${payload.notes ? ` — ${payload.notes}` : ''}`,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    handleSaveLeads([newLead, ...crmLeads]);
+
+    const codePrefix = payload.tenantSlug.slice(0, 4).toUpperCase().replace(/[^A-Z0-9]/g, 'M');
+    const codeNum = Math.floor(1000 + Math.random() * 9000);
+    const newClient: PortalClientAccount = {
+      id: `client_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      tenantSlug: payload.tenantSlug,
+      companyName: payload.companyName,
+      contactName: payload.contactName,
+      email: payload.email,
+      whatsapp: payload.whatsapp,
+      city: 'GCC / MENA',
+      tier: payload.tier,
+      status: 'onboarding',
+      monthlyRetainerUsd: payload.monthlyValueUsd,
+      portalAccessCode: `${codePrefix}-${codeNum}`,
+      accountManager: 'EEMP Growth Desk',
+      allowedModules: {
+        marketingPlans: true,
+        brandKit: true,
+        mediaAssets: payload.tier !== 'starter',
+        paidAds: payload.tier !== 'starter',
+        invoices: true,
+        learningAcademy: payload.tier === 'enterprise',
+      },
+      notes:
+        payload.notes ||
+        `Submitted from Home Landing Page (${payload.tier} · ${payload.billingCycle}).`,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    handleUpdatePortalState({
+      ...portalState,
+      clients: [newClient, ...portalState.clients],
+    });
+
+    recordAuditEvent(
+      'sales_inquiry.received',
+      `New ${payload.tier} (${payload.billingCycle}) inquiry from ${payload.companyName} ($${payload.monthlyValueUsd}/mo) — created CRM lead & onboarding client account.`
+    );
+    showBanner(
+      'success',
+      uiLang === 'ar'
+        ? `تم تسجيل طلب ${payload.companyName} وإنشاء حساب تهيئة في بوابة المبيعات والعملاء.`
+        : `Inquiry for ${payload.companyName} recorded in Lead CRM and added to the Sales & Client Portal.`
+    );
+  },
+  [crmLeads, handleSaveLeads, portalState, handleUpdatePortalState, recordAuditEvent, showBanner, uiLang]
+);
+
+const handleClientAuthSuccess = useCallback(
+  (portalUser: PortalRegisteredUser, token: string, isNewRegistration?: boolean) => {
+    setClientUser(portalUser);
+    setClientToken(token);
+    const isClientRole = !AGENCY_STAFF_ROLES.has((portalUser.role || '').trim().toLowerCase());
+    if (isClientRole) {
+      setPendingAuthTarget(null);
+      setCommandPaletteOpen(false);
+      setConciergeDrawerOpen(false);
+      setOnboardingWizardOpen(false);
+      setWorkspaceView('clientAuth');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', '/client/portal');
+      }
+    } else {
+      const pending = pendingAuthTargetRef.current;
+      const staffTenantSlug = (portalUser.tenantSlug || '').trim().toLowerCase();
+      if (staffTenantSlug && !isSuperAdmin) {
+        setSelectedSlug(staffTenantSlug);
+      } else if (pending?.tenantSlug) {
+        setSelectedSlug(pending.tenantSlug.trim().toLowerCase());
+      }
+      if (pending?.graphicSeed) {
+        setPendingGraphicSeed(pending.graphicSeed);
+      }
+      const nextView: WorkspaceViewId = pending
+        ? pending.view === 'admin' && !isSuperAdmin
+          ? 'overview'
+          : pending.view
+        : loadPersistedWorkspaceView(isSuperAdmin) || 'e2ePlatform';
+      setPendingAuthTarget(null);
+      setWorkspaceView(nextView);
+    }
+    const emailLower = portalUser.email.toLowerCase();
+    const existingClient = portalState.clients.find(
+      (c) => c.email.toLowerCase() === emailLower
+    );
+    if (isNewRegistration || !existingClient) {
       const now = Date.now();
-      const newLead: MarketingLead = {
-        id: `lead_${now}_${Math.random().toString(36).slice(2, 6)}`,
-        productionSlug: payload.tenantSlug,
-        name: payload.contactName,
-        company: payload.companyName,
-        city: 'GCC / MENA',
-        whatsapp: payload.whatsapp,
-        channel: `Landing Sales Tier (${payload.tier}, ${payload.billingCycle})`,
-        stage: 'new',
-        dealValueUsd: payload.monthlyValueUsd,
-        notes: `${payload.email}${payload.notes ? ` — ${payload.notes}` : ''}`,
-        createdAtMs: now,
-        updatedAtMs: now,
-      };
-      handleSaveLeads([newLead, ...crmLeads]);
-
-      const codePrefix = payload.tenantSlug.slice(0, 4).toUpperCase().replace(/[^A-Z0-9]/g, 'M');
+      const codePrefix = (portalUser.tenantSlug || 'EEMP')
+        .slice(0, 4)
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, 'M');
       const codeNum = Math.floor(1000 + Math.random() * 9000);
+      const monthlyRetainerUsd =
+        portalUser.tier === 'enterprise'
+          ? 2400
+          : portalUser.tier === 'growth'
+            ? 1650
+            : 890;
       const newClient: PortalClientAccount = {
-        id: `client_${now}_${Math.random().toString(36).slice(2, 6)}`,
-        tenantSlug: payload.tenantSlug,
-        companyName: payload.companyName,
-        contactName: payload.contactName,
-        email: payload.email,
-        whatsapp: payload.whatsapp,
-        city: 'GCC / MENA',
-        tier: payload.tier,
-        status: 'onboarding',
-        monthlyRetainerUsd: payload.monthlyValueUsd,
+        id: `client_reg_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        tenantSlug: portalUser.tenantSlug || allProductions[0]?.slug || 'oxengl',
+        companyName: portalUser.companyName || portalUser.fullName,
+        contactName: portalUser.fullName,
+        email: portalUser.email,
+        whatsapp: portalUser.whatsapp || '',
+        city: portalUser.city || 'GCC / MENA',
+        tier: portalUser.tier,
+        status: 'active',
+        monthlyRetainerUsd,
         portalAccessCode: `${codePrefix}-${codeNum}`,
-        accountManager: 'EEMP Growth Desk',
+        accountManager: activeAdminProfile.fullNameEn || 'EEMP Growth Desk',
         allowedModules: {
           marketingPlans: true,
           brandKit: true,
-          mediaAssets: payload.tier !== 'starter',
-          paidAds: payload.tier !== 'starter',
+          mediaAssets: portalUser.tier !== 'starter',
+          paidAds: portalUser.tier !== 'starter',
           invoices: true,
-          learningAcademy: payload.tier === 'enterprise',
+          learningAcademy: portalUser.tier === 'enterprise',
         },
-        notes:
-          payload.notes ||
-          `Submitted from Home Landing Page (${payload.tier} · ${payload.billingCycle}).`,
+        notes: `Self-registered via EEMP Client Portal (${portalUser.tier}).`,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -3325,1269 +3430,702 @@ export default function App() {
         ...portalState,
         clients: [newClient, ...portalState.clients],
       });
-
       recordAuditEvent(
-        'sales_inquiry.received',
-        `New ${payload.tier} (${payload.billingCycle}) inquiry from ${payload.companyName} ($${payload.monthlyValueUsd}/mo) — created CRM lead & onboarding client account.`
+        'client_portal.registered',
+        `Public client portal registration: ${portalUser.fullName} (${portalUser.companyName}) linked to tenant ${newClient.tenantSlug}.`
       );
-      showBanner(
-        'success',
-        uiLang === 'ar'
-          ? `تم تسجيل طلب ${payload.companyName} وإنشاء حساب تهيئة في بوابة المبيعات والعملاء.`
-          : `Inquiry for ${payload.companyName} recorded in Lead CRM and added to the Sales & Client Portal.`
-      );
-    },
-    [crmLeads, handleSaveLeads, portalState, handleUpdatePortalState, recordAuditEvent, showBanner, uiLang]
-  );
-
-  const handleClientAuthSuccess = useCallback(
-    (portalUser: PortalRegisteredUser, token: string, isNewRegistration?: boolean) => {
-      setClientUser(portalUser);
-      setClientToken(token);
-      const isClientRole = !AGENCY_STAFF_ROLES.has((portalUser.role || '').trim().toLowerCase());
-      if (isClientRole) {
-        setPendingAuthTarget(null);
-        setCommandPaletteOpen(false);
-        setConciergeDrawerOpen(false);
-        setOnboardingWizardOpen(false);
-        setWorkspaceView('clientAuth');
-        if (typeof window !== 'undefined') {
-          window.history.replaceState(null, '', '/client/portal');
-        }
-      } else {
-        const pending = pendingAuthTargetRef.current;
-        const staffTenantSlug = (portalUser.tenantSlug || '').trim().toLowerCase();
-        if (staffTenantSlug && !isSuperAdmin) {
-          setSelectedSlug(staffTenantSlug);
-        } else if (pending?.tenantSlug) {
-          setSelectedSlug(pending.tenantSlug.trim().toLowerCase());
-        }
-        if (pending?.graphicSeed) {
-          setPendingGraphicSeed(pending.graphicSeed);
-        }
-        const nextView: WorkspaceViewId = pending
-          ? pending.view === 'admin' && !isSuperAdmin
-            ? 'overview'
-            : pending.view
-          : loadPersistedWorkspaceView(isSuperAdmin) || 'e2ePlatform';
-        setPendingAuthTarget(null);
-        setWorkspaceView(nextView);
-      }
-      const emailLower = portalUser.email.toLowerCase();
-      const existingClient = portalState.clients.find(
-        (c) => c.email.toLowerCase() === emailLower
-      );
-      if (isNewRegistration || !existingClient) {
-        const now = Date.now();
-        const codePrefix = (portalUser.tenantSlug || 'EEMP')
-          .slice(0, 4)
-          .toUpperCase()
-          .replace(/[^A-Z0-9]/g, 'M');
-        const codeNum = Math.floor(1000 + Math.random() * 9000);
-        const monthlyRetainerUsd =
-          portalUser.tier === 'enterprise'
-            ? 2400
-            : portalUser.tier === 'growth'
-            ? 1650
-            : 890;
-        const newClient: PortalClientAccount = {
-          id: `client_reg_${now}_${Math.random().toString(36).slice(2, 6)}`,
-          tenantSlug: portalUser.tenantSlug || allProductions[0]?.slug || 'oxengl',
-          companyName: portalUser.companyName || portalUser.fullName,
-          contactName: portalUser.fullName,
-          email: portalUser.email,
-          whatsapp: portalUser.whatsapp || '',
-          city: portalUser.city || 'GCC / MENA',
-          tier: portalUser.tier,
-          status: 'active',
-          monthlyRetainerUsd,
-          portalAccessCode: `${codePrefix}-${codeNum}`,
-          accountManager: activeAdminProfile.fullNameEn || 'EEMP Growth Desk',
-          allowedModules: {
-            marketingPlans: true,
-            brandKit: true,
-            mediaAssets: portalUser.tier !== 'starter',
-            paidAds: portalUser.tier !== 'starter',
-            invoices: true,
-            learningAcademy: portalUser.tier === 'enterprise',
-          },
-          notes: `Self-registered via EEMP Client Portal (${portalUser.tier}).`,
-          createdAtMs: now,
-          updatedAtMs: now,
-        };
-        handleUpdatePortalState({
-          ...portalState,
-          clients: [newClient, ...portalState.clients],
-        });
-        recordAuditEvent(
-          'client_portal.registered',
-          `Public client portal registration: ${portalUser.fullName} (${portalUser.companyName}) linked to tenant ${newClient.tenantSlug}.`
-        );
-      } else {
-        recordAuditEvent(
-          'client_portal.signed_in',
-          `Client portal sign-in: ${portalUser.fullName} (${portalUser.email}).`
-        );
-      }
-    },
-    [
-      portalState,
-      allProductions,
-      activeAdminProfile.fullNameEn,
-      handleUpdatePortalState,
-      recordAuditEvent,
-    ]
-  );
-
-  const handleClientLogout = useCallback(() => {
-    setClientUser(null);
-    setClientToken(null);
-    savePersistedWorkspaceView(null);
-    resetTransientWorkspaceState();
-    if (!isSuperAdmin && !platformBoundTenantSlug) {
-      setIsTenantPortalScoped(false);
-      setWorkspaceView('home');
-      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-        window.history.replaceState(null, '', '/');
-      }
-    }
-  }, [isSuperAdmin, platformBoundTenantSlug, resetTransientWorkspaceState]);
-
-  const handleTenantRegistered = useCallback(
-    (newTenant: ProductionProfile, adminUser: PortalRegisteredUser, token: string) => {
-      setRegisteredTenants((prev) => {
-        const filtered = prev.filter((p) => p.slug !== newTenant.slug);
-        return [newTenant, ...filtered];
-      });
-      setSelectedSlug(newTenant.slug);
-      setIsTenantPortalScoped(true);
-      handleClientAuthSuccess(adminUser, token, true);
-      setWorkspaceView('e2ePlatform');
-      setOnboardingWizardOpen(true);
-    },
-    [handleClientAuthSuccess]
-  );
-
-  const handleSaveGraphicAsset = useCallback((asset: GeneratedGraphicAsset) => {
-    setSavedGraphics((prev) => {
-      const next = [asset, ...prev.filter((g) => g.id !== asset.id)].slice(0, 24);
-      // Gracefully fit within localStorage quota
-      for (let limit = next.length; limit >= 1; limit -= 1) {
-        try {
-          localStorage.setItem(GRAPHICS_STORAGE_KEY, JSON.stringify(next.slice(0, limit)));
-          break;
-        } catch {
-          // retry with fewer stored items
-        }
-      }
-      return next;
-    });
-  }, []);
-
-  const handleDeleteGraphicAsset = useCallback((assetId: string) => {
-    setSavedGraphics((prev) => {
-      const next = prev.filter((g) => g.id !== assetId);
-      try {
-        localStorage.setItem(GRAPHICS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
-
-  const activeAudit = auditBySlug[workProduction.auditKey || workProduction.slug] || activePlan?.liveAudit || null;
-
-  const refreshOpsSnapshot = useCallback(
-    async (tenantSlug?: string, rangeDays = 30) => {
-      if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) return;
-      const targetSlug =
-        !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : tenantSlug || activeTenantSlug;
-      try {
-        const qs = new URLSearchParams({
-          tenantSlug: targetSlug,
-          rangeDays: String(rangeDays),
-        });
-        const res = await fetch(`/api/ops/overview?${qs.toString()}`, {
-          headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': targetSlug },
-        });
-        if (res.ok) {
-          const data = (await res.json()) as OpsSuiteSnapshot;
-          if (data && data.analytics && Array.isArray(data.templates)) {
-            setOpsSnapshot(data);
-          }
-        }
-      } catch {
-        // ignore transient refresh failure
-      }
-    },
-    [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]
-  );
-
-  useEffect(() => {
-    if (!isWorkspaceAuthenticated || isDirectCustomerSession || Object.keys(workspaceAuthHeaders).length === 0) {
-      if (isDirectCustomerSession) {
-        setBackendWorkspaceCustomers([]);
-      }
-      return;
-    }
-    let cancelled = false;
-    const effectiveSlug =
-      !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
-    const tenantHeaders = { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug };
-    const tenantParam = encodeURIComponent(effectiveSlug);
-
-    const loadCommerce = () => {
-      setCommerceLoadError(null);
-      fetch(`/api/commerce/snapshot?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
-        .then(async (res) => {
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
-          }
-          return data;
-        })
-        .then((data) => {
-          const snap = data?.snapshot || data;
-          if (!cancelled && snap && Array.isArray(snap.domains)) {
-            setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
-            setCommerceLoadError(null);
-          }
-        })
-        .catch((err) => {
-          if (!cancelled) {
-            setCommerceLoadError(err instanceof Error ? err.message : 'Unable to load accounting snapshot.');
-          }
-        });
-    };
-    loadCommerce();
-
-    fetch(`/api/platform/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data && Array.isArray(data.tenants)) {
-          setPlatformSnapshot(data as PlatformOpsSnapshot);
-        }
-      })
-      .catch(() => {
-        // Keep fallback platform snapshot if PostgreSQL is warming up
-      });
-
-    fetch(`/api/deals/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data && Array.isArray(data.locations)) {
-          setDealsSnapshot(data as DealsAndLocationsSnapshot);
-        }
-      })
-      .catch(() => {
-        // Keep fallback deals snapshot while PostgreSQL warms up
-      });
-
-    fetch(`/api/ops/overview?tenantSlug=${tenantParam}&rangeDays=30`, { headers: tenantHeaders })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data && data.analytics && Array.isArray(data.templates)) {
-          setOpsSnapshot(data as OpsSuiteSnapshot);
-        }
-      })
-      .catch(() => {
-        // Keep fallback ops snapshot while PostgreSQL warms up
-      });
-
-    if (!isSuperAdmin && effectiveSlug && effectiveSlug !== 'all' && effectiveSlug !== '_platform') {
-      fetch(`/api/tenants/${tenantParam}/customers`, { headers: tenantHeaders })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (cancelled || !data || !Array.isArray(data.customers)) return;
-          const mapped: PortalClientAccount[] = data.customers
-            .filter(
-              (row: Record<string, unknown>) =>
-                String(row.tenantSlug || '').trim().toLowerCase() === effectiveSlug
-            )
-            .map((row: Record<string, unknown>) => ({
-              id: String(row.customerId || `cust_${row.id}`),
-              tenantSlug: effectiveSlug,
-              companyName: String(row.companyName || ''),
-              contactName: String(row.contactName || row.companyName || ''),
-              email: String(row.email || ''),
-              whatsapp: String(row.whatsapp || row.phone || ''),
-              city: String(row.countryCity || ''),
-              tier: 'growth',
-              status: 'active',
-              monthlyRetainerUsd: 0,
-              portalAccessCode: String(row.customerId || '').slice(0, 12),
-              accountManager: effectiveSlug,
-              allowedModules: {
-                marketingPlans: true,
-                brandKit: true,
-                mediaAssets: true,
-                paidAds: true,
-                invoices: true,
-                learningAcademy: true,
-              },
-              notes: String(row.websiteUrl || row.industry || ''),
-              createdAtMs: row.createdAt ? Date.parse(String(row.createdAt)) || Date.now() : Date.now(),
-              updatedAtMs: row.createdAt ? Date.parse(String(row.createdAt)) || Date.now() : Date.now(),
-            }));
-          setBackendWorkspaceCustomers(mapped);
-        })
-        .catch(() => {
-          if (!cancelled) setBackendWorkspaceCustomers([]);
-        });
     } else {
-      setBackendWorkspaceCustomers([]);
+      recordAuditEvent(
+        'client_portal.signed_in',
+        `Client portal sign-in: ${portalUser.fullName} (${portalUser.email}).`
+      );
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTenantSlug, isWorkspaceAuthenticated, isDirectCustomerSession, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
+  },
+  [
+    portalState,
+    allProductions,
+    activeAdminProfile.fullNameEn,
+    handleUpdatePortalState,
+    recordAuditEvent,
+  ]
+);
 
-  // Lightweight live UI Visitor / Viewer telemetry tracker per EEMP & per tenant
-  useEffect(() => {
-    let sessionId = 'sess_web';
-    try {
-      const existing = sessionStorage.getItem('eemp_visitor_sid_v1');
-      if (existing) {
-        sessionId = existing;
-      } else {
-        sessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        sessionStorage.setItem('eemp_visitor_sid_v1', sessionId);
-      }
-    } catch {
-      // sessionStorage unavailable in restricted frames
+const handleClientLogout = useCallback(() => {
+  setClientUser(null);
+  setClientToken(null);
+  savePersistedWorkspaceView(null);
+  resetTransientWorkspaceState();
+  if (!isSuperAdmin && !platformBoundTenantSlug) {
+    setIsTenantPortalScoped(false);
+    setWorkspaceView('home');
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
     }
-    const width = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const deviceType = width < 768 ? 'mobile' : width < 1024 ? 'tablet' : 'desktop';
-    const visitorType = clientUser
-      ? 'client_portal'
-      : workspaceView === 'home'
-      ? 'public_visitor'
-      : 'admin';
-    const targetTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
+  }
+}, [isSuperAdmin, platformBoundTenantSlug, resetTransientWorkspaceState]);
 
-    fetch('/api/ops/analytics/track', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Tenant-Slug': targetTenantSlug,
-      },
-      body: JSON.stringify({
-        tenantSlug: targetTenantSlug,
-        sessionId,
-        visitorType,
-        pageView: workspaceView,
-        referrer: typeof document !== 'undefined' && document.referrer ? document.referrer : 'direct',
-        deviceType,
-        locale: uiLang,
-        durationSec: 45,
-        converted: workspaceView === 'commerce' || workspaceView === 'proposalsHub',
-      }),
-    }).catch(() => {
-      // Non-blocking analytics beacon
+const handleTenantRegistered = useCallback(
+  (newTenant: ProductionProfile, adminUser: PortalRegisteredUser, token: string) => {
+    setRegisteredTenants((prev) => {
+      const filtered = prev.filter((p) => p.slug !== newTenant.slug);
+      return [newTenant, ...filtered];
     });
-  }, [workspaceView, selectedProduction.slug, uiLang, clientUser]);
+    setSelectedSlug(newTenant.slug);
+    setIsTenantPortalScoped(true);
+    handleClientAuthSuccess(adminUser, token, true);
+    setWorkspaceView('e2ePlatform');
+    setOnboardingWizardOpen(true);
+  },
+  [handleClientAuthSuccess]
+);
 
-  const handleLaunchAiTemplate = useCallback(
-    (tpl: AiTemplateItem) => {
-      const activePrompt = uiLang === 'ar' ? tpl.promptPresetAr : tpl.promptPresetEn;
-      const activeTitle = uiLang === 'ar' ? tpl.titleAr : tpl.titleEn;
-
-      if (tpl.generatorType === 'marketing_plan') {
-        const cfg = tpl.config || {};
-        if (typeof cfg.budgetUsd === 'number' && cfg.budgetUsd > 0) {
-          setMonthlyBudgetUsd(cfg.budgetUsd);
-        }
-        if (typeof cfg.timeframeDays === 'number' && cfg.timeframeDays > 0) {
-          setTimeframeDays(cfg.timeframeDays);
-        }
-        if (typeof cfg.goal === 'string') {
-          setCampaignGoal(cfg.goal as CampaignGoal);
-        }
-        setStrategistContext(activePrompt);
-        setWorkspaceView('studio');
-      } else if (tpl.generatorType === 'graphic') {
-        const cfg = tpl.config || {};
-        const formatFromRatio: GraphicQuickSeed['formatId'] =
-          cfg.aspectRatio === '9:16'
-            ? 'story_reel'
-            : cfg.aspectRatio === '16:9'
-            ? 'web_hero'
-            : cfg.aspectRatio === '4:5'
-            ? 'ig_portrait'
-            : cfg.aspectRatio === '3:4'
-            ? 'print_poster'
-            : 'social_square';
-        setPendingGraphicSeed({
-          title: activeTitle,
-          brief: uiLang === 'ar' ? tpl.descriptionAr : tpl.descriptionEn,
-          prompt: activePrompt,
-          formatId: formatFromRatio,
-          styleId: 'architectural_editorial',
-          headlineEn: tpl.titleEn,
-          headlineAr: tpl.titleAr,
-          kickerEn: selectedProduction.nameEn,
-          kickerAr: selectedProduction.nameAr,
-          ctaEn: 'Explore Now',
-          ctaAr: 'استكشف الآن',
-        });
-        setWorkspaceView('graphics');
-      } else if (tpl.generatorType === 'brand') {
-        setWorkspaceView('brand');
-      } else if (tpl.generatorType === 'media_package') {
-        setWorkspaceView('media');
-      } else if (tpl.generatorType === 'campaigns_ads') {
-        setWorkspaceView('campaigns');
-      } else {
-        setWorkspaceView('proposalsHub');
+const handleSaveGraphicAsset = useCallback((asset: GeneratedGraphicAsset) => {
+  setSavedGraphics((prev) => {
+    const next = [asset, ...prev.filter((g) => g.id !== asset.id)].slice(0, 24);
+    // Gracefully fit within localStorage quota
+    for (let limit = next.length; limit >= 1; limit -= 1) {
+      try {
+        localStorage.setItem(GRAPHICS_STORAGE_KEY, JSON.stringify(next.slice(0, limit)));
+        break;
+      } catch {
+        // retry with fewer stored items
       }
+    }
+    return next;
+  });
+}, []);
 
-      showBanner(
-        'success',
-        uiLang === 'ar'
-          ? `تم تحميل القالب الجاهز «${tpl.titleAr}» في المولد المستهدف.`
-          : `Ready template "${tpl.titleEn}" loaded into the target generator.`
-      );
-    },
-    [selectedProduction.nameAr, selectedProduction.nameEn, showBanner, uiLang]
-  );
-
-  const refreshDealsSnapshot = useCallback(async () => {
-    if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) return;
-    const effectiveSlug =
-      !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
+const handleDeleteGraphicAsset = useCallback((assetId: string) => {
+  setSavedGraphics((prev) => {
+    const next = prev.filter((g) => g.id !== assetId);
     try {
-      const res = await fetch(
-        `/api/deals/overview?tenantSlug=${encodeURIComponent(effectiveSlug)}`,
-        { headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug } }
-      );
+      localStorage.setItem(GRAPHICS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    return next;
+  });
+}, []);
+
+const activeAudit = auditBySlug[workProduction.auditKey || workProduction.slug] || activePlan?.liveAudit || null;
+
+const refreshOpsSnapshot = useCallback(
+  async (tenantSlug?: string, rangeDays = 30) => {
+    if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) return;
+    const targetSlug =
+      !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : tenantSlug || activeTenantSlug;
+    try {
+      const qs = new URLSearchParams({
+        tenantSlug: targetSlug,
+        rangeDays: String(rangeDays),
+      });
+      const res = await fetch(`/api/ops/overview?${qs.toString()}`, {
+        headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': targetSlug },
+      });
       if (res.ok) {
-        const data = (await res.json()) as DealsAndLocationsSnapshot;
-        if (Array.isArray(data.locations)) {
-          setDealsSnapshot(data);
+        const data = (await res.json()) as OpsSuiteSnapshot;
+        if (data && data.analytics && Array.isArray(data.templates)) {
+          setOpsSnapshot(data);
         }
       }
     } catch {
       // ignore transient refresh failure
     }
-  }, [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
+  },
+  [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]
+);
 
-  // Google Maps Platform Demo Key runtime quota listener (Tier 1 + Tier 2)
-  useEffect(() => {
-    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
-  }, []);
-
-  // Sync controlled transparent (liquid glass) UI theme tokens onto documentElement
-  useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.glass = glassEnabled ? 'true' : 'false';
-    const alpha = Math.max(0.48, Math.min(0.98, glassOpacity / 100));
-    const blurPx = glassEnabled ? Math.round((1 - alpha) * 44 + 10) : 0;
-    root.style.setProperty('--eemp-glass-alpha', String(alpha));
-    root.style.setProperty('--eemp-glass-blur', `${blurPx}px`);
-    try {
-      localStorage.setItem('eemp_glass_enabled_v1', String(glassEnabled));
-      localStorage.setItem('eemp_glass_opacity_v1', String(glassOpacity));
-    } catch {
-      // ignore storage errors
+useEffect(() => {
+  if (!isWorkspaceAuthenticated || isDirectCustomerSession || Object.keys(workspaceAuthHeaders).length === 0) {
+    if (isDirectCustomerSession) {
+      setBackendWorkspaceCustomers([]);
     }
-  }, [glassEnabled, glassOpacity]);
+    return;
+  }
+  let cancelled = false;
+  const effectiveSlug =
+    !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
+  const tenantHeaders = { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug };
+  const tenantParam = encodeURIComponent(effectiveSlug);
 
-  const activeTenantLightLineSetting: TenantLightLineSetting =
-    tenantLightLineOverrides[selectedProduction.slug] || 'inherit';
+  const loadCommerce = () => {
+    setCommerceLoadError(null);
+    fetch(`/api/commerce/snapshot?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
+        }
+        return data;
+      })
+      .then((data) => {
+        const snap = data?.snapshot || data;
+        if (!cancelled && snap && Array.isArray(snap.domains)) {
+          setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
+          setCommerceLoadError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCommerceLoadError(err instanceof Error ? err.message : 'Unable to load accounting snapshot.');
+        }
+      });
+  };
+  loadCommerce();
 
-  const effectiveLightLineMode: StudioLightLineMode =
-    workspaceView === 'home'
-      ? eempLightLineMode
-      : activeTenantLightLineSetting === 'inherit'
+  fetch(`/api/platform/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!cancelled && data && Array.isArray(data.tenants)) {
+        setPlatformSnapshot(data as PlatformOpsSnapshot);
+      }
+    })
+    .catch(() => {
+      // Keep fallback platform snapshot if PostgreSQL is warming up
+    });
+
+  fetch(`/api/deals/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!cancelled && data && Array.isArray(data.locations)) {
+        setDealsSnapshot(data as DealsAndLocationsSnapshot);
+      }
+    })
+    .catch(() => {
+      // Keep fallback deals snapshot while PostgreSQL warms up
+    });
+
+  fetch(`/api/ops/overview?tenantSlug=${tenantParam}&rangeDays=30`, { headers: tenantHeaders })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (!cancelled && data && data.analytics && Array.isArray(data.templates)) {
+        setOpsSnapshot(data as OpsSuiteSnapshot);
+      }
+    })
+    .catch(() => {
+      // Keep fallback ops snapshot while PostgreSQL warms up
+    });
+
+  if (!isSuperAdmin && effectiveSlug && effectiveSlug !== 'all' && effectiveSlug !== '_platform') {
+    fetch(`/api/tenants/${tenantParam}/customers`, { headers: tenantHeaders })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.customers)) return;
+        const mapped: PortalClientAccount[] = data.customers
+          .filter(
+            (row: Record<string, unknown>) =>
+              String(row.tenantSlug || '').trim().toLowerCase() === effectiveSlug
+          )
+          .map((row: Record<string, unknown>) => ({
+            id: String(row.customerId || `cust_${row.id}`),
+            tenantSlug: effectiveSlug,
+            companyName: String(row.companyName || ''),
+            contactName: String(row.contactName || row.companyName || ''),
+            email: String(row.email || ''),
+            whatsapp: String(row.whatsapp || row.phone || ''),
+            city: String(row.countryCity || ''),
+            tier: 'growth',
+            status: 'active',
+            monthlyRetainerUsd: 0,
+            portalAccessCode: String(row.customerId || '').slice(0, 12),
+            accountManager: effectiveSlug,
+            allowedModules: {
+              marketingPlans: true,
+              brandKit: true,
+              mediaAssets: true,
+              paidAds: true,
+              invoices: true,
+              learningAcademy: true,
+            },
+            notes: String(row.websiteUrl || row.industry || ''),
+            createdAtMs: row.createdAt ? Date.parse(String(row.createdAt)) || Date.now() : Date.now(),
+            updatedAtMs: row.createdAt ? Date.parse(String(row.createdAt)) || Date.now() : Date.now(),
+          }));
+        setBackendWorkspaceCustomers(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setBackendWorkspaceCustomers([]);
+      });
+  } else {
+    setBackendWorkspaceCustomers([]);
+  }
+  return () => {
+    cancelled = true;
+  };
+}, [activeTenantSlug, isWorkspaceAuthenticated, isDirectCustomerSession, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
+
+// Lightweight live UI Visitor / Viewer telemetry tracker per EEMP & per tenant
+useEffect(() => {
+  let sessionId = 'sess_web';
+  try {
+    const existing = sessionStorage.getItem('eemp_visitor_sid_v1');
+    if (existing) {
+      sessionId = existing;
+    } else {
+      sessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      sessionStorage.setItem('eemp_visitor_sid_v1', sessionId);
+    }
+  } catch {
+    // sessionStorage unavailable in restricted frames
+  }
+  const width = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const deviceType = width < 768 ? 'mobile' : width < 1024 ? 'tablet' : 'desktop';
+  const visitorType = clientUser
+    ? 'client_portal'
+    : workspaceView === 'home'
+      ? 'public_visitor'
+      : 'admin';
+  const targetTenantSlug = workspaceView === 'home' ? '_platform' : selectedProduction.slug;
+
+  fetch('/api/ops/analytics/track', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Tenant-Slug': targetTenantSlug,
+    },
+    body: JSON.stringify({
+      tenantSlug: targetTenantSlug,
+      sessionId,
+      visitorType,
+      pageView: workspaceView,
+      referrer: typeof document !== 'undefined' && document.referrer ? document.referrer : 'direct',
+      deviceType,
+      locale: uiLang,
+      durationSec: 45,
+      converted: workspaceView === 'commerce' || workspaceView === 'proposalsHub',
+    }),
+  }).catch(() => {
+    // Non-blocking analytics beacon
+  });
+}, [workspaceView, selectedProduction.slug, uiLang, clientUser]);
+
+const handleLaunchAiTemplate = useCallback(
+  (tpl: AiTemplateItem) => {
+    const activePrompt = uiLang === 'ar' ? tpl.promptPresetAr : tpl.promptPresetEn;
+    const activeTitle = uiLang === 'ar' ? tpl.titleAr : tpl.titleEn;
+
+    if (tpl.generatorType === 'marketing_plan') {
+      const cfg = tpl.config || {};
+      if (typeof cfg.budgetUsd === 'number' && cfg.budgetUsd > 0) {
+        setMonthlyBudgetUsd(cfg.budgetUsd);
+      }
+      if (typeof cfg.timeframeDays === 'number' && cfg.timeframeDays > 0) {
+        setTimeframeDays(cfg.timeframeDays);
+      }
+      if (typeof cfg.goal === 'string') {
+        setCampaignGoal(cfg.goal as CampaignGoal);
+      }
+      setStrategistContext(activePrompt);
+      setWorkspaceView('studio');
+    } else if (tpl.generatorType === 'graphic') {
+      const cfg = tpl.config || {};
+      const formatFromRatio: GraphicQuickSeed['formatId'] =
+        cfg.aspectRatio === '9:16'
+          ? 'story_reel'
+          : cfg.aspectRatio === '16:9'
+            ? 'web_hero'
+            : cfg.aspectRatio === '4:5'
+              ? 'ig_portrait'
+              : cfg.aspectRatio === '3:4'
+                ? 'print_poster'
+                : 'social_square';
+      setPendingGraphicSeed({
+        title: activeTitle,
+        brief: uiLang === 'ar' ? tpl.descriptionAr : tpl.descriptionEn,
+        prompt: activePrompt,
+        formatId: formatFromRatio,
+        styleId: 'architectural_editorial',
+        headlineEn: tpl.titleEn,
+        headlineAr: tpl.titleAr,
+        kickerEn: selectedProduction.nameEn,
+        kickerAr: selectedProduction.nameAr,
+        ctaEn: 'Explore Now',
+        ctaAr: 'استكشف الآن',
+      });
+      setWorkspaceView('graphics');
+    } else if (tpl.generatorType === 'brand') {
+      setWorkspaceView('brand');
+    } else if (tpl.generatorType === 'media_package') {
+      setWorkspaceView('media');
+    } else if (tpl.generatorType === 'campaigns_ads') {
+      setWorkspaceView('campaigns');
+    } else {
+      setWorkspaceView('proposalsHub');
+    }
+
+    showBanner(
+      'success',
+      uiLang === 'ar'
+        ? `تم تحميل القالب الجاهز «${tpl.titleAr}» في المولد المستهدف.`
+        : `Ready template "${tpl.titleEn}" loaded into the target generator.`
+    );
+  },
+  [selectedProduction.nameAr, selectedProduction.nameEn, showBanner, uiLang]
+);
+
+const refreshDealsSnapshot = useCallback(async () => {
+  if (!isWorkspaceAuthenticated || Object.keys(workspaceAuthHeaders).length === 0) return;
+  const effectiveSlug =
+    !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
+  try {
+    const res = await fetch(
+      `/api/deals/overview?tenantSlug=${encodeURIComponent(effectiveSlug)}`,
+      { headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug } }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as DealsAndLocationsSnapshot;
+      if (Array.isArray(data.locations)) {
+        setDealsSnapshot(data);
+      }
+    }
+  } catch {
+    // ignore transient refresh failure
+  }
+}, [activeTenantSlug, isWorkspaceAuthenticated, workspaceAuthHeaders, isSuperAdmin, lockedTenantSlug]);
+
+// Google Maps Platform Demo Key runtime quota listener (Tier 1 + Tier 2)
+useEffect(() => {
+  const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+  window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+}, []);
+
+// Sync controlled transparent (liquid glass) UI theme tokens onto documentElement
+useEffect(() => {
+  const root = document.documentElement;
+  root.dataset.glass = glassEnabled ? 'true' : 'false';
+  const alpha = Math.max(0.48, Math.min(0.98, glassOpacity / 100));
+  const blurPx = glassEnabled ? Math.round((1 - alpha) * 44 + 10) : 0;
+  root.style.setProperty('--eemp-glass-alpha', String(alpha));
+  root.style.setProperty('--eemp-glass-blur', `${blurPx}px`);
+  try {
+    localStorage.setItem('eemp_glass_enabled_v1', String(glassEnabled));
+    localStorage.setItem('eemp_glass_opacity_v1', String(glassOpacity));
+  } catch {
+    // ignore storage errors
+  }
+}, [glassEnabled, glassOpacity]);
+
+const activeTenantLightLineSetting: TenantLightLineSetting =
+  tenantLightLineOverrides[selectedProduction.slug] || 'inherit';
+
+const effectiveLightLineMode: StudioLightLineMode =
+  workspaceView === 'home'
+    ? eempLightLineMode
+    : activeTenantLightLineSetting === 'inherit'
       ? eempLightLineMode
       : activeTenantLightLineSetting;
 
-  const handleChangeTenantLightLineMode = useCallback(
-    (tenantSlug: string, setting: TenantLightLineSetting) => {
-      setTenantLightLineOverrides((prev) => {
-        const next = { ...prev };
-        if (setting === 'inherit') {
-          delete next[tenantSlug];
-        } else {
-          next[tenantSlug] = setting;
-        }
-        try {
-          localStorage.setItem('eemp_tenant_light_line_v1', JSON.stringify(next));
-        } catch {
-          // ignore storage errors
-        }
-        return next;
-      });
-    },
-    []
-  );
-
-  // Sync optional Light-Hover & Cards Cycle Light-Line theme (EEMP + per-tenant override + tenant brand tint)
-  useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.lightTheme = effectiveLightLineMode;
-    try {
-      localStorage.setItem('eemp_light_line_mode_v2', eempLightLineMode);
-    } catch {
-      // ignore storage errors
-    }
-
-    const tenantBrand = workspaceView === 'home' ? null : brandsBySlug[selectedProduction.slug];
-    const primaryHex = tenantBrand?.palette?.[0]?.hex;
-    const secondaryHex = tenantBrand?.palette?.[1]?.hex;
-    if (primaryHex && /^#[0-9a-fA-F]{6}$/.test(primaryHex)) {
-      root.style.setProperty('--eemp-light-accent', primaryHex);
-    } else {
-      root.style.removeProperty('--eemp-light-accent');
-    }
-    if (secondaryHex && /^#[0-9a-fA-F]{6}$/.test(secondaryHex)) {
-      root.style.setProperty('--eemp-light-secondary', secondaryHex);
-    } else {
-      root.style.removeProperty('--eemp-light-secondary');
-    }
-  }, [effectiveLightLineMode, eempLightLineMode, workspaceView, selectedProduction.slug, brandsBySlug]);
-
-  // Interactive cursor-tracking luminous border & light-line cards across EEMP & tenants (zero React re-renders)
-  useEffect(() => {
-    if (effectiveLightLineMode === 'off') return;
-    const CARD_SELECTOR = [
-      '.eemp-light-card',
-      '[data-light-card="true"]',
-      'main section.border[class*="rounded-"]',
-      'main article.border[class*="rounded-"]',
-      'main div.border.rounded-xl',
-      'main div.border.rounded-2xl',
-      '[data-eemp-landing="true"] section.border[class*="rounded-"]',
-      '[data-eemp-landing="true"] article.border[class*="rounded-"]',
-      '[data-eemp-landing="true"] div.border.rounded-xl',
-      '[data-eemp-landing="true"] div.border.rounded-2xl',
-    ].join(', ');
-    let rafId: number | null = null;
-    let lastEvent: PointerEvent | null = null;
-    const onPointerMove = (e: PointerEvent) => {
-      lastEvent = e;
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        const ev = lastEvent;
-        if (!ev) return;
-        const target = ev.target instanceof Element ? ev.target.closest(CARD_SELECTOR) : null;
-        if (
-          target instanceof HTMLElement &&
-          !target.classList.contains('no-light-card') &&
-          !target.classList.contains('fixed') &&
-          !target.classList.contains('absolute') &&
-          !target.classList.contains('sticky')
-        ) {
-          const rect = target.getBoundingClientRect();
-          target.style.setProperty('--eemp-mx', `${Math.round(ev.clientX - rect.left)}px`);
-          target.style.setProperty('--eemp-my', `${Math.round(ev.clientY - rect.top)}px`);
-        }
-      });
-    };
-    document.addEventListener('pointermove', onPointerMove, { passive: true });
-    return () => {
-      document.removeEventListener('pointermove', onPointerMove);
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-    };
-  }, [effectiveLightLineMode]);
-
-  const handleConciergeNavigate = useCallback(
-    (target: ConciergeActionTarget) => {
-      setConciergeDrawerOpen(false);
-      requestWorkspaceNavigation(target);
-    },
-    [requestWorkspaceNavigation]
-  );
-
-  const handleProvisionedFromCommerce = useCallback(
-    (result: {
-      tenantSlug: string;
-      companyName: string;
-      subdomain: string;
-      engagementModel: EngagementModel;
-      portalAuth?: { token: string; user: PortalRegisteredUser } | null;
-    }) => {
-      const exists = allProductions.some((p) => p.slug === result.tenantSlug);
-      if (!exists) {
-        const newTenantProfile: ProductionProfile = {
-          slug: result.tenantSlug,
-          nameEn: result.companyName,
-          nameAr: result.companyName,
-          url: `https://${result.subdomain}`,
-          sectorEn:
-            result.engagementModel === 'one_time'
-              ? 'One-Time Client Production'
-              : 'SaaS Agency Workspace',
-          sectorAr:
-            result.engagementModel === 'one_time'
-              ? 'مشروع عميل لمرة واحدة'
-              : 'منشأة عميل منصة SaaS',
-          summaryEn: `Provisioned via EEMP Self-Registration (${result.engagementModel}) on ${result.subdomain}.`,
-          summaryAr: `تمت التهيئة عبر محرك التسجيل الذاتي في EEMP على النطاق ${result.subdomain}.`,
-          defaultBudgetUsd: result.engagementModel === 'one_time' ? 1500 : 1200,
-          targetMarkets: ['MENA', 'GCC', 'Global'],
-          isCustom: true,
-        };
-        setCustomProductions((prev) => [newTenantProfile, ...prev]);
-        try {
-          saveLocalCustomProduction(newTenantProfile);
-        } catch {
-          // ignore local cache failure
-        }
+const handleChangeTenantLightLineMode = useCallback(
+  (tenantSlug: string, setting: TenantLightLineSetting) => {
+    setTenantLightLineOverrides((prev) => {
+      const next = { ...prev };
+      if (setting === 'inherit') {
+        delete next[tenantSlug];
+      } else {
+        next[tenantSlug] = setting;
       }
-      setSelectedSlug(result.tenantSlug);
-
-      if (result.portalAuth?.user && result.portalAuth?.token) {
-        handleClientAuthSuccess(result.portalAuth.user, result.portalAuth.token, true);
+      try {
+        localStorage.setItem('eemp_tenant_light_line_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
       }
+      return next;
+    });
+  },
+  []
+);
 
-      recordAuditEvent(
-        'commerce.self_registered',
-        `Self-registered ${result.companyName} (${result.engagementModel}) with subdomain ${result.subdomain} and automatic accounting entries.`
-      );
-      showBanner(
-        'success',
-        uiLang === 'ar'
-          ? `تم تفعيل ${result.companyName} على ${result.subdomain} وترحيل الفاتورة والقيود المحاسبية تلقائياً.`
-          : `${result.companyName} provisioned on ${result.subdomain} with tax invoice and balanced ledger entries.`
-      );
-    },
-    [allProductions, handleClientAuthSuccess, recordAuditEvent, showBanner, uiLang]
-  );
+// Sync optional Light-Hover & Cards Cycle Light-Line theme (EEMP + per-tenant override + tenant brand tint)
+useEffect(() => {
+  const root = document.documentElement;
+  root.dataset.lightTheme = effectiveLightLineMode;
+  try {
+    localStorage.setItem('eemp_light_line_mode_v2', eempLightLineMode);
+  } catch {
+    // ignore storage errors
+  }
 
-  const renderGlobalConciergeOverlay = () => {
-    if (workspaceView === 'concierge') return null;
-    return (
-      <div className="no-print">
-        {!conciergeDrawerOpen && (
-          <button
-            type="button"
-            data-testid="eemp-floating-ai-launcher"
-            onClick={() => setConciergeDrawerOpen(true)}
-            aria-label={
-              uiLang === 'ar'
-                ? 'فتح المساعد الذكي والصوتي'
-                : 'Open AI & Voice Concierge'
-            }
-            className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] end-4 sm:end-6 z-40 group inline-flex items-center gap-2.5 p-2.5 md:px-3.5 md:py-2.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-teal-500/40 hover:border-teal-400/80 hover:scale-[1.02] active:scale-[0.98] rounded-2xl shadow-xl transition-all duration-200 cursor-pointer"
-          >
-            <span className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md inline-flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
-              <span className="absolute -top-1 -end-1 flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border border-white dark:border-slate-950" />
-              </span>
-            </span>
-            <span className="hidden md:flex flex-col items-start text-start leading-tight">
-              <span className="block text-xs font-extrabold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                {uiLang === 'ar' ? 'المساعد الذكي والصوتي' : 'AI & Voice Concierge'}
-              </span>
-              <span className="block text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap mt-0.5">
-                {uiLang === 'ar' ? 'المعلم الذكي · دعم 24/7' : 'Teacher AI · 24/7 Care'}
-              </span>
-            </span>
-            <Headphones className="w-4 h-4 text-teal-600 dark:text-teal-400 hidden md:block opacity-80 group-hover:opacity-100" />
-          </button>
-        )}
+  const tenantBrand = workspaceView === 'home' ? null : brandsBySlug[selectedProduction.slug];
+  const primaryHex = tenantBrand?.palette?.[0]?.hex;
+  const secondaryHex = tenantBrand?.palette?.[1]?.hex;
+  if (primaryHex && /^#[0-9a-fA-F]{6}$/.test(primaryHex)) {
+    root.style.setProperty('--eemp-light-accent', primaryHex);
+  } else {
+    root.style.removeProperty('--eemp-light-accent');
+  }
+  if (secondaryHex && /^#[0-9a-fA-F]{6}$/.test(secondaryHex)) {
+    root.style.setProperty('--eemp-light-secondary', secondaryHex);
+  } else {
+    root.style.removeProperty('--eemp-light-secondary');
+  }
+}, [effectiveLightLineMode, eempLightLineMode, workspaceView, selectedProduction.slug, brandsBySlug]);
 
-        {conciergeDrawerOpen && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs">
-            <div
-              className="flex-1"
-              onClick={() => setConciergeDrawerOpen(false)}
-              aria-hidden="true"
-            />
-            <div className="w-full max-w-[460px] h-full bg-white dark:bg-slate-950 border-s border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
-              <AiConciergeHub
-                mode="drawer"
-                uiLang={uiLang}
-                currentView={workspaceView}
-                authHeaders={workspaceAuthHeaders}
-                tenantName={
-                  isIsolatedAgencyContext
-                    ? uiLang === 'ar'
-                      ? effectiveBrandSettings.brandNameAr
-                      : effectiveBrandSettings.brandNameEn
-                    : uiLang === 'ar'
-                    ? selectedProduction.nameAr
-                    : selectedProduction.nameEn
-                }
-                tenantSlug={selectedProduction.slug}
-                rootDomain={commerceSnapshot.rootDomain}
-                isVisitor={workspaceView === 'home' || !clientUser}
-                totalTenants={allProductions.length}
-                activeSubscriptions={
-                  commerceSnapshot.subscriptions.filter((s) => s.status === 'active').length
-                }
-                activeOneTimeProjects={
-                  commerceSnapshot.oneTimeProjects.filter((p) => p.status !== 'closed').length
-                }
-                onNavigateView={handleConciergeNavigate}
-                onCloseDrawer={() => setConciergeDrawerOpen(false)}
-              />
-            </div>
-          </div>
-        )}
-      </div>
-    );
+// Interactive cursor-tracking luminous border & light-line cards across EEMP & tenants (zero React re-renders)
+useEffect(() => {
+  if (effectiveLightLineMode === 'off') return;
+  const CARD_SELECTOR = [
+    '.eemp-light-card',
+    '[data-light-card="true"]',
+    'main section.border[class*="rounded-"]',
+    'main article.border[class*="rounded-"]',
+    'main div.border.rounded-xl',
+    'main div.border.rounded-2xl',
+    '[data-eemp-landing="true"] section.border[class*="rounded-"]',
+    '[data-eemp-landing="true"] article.border[class*="rounded-"]',
+    '[data-eemp-landing="true"] div.border.rounded-xl',
+    '[data-eemp-landing="true"] div.border.rounded-2xl',
+  ].join(', ');
+  let rafId: number | null = null;
+  let lastEvent: PointerEvent | null = null;
+  const onPointerMove = (e: PointerEvent) => {
+    lastEvent = e;
+    if (rafId !== null) return;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
+      const ev = lastEvent;
+      if (!ev) return;
+      const target = ev.target instanceof Element ? ev.target.closest(CARD_SELECTOR) : null;
+      if (
+        target instanceof HTMLElement &&
+        !target.classList.contains('no-light-card') &&
+        !target.classList.contains('fixed') &&
+        !target.classList.contains('absolute') &&
+        !target.classList.contains('sticky')
+      ) {
+        const rect = target.getBoundingClientRect();
+        target.style.setProperty('--eemp-mx', `${Math.round(ev.clientX - rect.left)}px`);
+        target.style.setProperty('--eemp-my', `${Math.round(ev.clientY - rect.top)}px`);
+      }
+    });
   };
+  document.addEventListener('pointermove', onPointerMove, { passive: true });
+  return () => {
+    document.removeEventListener('pointermove', onPointerMove);
+    if (rafId !== null) window.cancelAnimationFrame(rafId);
+  };
+}, [effectiveLightLineMode]);
 
-  const renderGmpQuotaBanner = () => {
-    if (!gmpQuotaExceeded) return null;
-    return (
-      <div
-        role="alert"
-        className="sticky top-0 z-50 w-full bg-amber-50 dark:bg-amber-950/95 border-b border-amber-300 dark:border-amber-800 px-4 py-2 text-xs text-amber-900 dark:text-amber-100 flex items-center justify-between gap-3 no-print"
-      >
-        <span>
-          {uiLang === 'ar'
-            ? 'تم الوصول إلى الحد اليومي لحصة مفتاح خرائط Google التجريبي. لمتابعة الاستخدام بلا قيود راجع:'
-            : 'Google Maps Platform Demo Key quota limit reached. Map or Places requests are temporarily throttled —'}{' '}
-          <a
-            href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline font-semibold text-amber-950 dark:text-amber-200 hover:opacity-80"
-          >
-            {uiLang === 'ar' ? 'دليل حل أخطاء الحصة' : 'Resolve quota exceeded errors'}
-          </a>
-        </span>
+const handleConciergeNavigate = useCallback(
+  (target: ConciergeActionTarget) => {
+    setConciergeDrawerOpen(false);
+    requestWorkspaceNavigation(target);
+  },
+  [requestWorkspaceNavigation]
+);
+
+const handleProvisionedFromCommerce = useCallback(
+  (result: {
+    tenantSlug: string;
+    companyName: string;
+    subdomain: string;
+    engagementModel: EngagementModel;
+    portalAuth?: { token: string; user: PortalRegisteredUser } | null;
+  }) => {
+    const exists = allProductions.some((p) => p.slug === result.tenantSlug);
+    if (!exists) {
+      const newTenantProfile: ProductionProfile = {
+        slug: result.tenantSlug,
+        nameEn: result.companyName,
+        nameAr: result.companyName,
+        url: `https://${result.subdomain}`,
+        sectorEn:
+          result.engagementModel === 'one_time'
+            ? 'One-Time Client Production'
+            : 'SaaS Agency Workspace',
+        sectorAr:
+          result.engagementModel === 'one_time'
+            ? 'مشروع عميل لمرة واحدة'
+            : 'منشأة عميل منصة SaaS',
+        summaryEn: `Provisioned via EEMP Self-Registration (${result.engagementModel}) on ${result.subdomain}.`,
+        summaryAr: `تمت التهيئة عبر محرك التسجيل الذاتي في EEMP على النطاق ${result.subdomain}.`,
+        defaultBudgetUsd: result.engagementModel === 'one_time' ? 1500 : 1200,
+        targetMarkets: ['MENA', 'GCC', 'Global'],
+        isCustom: true,
+      };
+      setCustomProductions((prev) => [newTenantProfile, ...prev]);
+      try {
+        saveLocalCustomProduction(newTenantProfile);
+      } catch {
+        // ignore local cache failure
+      }
+    }
+    setSelectedSlug(result.tenantSlug);
+
+    if (result.portalAuth?.user && result.portalAuth?.token) {
+      handleClientAuthSuccess(result.portalAuth.user, result.portalAuth.token, true);
+    }
+
+    recordAuditEvent(
+      'commerce.self_registered',
+      `Self-registered ${result.companyName} (${result.engagementModel}) with subdomain ${result.subdomain} and automatic accounting entries.`
+    );
+    showBanner(
+      'success',
+      uiLang === 'ar'
+        ? `تم تفعيل ${result.companyName} على ${result.subdomain} وترحيل الفاتورة والقيود المحاسبية تلقائياً.`
+        : `${result.companyName} provisioned on ${result.subdomain} with tax invoice and balanced ledger entries.`
+    );
+  },
+  [allProductions, handleClientAuthSuccess, recordAuditEvent, showBanner, uiLang]
+);
+
+const renderGlobalConciergeOverlay = () => {
+  if (workspaceView === 'concierge') return null;
+  return (
+    <div className="no-print">
+      {!conciergeDrawerOpen && (
         <button
           type="button"
-          onClick={() => setGmpQuotaExceeded(false)}
-          aria-label={t.common.close}
-          className="p-1 text-amber-800 dark:text-amber-200 hover:opacity-75 shrink-0"
+          data-testid="eemp-floating-ai-launcher"
+          onClick={() => setConciergeDrawerOpen(true)}
+          aria-label={
+            uiLang === 'ar'
+              ? 'فتح المساعد الذكي والصوتي'
+              : 'Open AI & Voice Concierge'
+          }
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] end-4 sm:end-6 z-40 group inline-flex items-center gap-2.5 p-2.5 md:px-3.5 md:py-2.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-teal-500/40 hover:border-teal-400/80 hover:scale-[1.02] active:scale-[0.98] rounded-2xl shadow-xl transition-all duration-200 cursor-pointer"
         >
-          <X className="w-3.5 h-3.5" />
+          <span className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md inline-flex items-center justify-center shrink-0">
+            <Sparkles className="w-4 h-4" />
+            <span className="absolute -top-1 -end-1 flex h-3 w-3">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border border-white dark:border-slate-950" />
+            </span>
+          </span>
+          <span className="hidden md:flex flex-col items-start text-start leading-tight">
+            <span className="block text-xs font-extrabold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              {uiLang === 'ar' ? 'المساعد الذكي والصوتي' : 'AI & Voice Concierge'}
+            </span>
+            <span className="block text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap mt-0.5">
+              {uiLang === 'ar' ? 'المعلم الذكي · دعم 24/7' : 'Teacher AI · 24/7 Care'}
+            </span>
+          </span>
+          <Headphones className="w-4 h-4 text-teal-600 dark:text-teal-400 hidden md:block opacity-80 group-hover:opacity-100" />
         </button>
-      </div>
-    );
-  };
+      )}
 
-  // STRICT CLIENT SELF-SERVICE PORTAL MODE:
-  // When authenticated as role === 'client', NEVER mount WorkspaceLauncherNav, agency stepper (مسار العمل),
-  // Apps launcher (الوحدات), Open Agency Home (فتح صفحة الوكالة), CRM directory, or agency builders.
-  if (isDirectCustomerSession && clientUser) {
-    const handleClientDeliverableDecision = (
-      deliverableId: string,
-      status: 'approved' | 'changes_requested',
-      comment?: string
-    ) => {
-      const ownDeliv = scopedPortalState.deliverables.find((d) => d.id === deliverableId);
-      if (!ownDeliv) {
-        showBanner(
-          'error',
-          uiLang === 'ar'
-            ? 'لا يمكنك تعديل مخرجات غير مرتبطة بحسابك.'
-            : 'You can only update deliverables assigned to your own account.'
-        );
-        return;
-      }
-      handleUpdatePortalState({
-        ...portalState,
-        deliverables: portalState.deliverables.map((d) =>
-          d.id === deliverableId
-            ? {
-                ...d,
-                status,
-                clientComment: comment ?? d.clientComment,
-                updatedAtMs: Date.now(),
+      {conciergeDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs">
+          <div
+            className="flex-1"
+            onClick={() => setConciergeDrawerOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="w-full max-w-[460px] h-full bg-white dark:bg-slate-950 border-s border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
+            <AiConciergeHub
+              mode="drawer"
+              uiLang={uiLang}
+              currentView={workspaceView}
+              authHeaders={workspaceAuthHeaders}
+              tenantName={
+                isIsolatedAgencyContext
+                  ? uiLang === 'ar'
+                    ? effectiveBrandSettings.brandNameAr
+                    : effectiveBrandSettings.brandNameEn
+                  : uiLang === 'ar'
+                    ? selectedProduction.nameAr
+                    : selectedProduction.nameEn
               }
-            : d
-        ),
-      });
+              tenantSlug={selectedProduction.slug}
+              rootDomain={commerceSnapshot.rootDomain}
+              isVisitor={workspaceView === 'home' || !clientUser}
+              totalTenants={allProductions.length}
+              activeSubscriptions={
+                commerceSnapshot.subscriptions.filter((s) => s.status === 'active').length
+              }
+              activeOneTimeProjects={
+                commerceSnapshot.oneTimeProjects.filter((p) => p.status !== 'closed').length
+              }
+              onNavigateView={handleConciergeNavigate}
+              onCloseDrawer={() => setConciergeDrawerOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const renderGmpQuotaBanner = () => {
+  if (!gmpQuotaExceeded) return null;
+  return (
+    <div
+      role="alert"
+      className="sticky top-0 z-50 w-full bg-amber-50 dark:bg-amber-950/95 border-b border-amber-300 dark:border-amber-800 px-4 py-2 text-xs text-amber-900 dark:text-amber-100 flex items-center justify-between gap-3 no-print"
+    >
+      <span>
+        {uiLang === 'ar'
+          ? 'تم الوصول إلى الحد اليومي لحصة مفتاح خرائط Google التجريبي. لمتابعة الاستخدام بلا قيود راجع:'
+          : 'Google Maps Platform Demo Key quota limit reached. Map or Places requests are temporarily throttled —'}{' '}
+        <a
+          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-semibold text-amber-950 dark:text-amber-200 hover:opacity-80"
+        >
+          {uiLang === 'ar' ? 'دليل حل أخطاء الحصة' : 'Resolve quota exceeded errors'}
+        </a>
+      </span>
+      <button
+        type="button"
+        onClick={() => setGmpQuotaExceeded(false)}
+        aria-label={t.common.close}
+        className="p-1 text-amber-800 dark:text-amber-200 hover:opacity-75 shrink-0"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+};
+
+// STRICT CLIENT SELF-SERVICE PORTAL MODE:
+// When authenticated as role === 'client', NEVER mount WorkspaceLauncherNav, agency stepper (مسار العمل),
+// Apps launcher (الوحدات), Open Agency Home (فتح صفحة الوكالة), CRM directory, or agency builders.
+if (isDirectCustomerSession && clientUser) {
+  const handleClientDeliverableDecision = (
+    deliverableId: string,
+    status: 'approved' | 'changes_requested',
+    comment?: string
+  ) => {
+    const ownDeliv = scopedPortalState.deliverables.find((d) => d.id === deliverableId);
+    if (!ownDeliv) {
       showBanner(
-        'success',
-        status === 'approved'
-          ? uiLang === 'ar'
-            ? 'تم اعتماد المخرج بنجاح.'
-            : 'Deliverable approved.'
-          : uiLang === 'ar'
+        'error',
+        uiLang === 'ar'
+          ? 'لا يمكنك تعديل مخرجات غير مرتبطة بحسابك.'
+          : 'You can only update deliverables assigned to your own account.'
+      );
+      return;
+    }
+    handleUpdatePortalState({
+      ...portalState,
+      deliverables: portalState.deliverables.map((d) =>
+        d.id === deliverableId
+          ? {
+            ...d,
+            status,
+            clientComment: comment ?? d.clientComment,
+            updatedAtMs: Date.now(),
+          }
+          : d
+      ),
+    });
+    showBanner(
+      'success',
+      status === 'approved'
+        ? uiLang === 'ar'
+          ? 'تم اعتماد المخرج بنجاح.'
+          : 'Deliverable approved.'
+        : uiLang === 'ar'
           ? 'تم إرسال طلب التعديل إلى الوكالة.'
           : 'Revision request submitted.'
-      );
-    };
-
-    return (
-      <div
-        data-eemp-client-portal-lock="true"
-        className="relative min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
-      >
-        <EempAuroraBackdrop
-          surfaceTheme={surfaceTheme}
-          auroraPalette={auroraPalette}
-          auroraMotion={auroraMotion}
-          glassEnabled={glassEnabled}
-        />
-        <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 no-print">
-          <div className="max-w-[1200px] mx-auto h-full flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <EempBrandMark brand={effectiveBrandSettings} uiLang={uiLang} size="sm" showTagline={false} />
-              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">
-                /
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-full border bg-teal-50/90 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/80 truncate">
-                <Lock className="w-3 h-3 shrink-0 opacity-80" />
-                <span className="truncate">
-                  {uiLang === 'ar' ? 'بوابة العميل الذاتية' : 'Client Self-Service Portal'}
-                </span>
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {clientUser && clientToken && (
-                <NotificationBell
-                  lang={uiLang === 'ar' ? 'ar' : 'en'}
-                  tenantSlug={clientUser.tenantSlug}
-                  headers={{ Authorization: `Bearer ${clientToken}`, 'X-Tenant-Auth-Slug': clientUser.tenantSlug }}
-                  onOpenNotification={(n) => {
-                    const sp = (() => {
-                      try {
-                        return new URL(n.deepLink).searchParams;
-                      } catch {
-                        return new URLSearchParams();
-                      }
-                    })();
-                    window.dispatchEvent(
-                      new CustomEvent('eemp:portal-deeplink', {
-                        detail: {
-                          tab: sp.get('tab') || (n.refType === 'invoice' ? 'invoices' : n.refType === 'deliverable' ? 'deliverables' : 'rfp'),
-                          thread: n.threadId || sp.get('thread') || '',
-                          request: sp.get('request') || (n.refType === 'rfp' ? n.refId : ''),
-                        },
-                      })
-                    );
-                  }}
-                />
-              )}
-              <button
-                type="button"
-                onClick={() => setUiLang(uiLang === 'ar' ? 'en' : 'ar')}
-                aria-label={uiLang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
-              >
-                <Languages className="w-3.5 h-3.5" />
-                <span>{uiLang === 'ar' ? 'EN' : 'عربي'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCycleNextGenTheme}
-                aria-label={uiLang === 'ar' ? 'تبديل المظهر' : 'Toggle theme'}
-                className="inline-flex items-center justify-center p-2 text-slate-700 dark:text-slate-100 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
-              >
-                {surfaceTheme === 'light' ? (
-                  <Sun className="w-3.5 h-3.5 text-teal-700" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5 text-teal-400" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleClientLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 rounded-lg transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{uiLang === 'ar' ? 'خروج' : 'Sign Out'}</span>
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <ErrorBoundary onReset={resetTransientWorkspaceState}>
-          <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-6 pb-16 max-w-[1200px] w-full mx-auto space-y-6">
-            {bannerMessage && (
-              <div
-                role="status"
-                className={`flex items-start justify-between gap-3 px-4 py-3 text-sm rounded-lg border no-print ${
-                  bannerMessage.type === 'error'
-                    ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
-                    : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
-                }`}
-              >
-                <div className="flex items-start gap-2.5">
-                  {bannerMessage.type === 'error' ? (
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-                  )}
-                  <span dir="auto">{bannerMessage.text}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setBannerMessage(null)}
-                  aria-label={t.common.close}
-                  className="text-current opacity-60 hover:opacity-100"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            <ClientPortalAccess
-              brandSettings={effectiveBrandSettings}
-              productions={accessibleProductions}
-              portalState={scopedPortalState}
-              locations={[]}
-              activeTenant={selectedProduction}
-              isTenantScopedContext={true}
-              clientUser={clientUser}
-              clientToken={clientToken}
-              uiLang={uiLang}
-              onChangeUiLang={setUiLang}
-              onAuthSuccess={handleClientAuthSuccess}
-              onUserUpdated={(updatedUser, nextToken) => {
-                setClientUser(updatedUser);
-                if (nextToken) setClientToken(nextToken);
-              }}
-              onLogout={handleClientLogout}
-              onGoogleSignIn={handleSignIn}
-              onOpenHome={() => requestWorkspaceNavigation('clientAuth')}
-              onOpenSalesPortal={() => requestWorkspaceNavigation('clientAuth')}
-              onOpenClientPaymentModal={() => {
-                setBillingGateMessage(null);
-                setBillingModalInitialTab('client_invoices');
-                setBillingModalOpen(true);
-              }}
-              onUpdateDeliverableStatus={handleClientDeliverableDecision}
-              onNotify={showBanner}
-            />
-          </main>
-        </ErrorBoundary>
-
-        <BillingPaymentModal
-          isOpen={billingModalOpen}
-          tenantSlug={selectedProduction.slug}
-          tenantName={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
-          authHeaders={workspaceAuthHeaders}
-          clientUser={clientUser}
-          isSuperAdmin={false}
-          uiLang={uiLang}
-          initialTab="client_invoices"
-          gateMessage={billingGateMessage}
-          onClose={() => {
-            setBillingModalOpen(false);
-            setBillingGateMessage(null);
-            setBillingModalInitialTab(undefined);
-          }}
-          onNotify={showBanner}
-        />
-
-        <BrandedFeedbackOverlay
-          state={brandedFeedback}
-          uiLang={uiLang}
-          onDismiss={() => setBrandedFeedback(null)}
-        />
-      </div>
     );
-  }
-
-  if (authHydrating) {
-    return (
-      <div className="relative min-h-screen flex items-center justify-center bg-[#0e0d0b] text-white">
-        <EempAuroraBackdrop
-          surfaceTheme={surfaceTheme}
-          auroraPalette={auroraPalette}
-          auroraMotion={auroraMotion}
-          glassEnabled={glassEnabled}
-        />
-        <div className="relative z-10 flex flex-col items-center gap-3 px-6 py-5 rounded-2xl border border-white/10 bg-black/40 backdrop-blur-md">
-          <div className="h-7 w-7 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
-          <p className="text-xs font-medium tracking-wide text-slate-200">
-            {uiLang === 'ar' ? 'جاري استعادة جلسة مساحة العمل…' : 'Restoring workspace session…'}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (workspaceView === 'home') {
-    return (
-      <>
-        <EempAuroraBackdrop
-          surfaceTheme={surfaceTheme}
-          auroraPalette={auroraPalette}
-          auroraMotion={auroraMotion}
-          glassEnabled={glassEnabled}
-        />
-        {renderGmpQuotaBanner()}
-        <StudioHomeLanding
-          studioName={studioBrandLabel}
-          brandSettings={activeBrandSettings}
-          clientUser={clientUser}
-          isAuthenticated={isWorkspaceAuthenticated}
-          config={adminSettings.landingPageConfig || DEFAULT_LANDING_CONFIG}
-          defaultCurrency={adminSettings.defaultCurrency}
-          productions={allProductions}
-          brandsBySlug={brandsBySlug}
-          mediaPackagesBySlug={mediaPackagesBySlug}
-          savedGraphics={isWorkspaceAuthenticated ? savedGraphics : []}
-          locations={dealsSnapshot.locations}
-          surfaceTheme={surfaceTheme}
-          auroraPalette={auroraPalette}
-          onCycleSurfaceTheme={handleCycleNextGenTheme}
-          savedPlansCount={savedPlans.length}
-          clientsCount={portalState.clients.length}
-          uiLang={uiLang}
-          onChangeUiLang={setUiLang}
-          onEnterWorkspace={(targetView) => {
-            if (targetView === 'clientAuth') {
-              setPortalInitialTab('login');
-              setIsTenantPortalScoped(false);
-            }
-            requestWorkspaceNavigation(targetView);
-          }}
-          onOpenTenantHome={(prod) => {
-            requestWorkspaceNavigation('tenantHome', { tenantSlug: prod.slug });
-          }}
-          onOpenRegisterTenant={() => {
-            setPortalInitialTab('register_tenant');
-            setIsTenantPortalScoped(false);
-            requestWorkspaceNavigation('clientAuth');
-          }}
-          onOpenSelfRegister={(model) => {
-            setCommerceInitialModel(model);
-            requestWorkspaceNavigation('commerce');
-          }}
-          onOpenAiConcierge={() => setConciergeDrawerOpen(true)}
-          onOpenGraphicWithSeed={(seed) => {
-            requestWorkspaceNavigation('graphics', { graphicSeed: seed });
-          }}
-          onOpenProduction={(prod, targetView) => {
-            requestWorkspaceNavigation(targetView, { tenantSlug: prod.slug });
-          }}
-          onSubmitSalesInquiry={handleSubmitSalesInquiry}
-        />
-        {isSuperAdmin && (
-          <AddProductionModal
-            isOpen={addModalOpen}
-            isSaving={isSaving}
-            onClose={() => setAddModalOpen(false)}
-            onAdd={handleAddProduction}
-          />
-        )}
-        <UserProfileDrawer
-        open={profileDrawerOpen}
-        onClose={() => setProfileDrawerOpen(false)}
-        initialTab={profileDrawerInitialTab}
-        uiLang={uiLang}
-        isSuperAdmin={isSuperAdmin}
-        isSessionActive={isSessionActive}
-        authLoading={authLoading}
-        selectedProduction={selectedProduction}
-        activeAdminProfile={activeAdminProfile}
-        clientUser={clientUser}
-        platformUserLabel={user?.displayName || user?.email || null}
-        platformUserEmail={user?.email || null}
-        authHeaders={workspaceAuthHeaders}
-        surfaceTheme={surfaceTheme}
-        accentTheme={accentTheme}
-        accentOptions={ACCENT_THEMES}
-        onChangeUiLang={setUiLang}
-        onChangeSurfaceTheme={setSurfaceTheme}
-        onChangeAccentTheme={setAccentTheme}
-        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-        onBrandUpdated={(saved) => {
-          setLiveAgencyBrand(saved);
-          refreshRegisteredTenants();
-        }}
-        onNotify={showBanner}
-      />
-
-      {renderGlobalConciergeOverlay()}
-        <BrandedFeedbackOverlay
-          state={brandedFeedback}
-          uiLang={uiLang}
-          onDismiss={() => setBrandedFeedback(null)}
-        />
-      </>
-    );
-  }
-
-  if (workspaceView === 'tenantHome') {
-    return (
-      <>
-        {renderGmpQuotaBanner()}
-        <TenantHomeLanding
-          tenant={selectedProduction}
-          allTenants={allProductions}
-          tenantBrand={brandsBySlug[selectedProduction.slug]}
-          brandSettings={effectiveBrandSettings}
-          savedGraphics={
-            isWorkspaceAuthenticated
-              ? savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)
-              : []
-          }
-          locations={dealsSnapshot.locations.filter((l) =>
-            selectedProduction.slug === 'eemp'
-              ? l.tenantSlug === 'eemp' || l.tenantSlug === '_platform'
-              : l.tenantSlug === selectedProduction.slug
-          )}
-          defaultCurrency={adminSettings.defaultCurrency}
-          surfaceTheme={surfaceTheme}
-          isAuthenticated={isWorkspaceAuthenticated}
-          isSuperAdmin={isSuperAdmin}
-          uiLang={uiLang}
-          onChangeUiLang={setUiLang}
-          onToggleSurfaceTheme={handleCycleNextGenTheme}
-          onSwitchTenant={(prod) => {
-            requestWorkspaceNavigation('tenantHome', { tenantSlug: prod.slug });
-          }}
-          onBackToEempHome={() => requestWorkspaceNavigation('home')}
-          onOpenClientPortal={() => {
-            setPortalInitialTab('login');
-            setIsTenantPortalScoped(true);
-            requestWorkspaceNavigation('clientAuth', { tenantSlug: selectedProduction.slug });
-          }}
-          onOpenTenantWorkspace={() =>
-            requestWorkspaceNavigation('e2ePlatform', { tenantSlug: selectedProduction.slug })
-          }
-        />
-        <UserProfileDrawer
-        open={profileDrawerOpen}
-        onClose={() => setProfileDrawerOpen(false)}
-        initialTab={profileDrawerInitialTab}
-        uiLang={uiLang}
-        isSuperAdmin={isSuperAdmin}
-        isSessionActive={isSessionActive}
-        authLoading={authLoading}
-        selectedProduction={selectedProduction}
-        activeAdminProfile={activeAdminProfile}
-        clientUser={clientUser}
-        platformUserLabel={user?.displayName || user?.email || null}
-        platformUserEmail={user?.email || null}
-        authHeaders={workspaceAuthHeaders}
-        surfaceTheme={surfaceTheme}
-        accentTheme={accentTheme}
-        accentOptions={ACCENT_THEMES}
-        onChangeUiLang={setUiLang}
-        onChangeSurfaceTheme={setSurfaceTheme}
-        onChangeAccentTheme={setAccentTheme}
-        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-        onBrandUpdated={(saved) => {
-          setLiveAgencyBrand(saved);
-          refreshRegisteredTenants();
-        }}
-        onNotify={showBanner}
-      />
-
-      {renderGlobalConciergeOverlay()}
-        <BrandedFeedbackOverlay
-          state={brandedFeedback}
-          uiLang={uiLang}
-          onDismiss={() => setBrandedFeedback(null)}
-        />
-      </>
-    );
-  }
-
-  // STRICT AUTH GATE: Never mount WorkspaceLauncherNav or any internal control panel before valid login
-  if (!isWorkspaceAuthenticated || (workspaceView === 'clientAuth' && !clientUser)) {
-    const currentPathname = typeof window !== 'undefined' ? window.location.pathname : '/';
-    const isAdminRoutePath = currentPathname === '/admin' || currentPathname.startsWith('/admin/');
-    const hostLower = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
-    const isPlatformAdminHost =
-      hostLower === 'marketing-ye.online' ||
-      hostLower === 'www.marketing-ye.online' ||
-      hostLower === 'eemp.marketing-ye.online' ||
-      hostLower === 'localhost' ||
-      hostLower === '127.0.0.1';
-
-    if (isAdminRoutePath && isPlatformAdminHost && !isSuperAdmin) {
-      return (
-        <>
-          <EempAuroraBackdrop
-            surfaceTheme={surfaceTheme}
-            auroraPalette={auroraPalette}
-            auroraMotion={auroraMotion}
-            glassEnabled={glassEnabled}
-          />
-          <PlatformLoginModal inline />
-        </>
-      );
-    }
-
-    const requestedTenantProfile = pendingAuthTarget?.tenantSlug
-      ? allProductions.find((p) => p.slug === pendingAuthTarget.tenantSlug)
-      : null;
-    const authGateNotice = isUnauthorizedPlatformUser
-      ? {
-          unauthorizedEmail: user?.email || '',
-        }
-      : pendingAuthTarget
-      ? {
-          requestedView: pendingAuthTarget.view,
-          requestedTenantName: requestedTenantProfile
-            ? uiLang === 'ar'
-              ? requestedTenantProfile.nameAr
-              : requestedTenantProfile.nameEn
-            : undefined,
-        }
-      : null;
-
-    return (
-      <>
-        <EempAuroraBackdrop
-          surfaceTheme={surfaceTheme}
-          auroraPalette={auroraPalette}
-          auroraMotion={auroraMotion}
-          glassEnabled={glassEnabled}
-        />
-        {renderGmpQuotaBanner()}
-        <ClientPortalAccess
-          brandSettings={effectiveBrandSettings}
-          productions={allProductions}
-          portalState={
-            isTenantPortalScoped || isIsolatedAgencyContext
-              ? scopedPortalState
-              : portalState
-          }
-          locations={dealsSnapshot.locations.filter((l) =>
-            isTenantPortalScoped ? l.tenantSlug === selectedProduction.slug : true
-          )}
-          activeTenant={selectedProduction}
-          isTenantScopedContext={isTenantPortalScoped}
-          initialAuthTab={portalInitialTab}
-          clientUser={clientUser}
-          clientToken={clientToken}
-          uiLang={uiLang}
-          authGateNotice={authGateNotice}
-          googleAuthError={googleAuthError}
-          authLoading={authLoading}
-          onClearGoogleAuthError={() => setGoogleAuthError(null)}
-          onSignOutGoogle={handleSignOut}
-          onChangeUiLang={setUiLang}
-          onAuthSuccess={handleClientAuthSuccess}
-          onTenantRegistered={handleTenantRegistered}
-          onUserUpdated={(updatedUser, nextToken) => {
-            setClientUser(updatedUser);
-            if (nextToken) setClientToken(nextToken);
-          }}
-          onLogout={handleClientLogout}
-          onGoogleSignIn={handleSignIn}
-          onOpenHome={() =>
-            isTenantPortalScoped
-              ? requestWorkspaceNavigation('tenantHome', { tenantSlug: selectedProduction.slug })
-              : requestWorkspaceNavigation('home')
-          }
-          onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
-          onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
-          onNotify={showBanner}
-        />
-      </>
-    );
-  }
+  };
 
   return (
     <div
-      data-eemp-shell="true"
+      data-eemp-client-portal-lock="true"
       className="relative min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
     >
       <EempAuroraBackdrop
@@ -4596,228 +4134,89 @@ export default function App() {
         auroraMotion={auroraMotion}
         glassEnabled={glassEnabled}
       />
-      {renderGmpQuotaBanner()}
+      <header className="sticky top-0 z-30 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 no-print">
+        <div className="max-w-[1200px] mx-auto h-full flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <EempBrandMark brand={effectiveBrandSettings} uiLang={uiLang} size="sm" showTagline={false} />
+            <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">
+              /
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-full border bg-teal-50/90 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/80 truncate">
+              <Lock className="w-3 h-3 shrink-0 opacity-80" />
+              <span className="truncate">
+                {uiLang === 'ar' ? 'بوابة العميل الذاتية' : 'Client Self-Service Portal'}
+              </span>
+            </span>
+          </div>
 
-      {/* Clean Modern Beam-Free 3-Zone Top Bar + Click-to-Open Studio Apps Mega-Menu */}
-      <WorkspaceLauncherNav
-        workspaceView={workspaceView}
-        uiLang={uiLang}
-        t={t}
-        brandSettings={effectiveBrandSettings}
-        productions={accessibleProductions}
-        selectedProduction={selectedProduction}
-        brandsBySlug={brandsBySlug}
-        surfaceTheme={surfaceTheme}
-        accentTheme={accentTheme}
-        accentOptions={ACCENT_THEMES}
-        glassEnabled={glassEnabled}
-        glassOpacity={glassOpacity}
-        auroraPalette={auroraPalette}
-        auroraMotion={auroraMotion}
-        eempLightLineMode={eempLightLineMode}
-        activeTenantLightLineSetting={activeTenantLightLineSetting}
-        effectiveLightLineMode={effectiveLightLineMode}
-        isSessionActive={isSessionActive}
-        canSwitchTenants={canSwitchTenants}
-        isSuperAdmin={isSuperAdmin}
-        authLoading={authLoading}
-        isGenerating={isGenerating}
-        activeAdminProfile={activeAdminProfile}
-        clientUser={clientUser}
-        platformUserLabel={user?.displayName || user?.email || null}
-        onSelectView={(nextView) => requestWorkspaceNavigation(nextView)}
-        onSelectProduction={handleSelectProduction}
-        onAddProduction={() => {
-          if (isSuperAdmin) setAddModalOpen(true);
-        }}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onChangeUiLang={setUiLang}
-        onChangeSurfaceTheme={setSurfaceTheme}
-        onChangeAccentTheme={setAccentTheme}
-        onChangeGlassEnabled={setGlassEnabled}
-        onChangeGlassOpacity={setGlassOpacity}
-        onChangeAuroraPalette={setAuroraPalette}
-        onChangeAuroraMotion={setAuroraMotion}
-        onCycleNextGenTheme={handleCycleNextGenTheme}
-        onChangeEempLightLineMode={setEempLightLineMode}
-        onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-        onOpenProfileDrawer={() => {
-          setProfileDrawerInitialTab('identity');
-          setProfileDrawerOpen(true);
-        }}
-        onOpenBrandControlPanel={() => {
-          setProfileDrawerInitialTab('brand');
-          setProfileDrawerOpen(true);
-        }}
-        onOpenAiAssistant={() => setConciergeDrawerOpen(true)}
-        notificationSlot={
-          isWorkspaceAuthenticated && Object.keys(workspaceAuthHeaders).length > 0 ? (
-            <NotificationBell
-              lang={uiLang === 'ar' ? 'ar' : 'en'}
-              tenantSlug={selectedProduction.slug}
-              headers={workspaceAuthHeaders}
-              onOpenNotification={(n) => {
-                setCommsFocus({ threadId: n.threadId, customerId: n.customerId, nonce: Date.now() });
-                requestWorkspaceNavigation('proposalsHub');
-              }}
-            />
-          ) : null
-        }
-        onPrimaryAction={
-          workspaceView === 'studio'
-            ? handleGeneratePlan
-            : workspaceView === 'graphics' && isSuperAdmin
-            ? () => setAddModalOpen(true)
-            : () => requestWorkspaceNavigation('templatesHub')
-        }
-      />
-
-      {/* Full-Width Modern Workspace Viewport (Zero Side or Top Stacked Beams, Safe-Area Bottom Clearance for Floating AI) */}
-      <ErrorBoundary onReset={resetTransientWorkspaceState}>
-      <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-6 pb-28 sm:pb-32 max-w-[1400px] w-full mx-auto space-y-6">
-          {/* Self-Guiding 4-Step Workflow Progress Bar */}
-          {!guidedBarDismissed && (
-            <div className="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-bold text-slate-900 dark:text-slate-100">
-                  {uiLang === 'ar'
-                    ? `مسار العمل · ${selectedProduction.slug}:`
-                    : `Guided Workflow · ${selectedProduction.slug}:`}
-                </span>
-                {(
-                  [
-                    {
-                      step: '1',
-                      view: 'brand' as WorkspaceViewId,
-                      en: 'Brand Kit & Setup',
-                      ar: '1. الهوية البصرية',
-                      done: Boolean(brandsBySlug[selectedProduction.slug]),
-                    },
-                    {
-                      step: '2',
-                      view: 'studio' as WorkspaceViewId,
-                      en: 'Marketing Plan',
-                      ar: '2. الخطة التسويقية',
-                      done: savedPlans.some((p) => p.productionSlug === selectedProduction.slug) || Boolean(activePlan),
-                    },
-                    {
-                      step: '3',
-                      view: 'graphics' as WorkspaceViewId,
-                      en: 'Creatives, Media & Ads',
-                      ar: '3. الجرافيك والميديا والإعلانات',
-                      done: savedGraphics.some((g) => g.tenantSlug === selectedProduction.slug),
-                    },
-                    {
-                      step: '4',
-                      view: 'portal' as WorkspaceViewId,
-                      en: 'Client Portal & Home',
-                      ar: '4. بوابة العملاء والصفحة الرئيسية',
-                      done: portalState.clients.some((c) => c.tenantSlug === selectedProduction.slug),
-                    },
-                  ] as const
-                ).map((item) => {
-                  const isActive = workspaceView === item.view;
-                  return (
-                    <button
-                      key={item.step}
-                      type="button"
-                      onClick={() => requestWorkspaceNavigation(item.view, { tenantSlug: selectedProduction.slug })}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors ${
-                        isActive
-                          ? 'bg-teal-700 text-white border-teal-700 font-semibold'
-                          : item.done
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                          : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-600'
-                      }`}
-                    >
-                      <span className="font-mono-tabular font-bold">{item.done ? '✓' : item.step}</span>
-                      <span>{uiLang === 'ar' ? item.ar : item.en}</span>
-                    </button>
-                  );
-                })}
-                {!isDirectCustomerSession && (
-                  <button
-                    type="button"
-                    onClick={() => setOnboardingWizardOpen(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:border-teal-500 font-semibold"
-                  >
-                    <span>{uiLang === 'ar' ? 'معالج التهيئة (6 خطوات)' : '6-Step Setup Wizard'}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBillingGateMessage(null);
-                    setBillingModalInitialTab(isDirectCustomerSession ? 'client_invoices' : 'credits');
-                    setBillingModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:border-indigo-500 font-semibold"
-                >
-                  <span>
-                    {isDirectCustomerSession
-                      ? uiLang === 'ar'
-                        ? 'دفع الفواتير والإيصالات'
-                        : 'Invoice Payments'
-                      : uiLang === 'ar'
-                      ? 'الرصيد والفوترة و PAYG'
-                      : 'AI Credits, Billing & PAYG'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => requestWorkspaceNavigation('tenantHome', { tenantSlug: selectedProduction.slug })}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:border-amber-500 font-medium"
-                >
-                  <span>{uiLang === 'ar' ? 'فتح صفحة الوكالة' : 'Open Agency Home'}</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGuidedBarDismissed(true)}
-                aria-label="Dismiss workflow guide"
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Client context switcher: operator tools serve the tenant's clients (or the agency itself, explicitly) */}
-          {clientsEnabled &&
-            ['studio', 'brand', 'graphics', 'media', 'campaigns', 'funnel', 'templatesHub'].includes(workspaceView) && (
-              <ClientSwitcherBar
+          <div className="flex items-center gap-1.5 shrink-0">
+            {clientUser && clientToken && (
+              <NotificationBell
                 lang={uiLang === 'ar' ? 'ar' : 'en'}
-                tenantSlug={selectedProduction.slug}
-                headers={workspaceAuthHeaders}
-                clients={workspaceClients}
-                loaded={workspaceClientsLoaded}
-                activeClientId={activeClientId}
-                adHocClient={adHocClient}
-                defaultMarkets={selectedProduction.targetMarkets}
-                defaultBudget={selectedProduction.defaultBudgetUsd}
-                onSelect={setActiveClientId}
-                onClientsChanged={reloadWorkspaceClients}
-                onRunAdHoc={(c) => {
-                  setAdHocClient(c);
-                  setActiveClientId(ADHOC_ID);
+                tenantSlug={clientUser.tenantSlug}
+                headers={{ Authorization: `Bearer ${clientToken}`, 'X-Tenant-Auth-Slug': clientUser.tenantSlug }}
+                onOpenNotification={(n) => {
+                  const sp = (() => {
+                    try {
+                      return new URL(n.deepLink).searchParams;
+                    } catch {
+                      return new URLSearchParams();
+                    }
+                  })();
+                  window.dispatchEvent(
+                    new CustomEvent('eemp:portal-deeplink', {
+                      detail: {
+                        tab: sp.get('tab') || (n.refType === 'invoice' ? 'invoices' : n.refType === 'deliverable' ? 'deliverables' : 'rfp'),
+                        thread: n.threadId || sp.get('thread') || '',
+                        request: sp.get('request') || (n.refType === 'rfp' ? n.refId : ''),
+                      },
+                    })
+                  );
                 }}
-                onSavedClient={(c) => setActiveClientId(c.customerId)}
-                onBillingRequired={openBillingGateModal}
-                onNotify={(t, m) => showBanner(t, m)}
               />
             )}
+            <button
+              type="button"
+              onClick={() => setUiLang(uiLang === 'ar' ? 'en' : 'ar')}
+              aria-label={uiLang === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              <span>{uiLang === 'ar' ? 'EN' : 'عربي'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCycleNextGenTheme}
+              aria-label={uiLang === 'ar' ? 'تبديل المظهر' : 'Toggle theme'}
+              className="inline-flex items-center justify-center p-2 text-slate-700 dark:text-slate-100 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+            >
+              {surfaceTheme === 'light' ? (
+                <Sun className="w-3.5 h-3.5 text-teal-700" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-teal-400" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleClientLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 rounded-lg transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{uiLang === 'ar' ? 'خروج' : 'Sign Out'}</span>
+            </button>
+          </div>
+        </div>
+      </header>
 
-          {/* Status Notification Banner */}
+      <ErrorBoundary onReset={resetTransientWorkspaceState}>
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-6 pb-16 max-w-[1200px] w-full mx-auto space-y-6">
           {bannerMessage && (
             <div
               role="status"
-              className={`flex items-start justify-between gap-3 px-4 py-3 text-sm rounded-lg border no-print ${
-                bannerMessage.type === 'error'
+              className={`flex items-start justify-between gap-3 px-4 py-3 text-sm rounded-lg border no-print ${bannerMessage.type === 'error'
                   ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
                   : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
-              }`}
+                }`}
             >
               <div className="flex items-start gap-2.5">
                 {bannerMessage.type === 'error' ? (
@@ -4825,7 +4224,7 @@ export default function App() {
                 ) : (
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
                 )}
-                <span>{bannerMessage.text}</span>
+                <span dir="auto">{bannerMessage.text}</span>
               </div>
               <button
                 type="button"
@@ -4838,258 +4237,867 @@ export default function App() {
             </div>
           )}
 
-          {/* Prepaid AI-API Payment & Credit Gate for Registered <slug> Agency Workspaces */}
-          {!isSuperAdmin &&
-            !isDirectCustomerSession &&
-            selectedProduction.slug &&
-            selectedProduction.slug !== 'eemp' &&
-            ['studio', 'graphics', 'media', 'campaigns', 'e2ePlatform', 'commerce', 'brand'].includes(
-              workspaceView
-            ) && (
-              <WorkspaceAiBillingGate
-                workspaceSlug={selectedProduction.slug}
-                workspaceLabel={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
-                uiLang={uiLang}
-                authHeaders={workspaceAuthHeaders}
-                compactWhenUnlocked={workspaceView !== 'commerce'}
-                onOpenBillingModal={() => {
+          <ClientPortalAccess
+            brandSettings={effectiveBrandSettings}
+            productions={accessibleProductions}
+            portalState={scopedPortalState}
+            locations={[]}
+            activeTenant={selectedProduction}
+            isTenantScopedContext={true}
+            clientUser={clientUser}
+            clientToken={clientToken}
+            uiLang={uiLang}
+            onChangeUiLang={setUiLang}
+            onAuthSuccess={handleClientAuthSuccess}
+            onUserUpdated={(updatedUser, nextToken) => {
+              setClientUser(updatedUser);
+              if (nextToken) setClientToken(nextToken);
+            }}
+            onLogout={handleClientLogout}
+            onGoogleSignIn={handleSignIn}
+            onOpenHome={() => requestWorkspaceNavigation('clientAuth')}
+            onOpenSalesPortal={() => requestWorkspaceNavigation('clientAuth')}
+            onOpenClientPaymentModal={() => {
+              setBillingGateMessage(null);
+              setBillingModalInitialTab('client_invoices');
+              setBillingModalOpen(true);
+            }}
+            onUpdateDeliverableStatus={handleClientDeliverableDecision}
+            onNotify={showBanner}
+          />
+        </main>
+      </ErrorBoundary>
+
+      <BillingPaymentModal
+        isOpen={billingModalOpen}
+        tenantSlug={selectedProduction.slug}
+        tenantName={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
+        authHeaders={workspaceAuthHeaders}
+        clientUser={clientUser}
+        isSuperAdmin={false}
+        uiLang={uiLang}
+        initialTab="client_invoices"
+        gateMessage={billingGateMessage}
+        onClose={() => {
+          setBillingModalOpen(false);
+          setBillingGateMessage(null);
+          setBillingModalInitialTab(undefined);
+        }}
+        onNotify={showBanner}
+      />
+
+      <BrandedFeedbackOverlay
+        state={brandedFeedback}
+        uiLang={uiLang}
+        onDismiss={() => setBrandedFeedback(null)}
+      />
+    </div>
+  );
+}
+
+if (authHydrating) {
+  return (
+    <div className="relative min-h-screen flex items-center justify-center bg-[#0e0d0b] text-white">
+      <EempAuroraBackdrop
+        surfaceTheme={surfaceTheme}
+        auroraPalette={auroraPalette}
+        auroraMotion={auroraMotion}
+        glassEnabled={glassEnabled}
+      />
+      <div className="relative z-10 flex flex-col items-center gap-3 px-6 py-5 rounded-2xl border border-white/10 bg-black/40 backdrop-blur-md">
+        <div className="h-7 w-7 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
+        <p className="text-xs font-medium tracking-wide text-slate-200">
+          {uiLang === 'ar' ? 'جاري استعادة جلسة مساحة العمل…' : 'Restoring workspace session…'}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+if (workspaceView === 'home') {
+  return (
+    <>
+      <EempAuroraBackdrop
+        surfaceTheme={surfaceTheme}
+        auroraPalette={auroraPalette}
+        auroraMotion={auroraMotion}
+        glassEnabled={glassEnabled}
+      />
+      {renderGmpQuotaBanner()}
+      <StudioHomeLanding
+        studioName={studioBrandLabel}
+        brandSettings={activeBrandSettings}
+        clientUser={clientUser}
+        isAuthenticated={isWorkspaceAuthenticated}
+        config={adminSettings.landingPageConfig || DEFAULT_LANDING_CONFIG}
+        defaultCurrency={adminSettings.defaultCurrency}
+        productions={allProductions}
+        brandsBySlug={brandsBySlug}
+        mediaPackagesBySlug={mediaPackagesBySlug}
+        savedGraphics={isWorkspaceAuthenticated ? savedGraphics : []}
+        locations={dealsSnapshot.locations}
+        surfaceTheme={surfaceTheme}
+        auroraPalette={auroraPalette}
+        onCycleSurfaceTheme={handleCycleNextGenTheme}
+        savedPlansCount={savedPlans.length}
+        clientsCount={portalState.clients.length}
+        uiLang={uiLang}
+        onChangeUiLang={setUiLang}
+        onEnterWorkspace={(targetView) => {
+          if (targetView === 'clientAuth') {
+            setPortalInitialTab('login');
+            setIsTenantPortalScoped(false);
+          }
+          requestWorkspaceNavigation(targetView);
+        }}
+        onOpenTenantHome={(prod) => {
+          requestWorkspaceNavigation('tenantHome', { tenantSlug: prod.slug });
+        }}
+        onOpenRegisterTenant={() => {
+          setPortalInitialTab('register_tenant');
+          setIsTenantPortalScoped(false);
+          requestWorkspaceNavigation('clientAuth');
+        }}
+        onOpenSelfRegister={(model) => {
+          setCommerceInitialModel(model);
+          requestWorkspaceNavigation('commerce');
+        }}
+        onOpenAiConcierge={() => setConciergeDrawerOpen(true)}
+        onOpenGraphicWithSeed={(seed) => {
+          requestWorkspaceNavigation('graphics', { graphicSeed: seed });
+        }}
+        onOpenProduction={(prod, targetView) => {
+          requestWorkspaceNavigation(targetView, { tenantSlug: prod.slug });
+        }}
+        onSubmitSalesInquiry={handleSubmitSalesInquiry}
+      />
+      {isSuperAdmin && (
+        <AddProductionModal
+          isOpen={addModalOpen}
+          isSaving={isSaving}
+          onClose={() => setAddModalOpen(false)}
+          onAdd={handleAddProduction}
+        />
+      )}
+      <UserProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        initialTab={profileDrawerInitialTab}
+        uiLang={uiLang}
+        isSuperAdmin={isSuperAdmin}
+        isSessionActive={isSessionActive}
+        authLoading={authLoading}
+        selectedProduction={selectedProduction}
+        activeAdminProfile={activeAdminProfile}
+        clientUser={clientUser}
+        platformUserLabel={user?.displayName || user?.email || null}
+        platformUserEmail={user?.email || null}
+        authHeaders={workspaceAuthHeaders}
+        surfaceTheme={surfaceTheme}
+        accentTheme={accentTheme}
+        accentOptions={ACCENT_THEMES}
+        onChangeUiLang={setUiLang}
+        onChangeSurfaceTheme={setSurfaceTheme}
+        onChangeAccentTheme={setAccentTheme}
+        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onBrandUpdated={(saved) => {
+          setLiveAgencyBrand(saved);
+          refreshRegisteredTenants();
+        }}
+        onNotify={showBanner}
+      />
+
+      {renderGlobalConciergeOverlay()}
+      <BrandedFeedbackOverlay
+        state={brandedFeedback}
+        uiLang={uiLang}
+        onDismiss={() => setBrandedFeedback(null)}
+      />
+    </>
+  );
+}
+
+if (workspaceView === 'tenantHome') {
+  return (
+    <>
+      {renderGmpQuotaBanner()}
+      <TenantHomeLanding
+        tenant={selectedProduction}
+        allTenants={allProductions}
+        tenantBrand={brandsBySlug[selectedProduction.slug]}
+        brandSettings={effectiveBrandSettings}
+        savedGraphics={
+          isWorkspaceAuthenticated
+            ? savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)
+            : []
+        }
+        locations={dealsSnapshot.locations.filter((l) =>
+          selectedProduction.slug === 'eemp'
+            ? l.tenantSlug === 'eemp' || l.tenantSlug === '_platform'
+            : l.tenantSlug === selectedProduction.slug
+        )}
+        defaultCurrency={adminSettings.defaultCurrency}
+        surfaceTheme={surfaceTheme}
+        isAuthenticated={isWorkspaceAuthenticated}
+        isSuperAdmin={isSuperAdmin}
+        uiLang={uiLang}
+        onChangeUiLang={setUiLang}
+        onToggleSurfaceTheme={handleCycleNextGenTheme}
+        onSwitchTenant={(prod) => {
+          requestWorkspaceNavigation('tenantHome', { tenantSlug: prod.slug });
+        }}
+        onBackToEempHome={() => requestWorkspaceNavigation('home')}
+        onOpenClientPortal={() => {
+          setPortalInitialTab('login');
+          setIsTenantPortalScoped(true);
+          requestWorkspaceNavigation('clientAuth', { tenantSlug: selectedProduction.slug });
+        }}
+        onOpenTenantWorkspace={() =>
+          requestWorkspaceNavigation('e2ePlatform', { tenantSlug: selectedProduction.slug })
+        }
+      />
+      <UserProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        initialTab={profileDrawerInitialTab}
+        uiLang={uiLang}
+        isSuperAdmin={isSuperAdmin}
+        isSessionActive={isSessionActive}
+        authLoading={authLoading}
+        selectedProduction={selectedProduction}
+        activeAdminProfile={activeAdminProfile}
+        clientUser={clientUser}
+        platformUserLabel={user?.displayName || user?.email || null}
+        platformUserEmail={user?.email || null}
+        authHeaders={workspaceAuthHeaders}
+        surfaceTheme={surfaceTheme}
+        accentTheme={accentTheme}
+        accentOptions={ACCENT_THEMES}
+        onChangeUiLang={setUiLang}
+        onChangeSurfaceTheme={setSurfaceTheme}
+        onChangeAccentTheme={setAccentTheme}
+        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        onBrandUpdated={(saved) => {
+          setLiveAgencyBrand(saved);
+          refreshRegisteredTenants();
+        }}
+        onNotify={showBanner}
+      />
+
+      {renderGlobalConciergeOverlay()}
+      <BrandedFeedbackOverlay
+        state={brandedFeedback}
+        uiLang={uiLang}
+        onDismiss={() => setBrandedFeedback(null)}
+      />
+    </>
+  );
+}
+
+// STRICT AUTH GATE: Never mount WorkspaceLauncherNav or any internal control panel before valid login
+if (!isWorkspaceAuthenticated || (workspaceView === 'clientAuth' && !clientUser)) {
+  const currentPathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const isAdminRoutePath = currentPathname === '/admin' || currentPathname.startsWith('/admin/');
+  const hostLower = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const isPlatformAdminHost =
+    hostLower === 'marketing-ye.online' ||
+    hostLower === 'www.marketing-ye.online' ||
+    hostLower === 'eemp.marketing-ye.online' ||
+    hostLower === 'localhost' ||
+    hostLower === '127.0.0.1';
+
+  if (isAdminRoutePath && isPlatformAdminHost && !isSuperAdmin) {
+    return (
+      <>
+        <EempAuroraBackdrop
+          surfaceTheme={surfaceTheme}
+          auroraPalette={auroraPalette}
+          auroraMotion={auroraMotion}
+          glassEnabled={glassEnabled}
+        />
+        <PlatformLoginModal inline />
+      </>
+    );
+  }
+
+  const requestedTenantProfile = pendingAuthTarget?.tenantSlug
+    ? allProductions.find((p) => p.slug === pendingAuthTarget.tenantSlug)
+    : null;
+  const authGateNotice = isUnauthorizedPlatformUser
+    ? {
+      unauthorizedEmail: user?.email || '',
+    }
+    : pendingAuthTarget
+      ? {
+        requestedView: pendingAuthTarget.view,
+        requestedTenantName: requestedTenantProfile
+          ? uiLang === 'ar'
+            ? requestedTenantProfile.nameAr
+            : requestedTenantProfile.nameEn
+          : undefined,
+      }
+      : null;
+
+  return (
+    <>
+      <EempAuroraBackdrop
+        surfaceTheme={surfaceTheme}
+        auroraPalette={auroraPalette}
+        auroraMotion={auroraMotion}
+        glassEnabled={glassEnabled}
+      />
+      {renderGmpQuotaBanner()}
+      <ClientPortalAccess
+        brandSettings={effectiveBrandSettings}
+        productions={allProductions}
+        portalState={
+          isTenantPortalScoped || isIsolatedAgencyContext
+            ? scopedPortalState
+            : portalState
+        }
+        locations={dealsSnapshot.locations.filter((l) =>
+          isTenantPortalScoped ? l.tenantSlug === selectedProduction.slug : true
+        )}
+        activeTenant={selectedProduction}
+        isTenantScopedContext={isTenantPortalScoped}
+        initialAuthTab={portalInitialTab}
+        clientUser={clientUser}
+        clientToken={clientToken}
+        uiLang={uiLang}
+        authGateNotice={authGateNotice}
+        googleAuthError={googleAuthError}
+        authLoading={authLoading}
+        onClearGoogleAuthError={() => setGoogleAuthError(null)}
+        onSignOutGoogle={handleSignOut}
+        onChangeUiLang={setUiLang}
+        onAuthSuccess={handleClientAuthSuccess}
+        onTenantRegistered={handleTenantRegistered}
+        onUserUpdated={(updatedUser, nextToken) => {
+          setClientUser(updatedUser);
+          if (nextToken) setClientToken(nextToken);
+        }}
+        onLogout={handleClientLogout}
+        onGoogleSignIn={handleSignIn}
+        onOpenHome={() =>
+          isTenantPortalScoped
+            ? requestWorkspaceNavigation('tenantHome', { tenantSlug: selectedProduction.slug })
+            : requestWorkspaceNavigation('home')
+        }
+        onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
+        onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
+        onNotify={showBanner}
+      />
+    </>
+  );
+}
+
+return (
+  <div
+    data-eemp-shell="true"
+    className="relative min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
+  >
+    <EempAuroraBackdrop
+      surfaceTheme={surfaceTheme}
+      auroraPalette={auroraPalette}
+      auroraMotion={auroraMotion}
+      glassEnabled={glassEnabled}
+    />
+    {renderGmpQuotaBanner()}
+
+    {/* Clean Modern Beam-Free 3-Zone Top Bar + Click-to-Open Studio Apps Mega-Menu */}
+    <WorkspaceLauncherNav
+      workspaceView={workspaceView}
+      uiLang={uiLang}
+      t={t}
+      brandSettings={effectiveBrandSettings}
+      productions={accessibleProductions}
+      selectedProduction={selectedProduction}
+      brandsBySlug={brandsBySlug}
+      surfaceTheme={surfaceTheme}
+      accentTheme={accentTheme}
+      accentOptions={ACCENT_THEMES}
+      glassEnabled={glassEnabled}
+      glassOpacity={glassOpacity}
+      auroraPalette={auroraPalette}
+      auroraMotion={auroraMotion}
+      eempLightLineMode={eempLightLineMode}
+      activeTenantLightLineSetting={activeTenantLightLineSetting}
+      effectiveLightLineMode={effectiveLightLineMode}
+      isSessionActive={isSessionActive}
+      canSwitchTenants={canSwitchTenants}
+      isSuperAdmin={isSuperAdmin}
+      authLoading={authLoading}
+      isGenerating={isGenerating}
+      activeAdminProfile={activeAdminProfile}
+      clientUser={clientUser}
+      platformUserLabel={user?.displayName || user?.email || null}
+      onSelectView={(nextView) => requestWorkspaceNavigation(nextView)}
+      onSelectProduction={handleSelectProduction}
+      onAddProduction={() => {
+        if (isSuperAdmin) setAddModalOpen(true);
+      }}
+      onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+      onChangeUiLang={setUiLang}
+      onChangeSurfaceTheme={setSurfaceTheme}
+      onChangeAccentTheme={setAccentTheme}
+      onChangeGlassEnabled={setGlassEnabled}
+      onChangeGlassOpacity={setGlassOpacity}
+      onChangeAuroraPalette={setAuroraPalette}
+      onChangeAuroraMotion={setAuroraMotion}
+      onCycleNextGenTheme={handleCycleNextGenTheme}
+      onChangeEempLightLineMode={setEempLightLineMode}
+      onChangeTenantLightLineMode={handleChangeTenantLightLineMode}
+      onSignIn={handleSignIn}
+      onSignOut={handleSignOut}
+      onOpenProfileDrawer={() => {
+        setProfileDrawerInitialTab('identity');
+        setProfileDrawerOpen(true);
+      }}
+      onOpenBrandControlPanel={() => {
+        setProfileDrawerInitialTab('brand');
+        setProfileDrawerOpen(true);
+      }}
+      onOpenAiAssistant={() => setConciergeDrawerOpen(true)}
+      notificationSlot={
+        isWorkspaceAuthenticated && Object.keys(workspaceAuthHeaders).length > 0 ? (
+          <NotificationBell
+            lang={uiLang === 'ar' ? 'ar' : 'en'}
+            tenantSlug={selectedProduction.slug}
+            headers={workspaceAuthHeaders}
+            onOpenNotification={(n) => {
+              setCommsFocus({ threadId: n.threadId, customerId: n.customerId, nonce: Date.now() });
+              requestWorkspaceNavigation('proposalsHub');
+            }}
+          />
+        ) : null
+      }
+      onPrimaryAction={
+        workspaceView === 'studio'
+          ? handleGeneratePlan
+          : workspaceView === 'graphics' && isSuperAdmin
+            ? () => setAddModalOpen(true)
+            : () => requestWorkspaceNavigation('templatesHub')
+      }
+    />
+
+    {/* Full-Width Modern Workspace Viewport (Zero Side or Top Stacked Beams, Safe-Area Bottom Clearance for Floating AI) */}
+    <ErrorBoundary onReset={resetTransientWorkspaceState}>
+      <main className="flex-1 px-4 sm:px-6 lg:px-8 pt-6 pb-28 sm:pb-32 max-w-[1400px] w-full mx-auto space-y-6">
+        {/* Self-Guiding 4-Step Workflow Progress Bar */}
+        {!guidedBarDismissed && (
+          <div className="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-900 dark:text-slate-100">
+                {uiLang === 'ar'
+                  ? `مسار العمل · ${selectedProduction.slug}:`
+                  : `Guided Workflow · ${selectedProduction.slug}:`}
+              </span>
+              {(
+                [
+                  {
+                    step: '1',
+                    view: 'brand' as WorkspaceViewId,
+                    en: 'Brand Kit & Setup',
+                    ar: '1. الهوية البصرية',
+                    done: Boolean(brandsBySlug[selectedProduction.slug]),
+                  },
+                  {
+                    step: '2',
+                    view: 'studio' as WorkspaceViewId,
+                    en: 'Marketing Plan',
+                    ar: '2. الخطة التسويقية',
+                    done: savedPlans.some((p) => p.productionSlug === selectedProduction.slug) || Boolean(activePlan),
+                  },
+                  {
+                    step: '3',
+                    view: 'graphics' as WorkspaceViewId,
+                    en: 'Creatives, Media & Ads',
+                    ar: '3. الجرافيك والميديا والإعلانات',
+                    done: savedGraphics.some((g) => g.tenantSlug === selectedProduction.slug),
+                  },
+                  {
+                    step: '4',
+                    view: 'portal' as WorkspaceViewId,
+                    en: 'Client Portal & Home',
+                    ar: '4. بوابة العملاء والصفحة الرئيسية',
+                    done: portalState.clients.some((c) => c.tenantSlug === selectedProduction.slug),
+                  },
+                ] as const
+              ).map((item) => {
+                const isActive = workspaceView === item.view;
+                return (
+                  <button
+                    key={item.step}
+                    type="button"
+                    onClick={() => requestWorkspaceNavigation(item.view, { tenantSlug: selectedProduction.slug })}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors ${isActive
+                        ? 'bg-teal-700 text-white border-teal-700 font-semibold'
+                        : item.done
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-600'
+                      }`}
+                  >
+                    <span className="font-mono-tabular font-bold">{item.done ? '✓' : item.step}</span>
+                    <span>{uiLang === 'ar' ? item.ar : item.en}</span>
+                  </button>
+                );
+              })}
+              {!isDirectCustomerSession && (
+                <button
+                  type="button"
+                  onClick={() => setOnboardingWizardOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:border-teal-500 font-semibold"
+                >
+                  <span>{uiLang === 'ar' ? 'معالج التهيئة (6 خطوات)' : '6-Step Setup Wizard'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
                   setBillingGateMessage(null);
-                  setBillingModalInitialTab('credits');
+                  setBillingModalInitialTab(isDirectCustomerSession ? 'client_invoices' : 'credits');
                   setBillingModalOpen(true);
                 }}
-              />
-            )}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:border-indigo-500 font-semibold"
+              >
+                <span>
+                  {isDirectCustomerSession
+                    ? uiLang === 'ar'
+                      ? 'دفع الفواتير والإيصالات'
+                      : 'Invoice Payments'
+                    : uiLang === 'ar'
+                      ? 'الرصيد والفوترة و PAYG'
+                      : 'AI Credits, Billing & PAYG'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => requestWorkspaceNavigation('tenantHome', { tenantSlug: selectedProduction.slug })}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:border-amber-500 font-medium"
+              >
+                <span>{uiLang === 'ar' ? 'فتح صفحة الوكالة' : 'Open Agency Home'}</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGuidedBarDismissed(true)}
+              aria-label="Dismiss workflow guide"
+              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-          {workspaceView === 'overview' ? (
-            <PortfolioCommandCenter
-              productions={accessibleProductions}
-              savedPlans={savedPlans}
-              auditBySlug={auditBySlug}
-              mediaPackagesBySlug={mediaPackagesBySlug}
-              synergyReport={synergyReport}
-              viewMode={viewMode}
-              isBatchAuditing={isBatchAuditing}
-              authHeaders={workspaceAuthHeaders}
-              onBatchInspectAll={handleBatchInspectAll}
-              onInspectSingle={async (prod) => {
-                await handleInspectProduction(prod, false);
-              }}
-              onOpenProductionPlan={handleSelectProduction}
-              onOpenProductionMedia={handleOpenProductionMedia}
-              onOpenProductionManual={handleOpenProductionManual}
-              onUpdateSynergyReport={handleUpdateSynergyReport}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'graphics' ? (
-            <GraphicGeneratorStudio
-              production={workProduction}
-              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
-              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
-              eempBrand={effectiveBrandSettings}
-              authHeaders={workspaceAuthHeaders}
-              onBillingRequired={openBillingGateModal}
-              savedGraphics={savedGraphics.filter(
-                (g) => g.tenantSlug === selectedProduction.slug && (g.clientId || '') === (workProduction.clientId || (clientKey ? clientKey : ''))
-              )}
-              initialSeed={pendingGraphicSeed}
-              uiLang={uiLang}
-              hideProductionStrip={clientsEnabled}
-              onSelectProduction={handleSelectProduction}
-              onSaveGraphic={(asset) => {
-                const tagged = clientKey ? { ...asset, clientId: workProduction.clientId || clientKey } : asset;
-                handleSaveGraphicAsset(tagged);
-                if (workProduction.clientId) {
-                  void saveClientDeliverable({
-                    headers: workspaceAuthHeaders,
-                    tenantSlug: workProduction.slug,
-                    clientId: workProduction.clientId,
-                    kind: 'media',
-                    title: `Graphic · ${asset.title}`,
-                    payload: tagged,
-                    slot: `graphic_${asset.id}`,
-                  });
-                }
-              }}
-              onDeleteGraphic={handleDeleteGraphicAsset}
-              onConsumeSeed={() => setPendingGraphicSeed(null)}
-              onAuditEvent={recordAuditEvent}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'brand' ? (
-            <BrandIdentityStudio
-              production={workProduction}
-              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
-              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
-              brandsBySlug={brandsBySlug}
-              authHeaders={workspaceAuthHeaders}
-              onBillingRequired={openBillingGateModal}
-              viewMode={viewMode}
-              uiLang={uiLang}
-              hideProductionStrip={clientsEnabled}
-              clientDirection={[workProduction.tone, workProduction.notes, workProduction.themeColor ? `Brand colour hint: ${workProduction.themeColor}` : ''].filter(Boolean).join(' · ')}
-              onSelectProduction={handleSelectProduction}
-              onUpdateBrand={(b) =>
-                clientKey
-                  ? updateClientArtifact(clientKey, 'brand', b, 'brand_kit', `Brand kit · ${workProduction.nameEn}`)
-                  : handleUpdateBrand(b)
-              }
-              onApplyAccentTheme={setAccentTheme}
-              onAuditEvent={recordAuditEvent}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'portal' ? (
-            <SalesClientPortal
-              productions={accessibleProductions}
-              selectedProduction={selectedProduction}
-              scopedWorkspaceSlug={!isSuperAdmin ? selectedProduction.slug : undefined}
+        {/* Client context switcher: operator tools serve the tenant's clients (or the agency itself, explicitly) */}
+        {clientsEnabled &&
+          ['studio', 'brand', 'graphics', 'media', 'campaigns', 'funnel', 'templatesHub'].includes(workspaceView) && (
+            <ClientSwitcherBar
+              lang={uiLang === 'ar' ? 'ar' : 'en'}
               tenantSlug={selectedProduction.slug}
-              authHeaders={workspaceAuthHeaders}
-              portalState={scopedPortalState}
-              brandsBySlug={brandsBySlug}
-              savedPlans={savedPlans}
-              uiLang={uiLang}
-              onUpdatePortalState={handleUpdatePortalState}
-              onAuditEvent={recordAuditEvent}
-              onNotify={showBanner}
-              onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
-              onOpenLocationsMap={() => requestWorkspaceNavigation('locationsMap')}
-            />
-          ) : workspaceView === 'clientAuth' ? (
-            <ClientPortalAccess
-              brandSettings={effectiveBrandSettings}
-              productions={accessibleProductions}
-              portalState={scopedPortalState}
-              locations={dealsSnapshot.locations}
-              activeTenant={selectedProduction}
-              isTenantScopedContext={isIsolatedAgencyContext}
-              clientUser={clientUser}
-              clientToken={clientToken}
-              uiLang={uiLang}
-              onChangeUiLang={setUiLang}
-              onAuthSuccess={handleClientAuthSuccess}
-              onUserUpdated={(updatedUser, nextToken) => {
-                setClientUser(updatedUser);
-                if (nextToken) setClientToken(nextToken);
+              headers={workspaceAuthHeaders}
+              clients={workspaceClients}
+              loaded={workspaceClientsLoaded}
+              activeClientId={activeClientId}
+              adHocClient={adHocClient}
+              defaultMarkets={selectedProduction.targetMarkets}
+              defaultBudget={selectedProduction.defaultBudgetUsd}
+              onSelect={setActiveClientId}
+              onClientsChanged={reloadWorkspaceClients}
+              onRunAdHoc={(c) => {
+                setAdHocClient(c);
+                setActiveClientId(ADHOC_ID);
               }}
-              onLogout={handleClientLogout}
-              onGoogleSignIn={handleSignIn}
-              onOpenHome={() =>
-                requestWorkspaceNavigation(isIsolatedAgencyContext ? 'tenantHome' : 'home', {
-                  tenantSlug: selectedProduction.slug,
-                })
-              }
-              onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
-              onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'proposalsHub' ? (
-            <ProposalsDealsHub
-              snapshot={dealsSnapshot}
-              productions={accessibleProductions}
-              brandSettings={effectiveBrandSettings}
-              activeTenantSlug={selectedProduction.slug}
-              authHeaders={workspaceAuthHeaders}
-              focusThread={commsFocus}
-              uiLang={uiLang}
-              onRefresh={refreshDealsSnapshot}
-              onFeedback={setBrandedFeedback}
-              onNotify={(type, msg) => showBanner(type === 'error' ? 'error' : 'success', msg)}
-            />
-          ) : workspaceView === 'locationsMap' ? (
-            <GoogleMapsContactsSection
-              locations={dealsSnapshot.locations}
-              productions={accessibleProductions}
-              uiLang={uiLang}
-              mode="portal"
-              defaultTenantSlug={selectedProduction.slug}
-              onRefresh={refreshDealsSnapshot}
-              onNotify={(type, msg) => showBanner(type === 'error' ? 'error' : 'success', msg)}
-            />
-          ) : workspaceView === 'analyticsHub' ? (
-            <VisitorAnalyticsHub
-              analytics={opsSnapshot.analytics}
-              productions={accessibleProductions}
-              activeTenantSlug={selectedProduction.slug}
-              authHeaders={workspaceAuthHeaders}
-              uiLang={uiLang}
-              onRefresh={refreshOpsSnapshot}
-              onFeedback={setBrandedFeedback}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'historyHub' ? (
-            <HistoryRecordsHub
-              records={opsSnapshot.history}
-              productions={accessibleProductions}
-              activeTenantSlug={selectedProduction.slug}
-              uiLang={uiLang}
-              onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'backupsHub' ? (
-            <BackupRetentionHub
-              backups={opsSnapshot.backups}
-              policies={opsSnapshot.backupPolicies}
-              cleanerMeta={opsSnapshot.cleanerMeta}
-              productions={accessibleProductions}
-              activeTenantSlug={selectedProduction.slug}
-              uiLang={uiLang}
-              onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
-              onFeedback={setBrandedFeedback}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'templatesHub' ? (
-            <AiTemplatesHub
-              templates={opsSnapshot.templates}
-              productions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
-              selectedProduction={workProduction}
-              uiLang={uiLang}
-              hideProductionStrip={clientsEnabled}
-              onSaveClientTemplate={(title, payload, slot) => {
-                if (workProduction.clientId) {
-                  void saveClientDeliverable({
-                    headers: workspaceAuthHeaders,
-                    tenantSlug: workProduction.slug,
-                    clientId: workProduction.clientId,
-                    kind: 'other',
-                    title,
-                    payload,
-                    slot,
-                  });
-                }
-              }}
-              onLaunchTemplate={handleLaunchAiTemplate}
-              onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
-              onFeedback={setBrandedFeedback}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'e2ePlatform' ? (
-            <EndToEndMarketingSuite
-              uiLang={uiLang}
-              selectedProduction={workProduction}
-              authHeaders={workspaceAuthHeaders}
+              onSavedClient={(c) => setActiveClientId(c.customerId)}
               onBillingRequired={openBillingGateModal}
-              onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
-              onNotifyFeedback={setBrandedFeedback}
+              onNotify={(t, m) => showBanner(t, m)}
             />
-          ) : workspaceView === 'directAgency' ? (
-            <DirectMarketingAgencyHub
+          )}
+
+        {/* Status Notification Banner */}
+        {bannerMessage && (
+          <div
+            role="status"
+            className={`flex items-start justify-between gap-3 px-4 py-3 text-sm rounded-lg border no-print ${bannerMessage.type === 'error'
+                ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-200'
+                : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+              }`}
+          >
+            <div className="flex items-start gap-2.5">
+              {bannerMessage.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              )}
+              <span>{bannerMessage.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBannerMessage(null)}
+              aria-label={t.common.close}
+              className="text-current opacity-60 hover:opacity-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Prepaid AI-API Payment & Credit Gate for Registered <slug> Agency Workspaces */}
+        {!isSuperAdmin &&
+          !isDirectCustomerSession &&
+          selectedProduction.slug &&
+          selectedProduction.slug !== 'eemp' &&
+          ['studio', 'graphics', 'media', 'campaigns', 'e2ePlatform', 'commerce', 'brand'].includes(
+            workspaceView
+          ) && (
+            <WorkspaceAiBillingGate
+              workspaceSlug={selectedProduction.slug}
+              workspaceLabel={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
               uiLang={uiLang}
-              activeTenantSlug={selectedProduction.slug}
               authHeaders={workspaceAuthHeaders}
-              onOpenIdControlPanel={() => requestWorkspaceNavigation('idControlHub')}
-              onNotifyFeedback={setBrandedFeedback}
+              compactWhenUnlocked={workspaceView !== 'commerce'}
+              onOpenBillingModal={() => {
+                setBillingGateMessage(null);
+                setBillingModalInitialTab('credits');
+                setBillingModalOpen(true);
+              }}
             />
-          ) : workspaceView === 'idControlHub' ? (
-            <UniversalIdControlPanel
-              uiLang={uiLang}
-              activeTenantSlug={selectedProduction.slug}
-              authHeaders={workspaceAuthHeaders}
-              onOpenDirectAgency={() => requestWorkspaceNavigation('directAgency')}
-              onNotifyFeedback={setBrandedFeedback}
-            />
-          ) : workspaceView === 'admin' ? (
-            isSuperAdmin ? (
-              <>
+          )}
+
+        {workspaceView === 'overview' ? (
+          <PortfolioCommandCenter
+            productions={accessibleProductions}
+            savedPlans={savedPlans}
+            auditBySlug={auditBySlug}
+            mediaPackagesBySlug={mediaPackagesBySlug}
+            synergyReport={synergyReport}
+            viewMode={viewMode}
+            isBatchAuditing={isBatchAuditing}
+            authHeaders={workspaceAuthHeaders}
+            onBatchInspectAll={handleBatchInspectAll}
+            onInspectSingle={async (prod) => {
+              await handleInspectProduction(prod, false);
+            }}
+            onOpenProductionPlan={handleSelectProduction}
+            onOpenProductionMedia={handleOpenProductionMedia}
+            onOpenProductionManual={handleOpenProductionManual}
+            onUpdateSynergyReport={handleUpdateSynergyReport}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'graphics' ? (
+          <GraphicGeneratorStudio
+            production={workProduction}
+            allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+            brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+            eempBrand={effectiveBrandSettings}
+            authHeaders={workspaceAuthHeaders}
+            onBillingRequired={openBillingGateModal}
+            savedGraphics={savedGraphics.filter(
+              (g) => g.tenantSlug === selectedProduction.slug && (g.clientId || '') === (workProduction.clientId || (clientKey ? clientKey : ''))
+            )}
+            initialSeed={pendingGraphicSeed}
+            uiLang={uiLang}
+            hideProductionStrip={clientsEnabled}
+            onSelectProduction={handleSelectProduction}
+            onSaveGraphic={(asset) => {
+              const tagged = clientKey ? { ...asset, clientId: workProduction.clientId || clientKey } : asset;
+              handleSaveGraphicAsset(tagged);
+              if (workProduction.clientId) {
+                void saveClientDeliverable({
+                  headers: workspaceAuthHeaders,
+                  tenantSlug: workProduction.slug,
+                  clientId: workProduction.clientId,
+                  kind: 'media',
+                  title: `Graphic · ${asset.title}`,
+                  payload: tagged,
+                  slot: `graphic_${asset.id}`,
+                });
+              }
+            }}
+            onDeleteGraphic={handleDeleteGraphicAsset}
+            onConsumeSeed={() => setPendingGraphicSeed(null)}
+            onAuditEvent={recordAuditEvent}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'brand' ? (
+          <BrandIdentityStudio
+            production={workProduction}
+            allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+            brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+            brandsBySlug={brandsBySlug}
+            authHeaders={workspaceAuthHeaders}
+            onBillingRequired={openBillingGateModal}
+            viewMode={viewMode}
+            uiLang={uiLang}
+            hideProductionStrip={clientsEnabled}
+            clientDirection={[workProduction.tone, workProduction.notes, workProduction.themeColor ? `Brand colour hint: ${workProduction.themeColor}` : ''].filter(Boolean).join(' · ')}
+            onSelectProduction={handleSelectProduction}
+            onUpdateBrand={(b) =>
+              clientKey
+                ? updateClientArtifact(clientKey, 'brand', b, 'brand_kit', `Brand kit · ${workProduction.nameEn}`)
+                : handleUpdateBrand(b)
+            }
+            onApplyAccentTheme={setAccentTheme}
+            onAuditEvent={recordAuditEvent}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'portal' ? (
+          <SalesClientPortal
+            productions={accessibleProductions}
+            selectedProduction={selectedProduction}
+            scopedWorkspaceSlug={!isSuperAdmin ? selectedProduction.slug : undefined}
+            tenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            portalState={scopedPortalState}
+            brandsBySlug={brandsBySlug}
+            savedPlans={savedPlans}
+            uiLang={uiLang}
+            onUpdatePortalState={handleUpdatePortalState}
+            onAuditEvent={recordAuditEvent}
+            onNotify={showBanner}
+            onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
+            onOpenLocationsMap={() => requestWorkspaceNavigation('locationsMap')}
+          />
+        ) : workspaceView === 'clientAuth' ? (
+          <ClientPortalAccess
+            brandSettings={effectiveBrandSettings}
+            productions={accessibleProductions}
+            portalState={scopedPortalState}
+            locations={dealsSnapshot.locations}
+            activeTenant={selectedProduction}
+            isTenantScopedContext={isIsolatedAgencyContext}
+            clientUser={clientUser}
+            clientToken={clientToken}
+            uiLang={uiLang}
+            onChangeUiLang={setUiLang}
+            onAuthSuccess={handleClientAuthSuccess}
+            onUserUpdated={(updatedUser, nextToken) => {
+              setClientUser(updatedUser);
+              if (nextToken) setClientToken(nextToken);
+            }}
+            onLogout={handleClientLogout}
+            onGoogleSignIn={handleSignIn}
+            onOpenHome={() =>
+              requestWorkspaceNavigation(isIsolatedAgencyContext ? 'tenantHome' : 'home', {
+                tenantSlug: selectedProduction.slug,
+              })
+            }
+            onOpenSalesPortal={() => requestWorkspaceNavigation('portal')}
+            onOpenProposalsHub={() => requestWorkspaceNavigation('proposalsHub')}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'proposalsHub' ? (
+          <ProposalsDealsHub
+            snapshot={dealsSnapshot}
+            productions={accessibleProductions}
+            brandSettings={effectiveBrandSettings}
+            activeTenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            focusThread={commsFocus}
+            uiLang={uiLang}
+            onRefresh={refreshDealsSnapshot}
+            onFeedback={setBrandedFeedback}
+            onNotify={(type, msg) => showBanner(type === 'error' ? 'error' : 'success', msg)}
+          />
+        ) : workspaceView === 'locationsMap' ? (
+          <GoogleMapsContactsSection
+            locations={dealsSnapshot.locations}
+            productions={accessibleProductions}
+            uiLang={uiLang}
+            mode="portal"
+            defaultTenantSlug={selectedProduction.slug}
+            onRefresh={refreshDealsSnapshot}
+            onNotify={(type, msg) => showBanner(type === 'error' ? 'error' : 'success', msg)}
+          />
+        ) : workspaceView === 'analyticsHub' ? (
+          <VisitorAnalyticsHub
+            analytics={opsSnapshot.analytics}
+            productions={accessibleProductions}
+            activeTenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            uiLang={uiLang}
+            onRefresh={refreshOpsSnapshot}
+            onFeedback={setBrandedFeedback}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'historyHub' ? (
+          <HistoryRecordsHub
+            records={opsSnapshot.history}
+            productions={accessibleProductions}
+            activeTenantSlug={selectedProduction.slug}
+            uiLang={uiLang}
+            onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'backupsHub' ? (
+          <BackupRetentionHub
+            backups={opsSnapshot.backups}
+            policies={opsSnapshot.backupPolicies}
+            cleanerMeta={opsSnapshot.cleanerMeta}
+            productions={accessibleProductions}
+            activeTenantSlug={selectedProduction.slug}
+            uiLang={uiLang}
+            onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
+            onFeedback={setBrandedFeedback}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'templatesHub' ? (
+          <AiTemplatesHub
+            templates={opsSnapshot.templates}
+            productions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+            selectedProduction={workProduction}
+            uiLang={uiLang}
+            hideProductionStrip={clientsEnabled}
+            onSaveClientTemplate={(title, payload, slot) => {
+              if (workProduction.clientId) {
+                void saveClientDeliverable({
+                  headers: workspaceAuthHeaders,
+                  tenantSlug: workProduction.slug,
+                  clientId: workProduction.clientId,
+                  kind: 'other',
+                  title,
+                  payload,
+                  slot,
+                });
+              }
+            }}
+            onLaunchTemplate={handleLaunchAiTemplate}
+            onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
+            onFeedback={setBrandedFeedback}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'e2ePlatform' ? (
+          <EndToEndMarketingSuite
+            uiLang={uiLang}
+            selectedProduction={workProduction}
+            authHeaders={workspaceAuthHeaders}
+            onBillingRequired={openBillingGateModal}
+            onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+            onNotifyFeedback={setBrandedFeedback}
+          />
+        ) : workspaceView === 'directAgency' ? (
+          <DirectMarketingAgencyHub
+            uiLang={uiLang}
+            activeTenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            onOpenIdControlPanel={() => requestWorkspaceNavigation('idControlHub')}
+            onNotifyFeedback={setBrandedFeedback}
+          />
+        ) : workspaceView === 'idControlHub' ? (
+          <UniversalIdControlPanel
+            uiLang={uiLang}
+            activeTenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            onOpenDirectAgency={() => requestWorkspaceNavigation('directAgency')}
+            onNotifyFeedback={setBrandedFeedback}
+          />
+        ) : workspaceView === 'admin' ? (
+          isSuperAdmin ? (
+            <>
               <AdminControlPanel
                 productions={allProductions}
                 adminSettings={adminSettings}
@@ -5145,473 +5153,473 @@ export default function App() {
                   onNotify={(t, m) => showBanner(t === 'error' ? 'error' : 'success', m)}
                 />
               </div>
-              </>
-            ) : (
-              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
-                <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 flex items-center justify-center">
-                  <Shield className="w-6 h-6" />
-                </div>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {uiLang === 'ar'
-                    ? 'لوحة الإدارة العامة مخصصة لمدير النظام فقط'
-                    : 'Super-Admin Access Required'}
-                </h2>
-                <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                  {uiLang === 'ar'
-                    ? 'يتطلب الدخول إلى لوحة التحكم الإدارية حساب مدير النظام العام.'
-                    : 'The global Admin Control Panel is restricted to Platform Super-Admin.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => requestWorkspaceNavigation('overview')}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                >
-                  {uiLang === 'ar' ? 'العودة لمساحة عملي' : 'Return to My Workspace'}
-                </button>
-              </section>
-            )
-          ) : workspaceView === 'library' ? (
-            <SavedPlansView
-              plans={savedPlans}
-              productions={accessibleProductions}
-              viewMode={viewMode}
-              isSignedIn={isSessionActive}
-              storageLabel={user ? 'PostgreSQL cloud sync' : 'Local workspace'}
-              isLoading={loadingCloudData}
-              onSignIn={handleSignIn}
-              onOpenPlan={handleOpenSavedPlan}
-              onDeletePlan={handleDeletePlan}
-              onStartNewPlan={() => requestWorkspaceNavigation('studio')}
-            />
-          ) : workspaceView === 'campaigns' ? (
-            <MultiCampaignAdsStudio
-              production={workProduction}
-              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
-              multiCampaignPlan={clientKey ? clientArtifacts[clientKey]?.campaign || null : multiCampaignPlan}
-              adsKit={(clientKey ? clientArtifacts[clientKey]?.ads : adsKitsBySlug[selectedProduction.slug]) || null}
-              viewMode={viewMode}
-              hideProductionStrip={clientsEnabled}
-              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
-              authHeaders={workspaceAuthHeaders}
-              onBillingRequired={openBillingGateModal}
-              uiLang={uiLang}
-              onChangeViewMode={handleChangeViewMode}
-              onUpdateMultiCampaign={(plan) =>
-                clientKey
-                  ? updateClientArtifact(clientKey, 'campaign', plan, 'campaign', `Campaigns · ${workProduction.nameEn}`)
-                  : handleUpdateMultiCampaign(plan)
-              }
-              onUpdateAdsKit={(kit) =>
-                clientKey
-                  ? updateClientArtifact(clientKey, 'ads', kit, 'campaign', `Paid ads kit · ${workProduction.nameEn}`)
-                  : handleUpdateAdsKit(kit)
-              }
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'media' ? (
-            <MediaPackageStudio
-              production={workProduction}
-              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
-              authHeaders={workspaceAuthHeaders}
-              onBillingRequired={openBillingGateModal}
-              uiLang={uiLang}
-              viewMode={viewMode}
-              campaignGoal={campaignGoal}
-              positioningHint={activePlan?.planContent?.positioningStatement?.en || workProduction.tone}
-              mediaPackage={(clientKey ? clientArtifacts[clientKey]?.media : mediaPackagesBySlug[selectedProduction.slug]) || null}
-              onChangeViewMode={handleChangeViewMode}
-              onUpdatePackage={(pkg) =>
-                clientKey
-                  ? updateClientArtifact(clientKey, 'media', pkg, 'media', `Media package · ${workProduction.nameEn}`)
-                  : handleUpdateMediaPackage(pkg)
-              }
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'funnel' ? (
-            <EndToEndGrowthHub
-              production={workProduction}
-              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
-              funnelKit={(clientKey ? clientArtifacts[clientKey]?.funnel : funnelKitsBySlug[selectedProduction.slug]) || null}
-              leads={crmLeads}
-              viewMode={viewMode}
-              hideProductionStrip={clientsEnabled}
-              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
-              authHeaders={workspaceAuthHeaders}
-              onBillingRequired={openBillingGateModal}
-              uiLang={uiLang}
-              onUpdateFunnelKit={(kit) =>
-                clientKey
-                  ? updateClientArtifact(clientKey, 'funnel', kit, 'campaign', `Funnel kit · ${workProduction.nameEn}`)
-                  : handleUpdateFunnelKit(kit)
-              }
-              onSaveLeads={handleSaveLeads}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'learning' ? (
-            <PublicLearningHub
-              production={selectedProduction}
-              learningHub={learningHubsBySlug[selectedProduction.slug] || null}
-              viewMode={viewMode}
-              onChangeViewMode={handleChangeViewMode}
-              onUpdateLearningHub={handleUpdateLearningHub}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'manual' ? (
-            <UserManualStudio
-              production={selectedProduction}
-              manual={manualsBySlug[selectedProduction.slug] || null}
-              viewMode={viewMode}
-              onChangeViewMode={handleChangeViewMode}
-              onUpdateManual={handleUpdateManual}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'concierge' ? (
-            <AiConciergeHub
-              mode="page"
-              uiLang={uiLang}
-              currentView={workspaceView}
-              authHeaders={workspaceAuthHeaders}
-              tenantName={
-                uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn
-              }
-              tenantSlug={selectedProduction.slug}
-              rootDomain={commerceSnapshot.rootDomain}
-              isVisitor={!isWorkspaceAuthenticated}
-              totalTenants={accessibleProductions.length}
-              activeSubscriptions={
-                commerceSnapshot.subscriptions.filter((s) => s.status === 'active').length
-              }
-              activeOneTimeProjects={
-                commerceSnapshot.oneTimeProjects.filter((p) => p.status !== 'closed').length
-              }
-              onNavigateView={handleConciergeNavigate}
-            />
-          ) : workspaceView === 'domains' ? (
-            <DomainHierarchyStudio
-              uiLang={uiLang}
-              snapshot={commerceSnapshot}
-              productions={accessibleProductions}
-              selectedTenantSlug={selectedProduction.slug}
-              authHeaders={workspaceAuthHeaders}
-              onSnapshotUpdated={setCommerceSnapshot}
-              onNavigateView={handleConciergeNavigate}
-            />
-          ) : workspaceView === 'commerce' ? (
-            <CommerceRegistrationHub
-              uiLang={uiLang}
-              snapshot={commerceSnapshot}
-              salesTiers={
-                adminSettings.landingPageConfig?.salesTiers || DEFAULT_LANDING_CONFIG.salesTiers
-              }
-              initialModel={commerceInitialModel}
-              onSnapshotUpdated={setCommerceSnapshot}
-              onProvisionedComplete={handleProvisionedFromCommerce}
-              onNavigateView={handleConciergeNavigate}
-            />
-          ) : workspaceView === 'accounting' ? (
-            <AccountingSystemHub
-              uiLang={uiLang}
-              snapshot={commerceSnapshot}
-              tenantSlug={selectedProduction.slug}
-              authHeaders={workspaceAuthHeaders}
-              studioNameEn={effectiveBrandSettings.brandNameEn || selectedProduction.nameEn}
-              studioNameAr={effectiveBrandSettings.brandNameAr || selectedProduction.nameAr}
-              loadError={commerceLoadError}
-              onReloadSnapshot={() => {
-                setCommerceLoadError(null);
-                const slug = !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
-                fetch(`/api/commerce/snapshot?tenantSlug=${encodeURIComponent(slug)}`, {
-                  headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': slug },
-                })
-                  .then(async (res) => {
-                    const data = await res.json().catch(() => null);
-                    if (!res.ok) throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
-                    const snap = data?.snapshot || data;
-                    if (snap && Array.isArray(snap.domains)) setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
-                  })
-                  .catch((err) =>
-                    setCommerceLoadError(err instanceof Error ? err.message : 'Unable to load accounting snapshot.')
-                  );
-              }}
-              onSnapshotUpdated={setCommerceSnapshot}
-            />
-          ) : workspaceView === 'commsInfra' ? (
-            <CommsWebhookInfraHub
-              uiLang={uiLang}
-              snapshot={platformSnapshot}
-              productions={accessibleProductions}
-              selectedTenantSlug={selectedProduction.slug}
-              isSuperAdmin={isSuperAdmin}
-              authHeaders={workspaceAuthHeaders}
-              onSnapshotUpdated={setPlatformSnapshot}
-              onFeedback={setBrandedFeedback}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'docsCycle' ? (
-            <DocumentCycleStudio
-              uiLang={uiLang}
-              platformSnapshot={platformSnapshot}
-              commerceSnapshot={commerceSnapshot}
-              selectedTenantSlug={selectedProduction.slug}
-              onPlatformUpdated={setPlatformSnapshot}
-              onFeedback={setBrandedFeedback}
-              onNotify={showBanner}
-            />
-          ) : workspaceView === 'tenantUsers' ? (
-            <TenantUsersHub
-              uiLang={uiLang}
-              snapshot={platformSnapshot}
-              selectedTenantSlug={selectedProduction.slug}
-              onSnapshotUpdated={setPlatformSnapshot}
-              onFeedback={setBrandedFeedback}
-              onNotify={showBanner}
-            />
-          ) : (
-            <>
-              <CampaignBriefPanel
-                production={workProduction}
-                viewMode={viewMode}
-                liveAudit={activeAudit}
-                isAuditing={isAuditing}
-                isGenerating={isGenerating}
-                campaignGoal={campaignGoal}
-                monthlyBudgetUsd={monthlyBudgetUsd}
-                timeframeDays={timeframeDays}
-                targetMarketsText={targetMarketsText}
-                strategistContext={strategistContext}
-                onChangeGoal={setCampaignGoal}
-                onChangeBudget={setMonthlyBudgetUsd}
-                onChangeTimeframe={setTimeframeDays}
-                onChangeTargetMarkets={setTargetMarketsText}
-                onChangeContext={setStrategistContext}
-                onInspectSite={handleInspectSite}
-                onGeneratePlan={handleGeneratePlan}
-                compact={Boolean(activePlan)}
-              />
-
-              {isGenerating ? (
-                <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 space-y-5">
-                  <div className="space-y-1.5">
-                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      {activeClient
-                        ? uiLang === 'ar'
-                          ? `جاري بناء خطة تسويقية ثنائية اللغة للعميل ${workProduction.nameAr}`
-                          : `Building bilingual marketing plan for ${workProduction.nameEn}`
-                        : `${t.common.buildingPlan} ${uiLang === 'ar' ? workProduction.nameAr : workProduction.nameEn}`}
-                    </h2>
-                    <p className="text-sm text-slate-600 dark:text-slate-400">
-                      {t.common.buildingPlanDesc}
-                    </p>
-                  </div>
-                  <div className="space-y-3 pt-2">
-                    <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-3/4 animate-pulse" />
-                    <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full animate-pulse" />
-                    <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6 animate-pulse" />
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3">
-                      <div className="h-28 bg-slate-100 dark:bg-slate-800 rounded-lg animate-pulse" />
-                      <div className="h-28 bg-slate-100 dark:bg-slate-800 rounded-lg animate-pulse" />
-                    </div>
-                  </div>
-                </section>
-              ) : activePlan ? (
-                <PlanViewer
-                  planId={activePlan.id}
-                  productionSlug={activePlan.productionSlug}
-                  productionNameEn={activePlan.productionNameEn}
-                  productionNameAr={activePlan.productionNameAr}
-                  productionUrl={activePlan.productionUrl}
-                  sectorEn={workProduction.sectorEn}
-                  summaryEn={workProduction.summaryEn}
-                  titleEn={activePlan.titleEn}
-                  titleAr={activePlan.titleAr}
-                  campaignGoal={activePlan.campaignGoal}
-                  monthlyBudgetUsd={activePlan.monthlyBudgetUsd}
-                  timeframeDays={activePlan.timeframeDays}
-                  targetMarkets={activePlan.targetMarkets}
-                  status={activePlan.status}
-                  notes={activePlan.notes}
-                  liveAudit={activePlan.liveAudit}
-                  planContent={activePlan.planContent}
-                  viewMode={viewMode}
-                  isSignedIn={isSessionActive}
-                  isSaving={isSaving}
-                  hasUnsavedChanges={!activePlan.id}
-                  onChangeViewMode={handleChangeViewMode}
-                  onSaveToCloud={handleSaveCurrentPlan}
-                  onUpdateStatus={handleUpdateStatus}
-                  onSaveNotesAndTitle={handleSaveNotesAndTitle}
-                  onNavigateNext={(nextView) =>
-                    requestWorkspaceNavigation(nextView, { tenantSlug: selectedProduction.slug })
-                  }
-                />
-              ) : (() => {
-                const targetUrl = (activeAudit?.url || workProduction.url || '').trim();
-                const targetName = uiLang === 'ar' ? workProduction.nameAr : workProduction.nameEn;
-                return (
-                  <section
-                    dir={uiLang === 'ar' ? 'rtl' : 'ltr'}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4"
-                  >
-                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      {activeClient
-                        ? uiLang === 'ar'
-                          ? `جاهز لإعداد خطة تسويقية ثنائية اللغة للعميل ${targetName}`
-                          : `Ready to build a bilingual marketing plan for ${targetName}`
-                        : `${t.common.readyTitle} ${targetName}`}
-                    </h2>
-                    <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
-                      {targetUrl ? (
-                        <>
-                          {t.common.readyDescPrefix}{' '}
-                          <span dir="ltr" className="font-mono-tabular text-teal-800 dark:text-teal-300 inline-block">
-                            {targetUrl}
-                          </span>{' '}
-                          {t.common.readyDescSuffix}
-                        </>
-                      ) : uiLang === 'ar' ? (
-                        'اضغط على توليد الخطة في الأعلى لإعداد استراتيجية تنفيذية شاملة بالعربية والإنجليزية تتضمن جدول 30 يوماً، ونصوص واتساب، والإعلانات، ومؤشرات الأداء.'
-                      ) : (
-                        'Click Generate Bilingual Plan above to build an executive Arabic & English marketing strategy including a 30-day execution calendar, WhatsApp scripts, ad angles, and KPIs.'
-                      )}
-                    </p>
-                  </section>
-                );
-              })()}
             </>
-          )}
-        </main>
-      </ErrorBoundary>
+          ) : (
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+              <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 flex items-center justify-center">
+                <Shield className="w-6 h-6" />
+              </div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                {uiLang === 'ar'
+                  ? 'لوحة الإدارة العامة مخصصة لمدير النظام فقط'
+                  : 'Super-Admin Access Required'}
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                {uiLang === 'ar'
+                  ? 'يتطلب الدخول إلى لوحة التحكم الإدارية حساب مدير النظام العام.'
+                  : 'The global Admin Control Panel is restricted to Platform Super-Admin.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => requestWorkspaceNavigation('overview')}
+                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              >
+                {uiLang === 'ar' ? 'العودة لمساحة عملي' : 'Return to My Workspace'}
+              </button>
+            </section>
+          )
+        ) : workspaceView === 'library' ? (
+          <SavedPlansView
+            plans={savedPlans}
+            productions={accessibleProductions}
+            viewMode={viewMode}
+            isSignedIn={isSessionActive}
+            storageLabel={user ? 'PostgreSQL cloud sync' : 'Local workspace'}
+            isLoading={loadingCloudData}
+            onSignIn={handleSignIn}
+            onOpenPlan={handleOpenSavedPlan}
+            onDeletePlan={handleDeletePlan}
+            onStartNewPlan={() => requestWorkspaceNavigation('studio')}
+          />
+        ) : workspaceView === 'campaigns' ? (
+          <MultiCampaignAdsStudio
+            production={workProduction}
+            allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+            multiCampaignPlan={clientKey ? clientArtifacts[clientKey]?.campaign || null : multiCampaignPlan}
+            adsKit={(clientKey ? clientArtifacts[clientKey]?.ads : adsKitsBySlug[selectedProduction.slug]) || null}
+            viewMode={viewMode}
+            hideProductionStrip={clientsEnabled}
+            brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+            authHeaders={workspaceAuthHeaders}
+            onBillingRequired={openBillingGateModal}
+            uiLang={uiLang}
+            onChangeViewMode={handleChangeViewMode}
+            onUpdateMultiCampaign={(plan) =>
+              clientKey
+                ? updateClientArtifact(clientKey, 'campaign', plan, 'campaign', `Campaigns · ${workProduction.nameEn}`)
+                : handleUpdateMultiCampaign(plan)
+            }
+            onUpdateAdsKit={(kit) =>
+              clientKey
+                ? updateClientArtifact(clientKey, 'ads', kit, 'campaign', `Paid ads kit · ${workProduction.nameEn}`)
+                : handleUpdateAdsKit(kit)
+            }
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'media' ? (
+          <MediaPackageStudio
+            production={workProduction}
+            brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+            authHeaders={workspaceAuthHeaders}
+            onBillingRequired={openBillingGateModal}
+            uiLang={uiLang}
+            viewMode={viewMode}
+            campaignGoal={campaignGoal}
+            positioningHint={activePlan?.planContent?.positioningStatement?.en || workProduction.tone}
+            mediaPackage={(clientKey ? clientArtifacts[clientKey]?.media : mediaPackagesBySlug[selectedProduction.slug]) || null}
+            onChangeViewMode={handleChangeViewMode}
+            onUpdatePackage={(pkg) =>
+              clientKey
+                ? updateClientArtifact(clientKey, 'media', pkg, 'media', `Media package · ${workProduction.nameEn}`)
+                : handleUpdateMediaPackage(pkg)
+            }
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'funnel' ? (
+          <EndToEndGrowthHub
+            production={workProduction}
+            allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+            funnelKit={(clientKey ? clientArtifacts[clientKey]?.funnel : funnelKitsBySlug[selectedProduction.slug]) || null}
+            leads={crmLeads}
+            viewMode={viewMode}
+            hideProductionStrip={clientsEnabled}
+            brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+            authHeaders={workspaceAuthHeaders}
+            onBillingRequired={openBillingGateModal}
+            uiLang={uiLang}
+            onUpdateFunnelKit={(kit) =>
+              clientKey
+                ? updateClientArtifact(clientKey, 'funnel', kit, 'campaign', `Funnel kit · ${workProduction.nameEn}`)
+                : handleUpdateFunnelKit(kit)
+            }
+            onSaveLeads={handleSaveLeads}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'learning' ? (
+          <PublicLearningHub
+            production={selectedProduction}
+            learningHub={learningHubsBySlug[selectedProduction.slug] || null}
+            viewMode={viewMode}
+            onChangeViewMode={handleChangeViewMode}
+            onUpdateLearningHub={handleUpdateLearningHub}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'manual' ? (
+          <UserManualStudio
+            production={selectedProduction}
+            manual={manualsBySlug[selectedProduction.slug] || null}
+            viewMode={viewMode}
+            onChangeViewMode={handleChangeViewMode}
+            onUpdateManual={handleUpdateManual}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'concierge' ? (
+          <AiConciergeHub
+            mode="page"
+            uiLang={uiLang}
+            currentView={workspaceView}
+            authHeaders={workspaceAuthHeaders}
+            tenantName={
+              uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn
+            }
+            tenantSlug={selectedProduction.slug}
+            rootDomain={commerceSnapshot.rootDomain}
+            isVisitor={!isWorkspaceAuthenticated}
+            totalTenants={accessibleProductions.length}
+            activeSubscriptions={
+              commerceSnapshot.subscriptions.filter((s) => s.status === 'active').length
+            }
+            activeOneTimeProjects={
+              commerceSnapshot.oneTimeProjects.filter((p) => p.status !== 'closed').length
+            }
+            onNavigateView={handleConciergeNavigate}
+          />
+        ) : workspaceView === 'domains' ? (
+          <DomainHierarchyStudio
+            uiLang={uiLang}
+            snapshot={commerceSnapshot}
+            productions={accessibleProductions}
+            selectedTenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            onSnapshotUpdated={setCommerceSnapshot}
+            onNavigateView={handleConciergeNavigate}
+          />
+        ) : workspaceView === 'commerce' ? (
+          <CommerceRegistrationHub
+            uiLang={uiLang}
+            snapshot={commerceSnapshot}
+            salesTiers={
+              adminSettings.landingPageConfig?.salesTiers || DEFAULT_LANDING_CONFIG.salesTiers
+            }
+            initialModel={commerceInitialModel}
+            onSnapshotUpdated={setCommerceSnapshot}
+            onProvisionedComplete={handleProvisionedFromCommerce}
+            onNavigateView={handleConciergeNavigate}
+          />
+        ) : workspaceView === 'accounting' ? (
+          <AccountingSystemHub
+            uiLang={uiLang}
+            snapshot={commerceSnapshot}
+            tenantSlug={selectedProduction.slug}
+            authHeaders={workspaceAuthHeaders}
+            studioNameEn={effectiveBrandSettings.brandNameEn || selectedProduction.nameEn}
+            studioNameAr={effectiveBrandSettings.brandNameAr || selectedProduction.nameAr}
+            loadError={commerceLoadError}
+            onReloadSnapshot={() => {
+              setCommerceLoadError(null);
+              const slug = !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
+              fetch(`/api/commerce/snapshot?tenantSlug=${encodeURIComponent(slug)}`, {
+                headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': slug },
+              })
+                .then(async (res) => {
+                  const data = await res.json().catch(() => null);
+                  if (!res.ok) throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
+                  const snap = data?.snapshot || data;
+                  if (snap && Array.isArray(snap.domains)) setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
+                })
+                .catch((err) =>
+                  setCommerceLoadError(err instanceof Error ? err.message : 'Unable to load accounting snapshot.')
+                );
+            }}
+            onSnapshotUpdated={setCommerceSnapshot}
+          />
+        ) : workspaceView === 'commsInfra' ? (
+          <CommsWebhookInfraHub
+            uiLang={uiLang}
+            snapshot={platformSnapshot}
+            productions={accessibleProductions}
+            selectedTenantSlug={selectedProduction.slug}
+            isSuperAdmin={isSuperAdmin}
+            authHeaders={workspaceAuthHeaders}
+            onSnapshotUpdated={setPlatformSnapshot}
+            onFeedback={setBrandedFeedback}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'docsCycle' ? (
+          <DocumentCycleStudio
+            uiLang={uiLang}
+            platformSnapshot={platformSnapshot}
+            commerceSnapshot={commerceSnapshot}
+            selectedTenantSlug={selectedProduction.slug}
+            onPlatformUpdated={setPlatformSnapshot}
+            onFeedback={setBrandedFeedback}
+            onNotify={showBanner}
+          />
+        ) : workspaceView === 'tenantUsers' ? (
+          <TenantUsersHub
+            uiLang={uiLang}
+            snapshot={platformSnapshot}
+            selectedTenantSlug={selectedProduction.slug}
+            onSnapshotUpdated={setPlatformSnapshot}
+            onFeedback={setBrandedFeedback}
+            onNotify={showBanner}
+          />
+        ) : (
+          <>
+            <CampaignBriefPanel
+              production={workProduction}
+              viewMode={viewMode}
+              liveAudit={activeAudit}
+              isAuditing={isAuditing}
+              isGenerating={isGenerating}
+              campaignGoal={campaignGoal}
+              monthlyBudgetUsd={monthlyBudgetUsd}
+              timeframeDays={timeframeDays}
+              targetMarketsText={targetMarketsText}
+              strategistContext={strategistContext}
+              onChangeGoal={setCampaignGoal}
+              onChangeBudget={setMonthlyBudgetUsd}
+              onChangeTimeframe={setTimeframeDays}
+              onChangeTargetMarkets={setTargetMarketsText}
+              onChangeContext={setStrategistContext}
+              onInspectSite={handleInspectSite}
+              onGeneratePlan={handleGeneratePlan}
+              compact={Boolean(activePlan)}
+            />
 
-      {isSuperAdmin && (
-        <AddProductionModal
-          isOpen={addModalOpen}
-          isSaving={isSaving}
-          onClose={() => setAddModalOpen(false)}
-          onAdd={handleAddProduction}
-        />
-      )}
+            {isGenerating ? (
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 space-y-5">
+                <div className="space-y-1.5">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    {activeClient
+                      ? uiLang === 'ar'
+                        ? `جاري بناء خطة تسويقية ثنائية اللغة للعميل ${workProduction.nameAr}`
+                        : `Building bilingual marketing plan for ${workProduction.nameEn}`
+                      : `${t.common.buildingPlan} ${uiLang === 'ar' ? workProduction.nameAr : workProduction.nameEn}`}
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {t.common.buildingPlanDesc}
+                  </p>
+                </div>
+                <div className="space-y-3 pt-2">
+                  <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-3/4 animate-pulse" />
+                  <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-full animate-pulse" />
+                  <div className="h-4 bg-slate-100 dark:bg-slate-800 rounded w-5/6 animate-pulse" />
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3">
+                    <div className="h-28 bg-slate-100 dark:bg-slate-800 rounded-lg animate-pulse" />
+                    <div className="h-28 bg-slate-100 dark:bg-slate-800 rounded-lg animate-pulse" />
+                  </div>
+                </div>
+              </section>
+            ) : activePlan ? (
+              <PlanViewer
+                planId={activePlan.id}
+                productionSlug={activePlan.productionSlug}
+                productionNameEn={activePlan.productionNameEn}
+                productionNameAr={activePlan.productionNameAr}
+                productionUrl={activePlan.productionUrl}
+                sectorEn={workProduction.sectorEn}
+                summaryEn={workProduction.summaryEn}
+                titleEn={activePlan.titleEn}
+                titleAr={activePlan.titleAr}
+                campaignGoal={activePlan.campaignGoal}
+                monthlyBudgetUsd={activePlan.monthlyBudgetUsd}
+                timeframeDays={activePlan.timeframeDays}
+                targetMarkets={activePlan.targetMarkets}
+                status={activePlan.status}
+                notes={activePlan.notes}
+                liveAudit={activePlan.liveAudit}
+                planContent={activePlan.planContent}
+                viewMode={viewMode}
+                isSignedIn={isSessionActive}
+                isSaving={isSaving}
+                hasUnsavedChanges={!activePlan.id}
+                onChangeViewMode={handleChangeViewMode}
+                onSaveToCloud={handleSaveCurrentPlan}
+                onUpdateStatus={handleUpdateStatus}
+                onSaveNotesAndTitle={handleSaveNotesAndTitle}
+                onNavigateNext={(nextView) =>
+                  requestWorkspaceNavigation(nextView, { tenantSlug: selectedProduction.slug })
+                }
+              />
+            ) : (() => {
+              const targetUrl = (activeAudit?.url || workProduction.url || '').trim();
+              const targetName = uiLang === 'ar' ? workProduction.nameAr : workProduction.nameEn;
+              return (
+                <section
+                  dir={uiLang === 'ar' ? 'rtl' : 'ltr'}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4"
+                >
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    {activeClient
+                      ? uiLang === 'ar'
+                        ? `جاهز لإعداد خطة تسويقية ثنائية اللغة للعميل ${targetName}`
+                        : `Ready to build a bilingual marketing plan for ${targetName}`
+                      : `${t.common.readyTitle} ${targetName}`}
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
+                    {targetUrl ? (
+                      <>
+                        {t.common.readyDescPrefix}{' '}
+                        <span dir="ltr" className="font-mono-tabular text-teal-800 dark:text-teal-300 inline-block">
+                          {targetUrl}
+                        </span>{' '}
+                        {t.common.readyDescSuffix}
+                      </>
+                    ) : uiLang === 'ar' ? (
+                      'اضغط على توليد الخطة في الأعلى لإعداد استراتيجية تنفيذية شاملة بالعربية والإنجليزية تتضمن جدول 30 يوماً، ونصوص واتساب، والإعلانات، ومؤشرات الأداء.'
+                    ) : (
+                      'Click Generate Bilingual Plan above to build an executive Arabic & English marketing strategy including a 30-day execution calendar, WhatsApp scripts, ad angles, and KPIs.'
+                    )}
+                  </p>
+                </section>
+              );
+            })()}
+          </>
+        )}
+      </main>
+    </ErrorBoundary>
 
-      {!isDirectCustomerSession && (
-        <TenantOnboardingWizard
-          isOpen={onboardingWizardOpen}
-          tenant={selectedProduction}
-          authHeaders={workspaceAuthHeaders}
-          uiLang={uiLang}
-          onClose={() => setOnboardingWizardOpen(false)}
-          onNavigateView={(v) => requestWorkspaceNavigation(v, { tenantSlug: selectedProduction.slug })}
-          onNotify={showBanner}
-          onTenantUpdated={refreshRegisteredTenants}
-        />
-      )}
+    {isSuperAdmin && (
+      <AddProductionModal
+        isOpen={addModalOpen}
+        isSaving={isSaving}
+        onClose={() => setAddModalOpen(false)}
+        onAdd={handleAddProduction}
+      />
+    )}
 
-      <BillingPaymentModal
-        isOpen={billingModalOpen}
-        tenantSlug={selectedProduction.slug}
-        tenantName={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
+    {!isDirectCustomerSession && (
+      <TenantOnboardingWizard
+        isOpen={onboardingWizardOpen}
+        tenant={selectedProduction}
         authHeaders={workspaceAuthHeaders}
-        clientUser={clientUser}
-        isSuperAdmin={isSuperAdmin}
         uiLang={uiLang}
-        initialTab={billingModalInitialTab}
-        gateMessage={billingGateMessage}
-        onClose={() => {
-          setBillingModalOpen(false);
-          setBillingGateMessage(null);
-          setBillingModalInitialTab(undefined);
-        }}
+        onClose={() => setOnboardingWizardOpen(false)}
+        onNavigateView={(v) => requestWorkspaceNavigation(v, { tenantSlug: selectedProduction.slug })}
         onNotify={showBanner}
+        onTenantUpdated={refreshRegisteredTenants}
       />
+    )}
 
-      <SaasCommandPalette
-        isOpen={commandPaletteOpen}
-        uiLang={uiLang}
-        productions={accessibleProductions}
-        selectedSlug={selectedProduction.slug}
-        navTargets={[
-          ...(!isIsolatedAgencyContext
-            ? [
-                { id: 'home', label: t.nav.home, section: t.sections.studioCore, keywords: 'landing pricing showcase' },
-                { id: 'overview', label: t.nav.overview, section: t.sections.studioCore, keywords: 'portfolio dashboard' },
-              ]
-            : [
-                { id: 'tenantHome', label: uiLang === 'ar' ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page', section: t.sections.studioCore, keywords: 'agency home landing storefront' },
-              ]),
-          { id: 'e2ePlatform', label: t.nav.e2ePlatform, section: t.sections.studioCore, keywords: 'end to end marketing lifecycle calendar automation workflows competitor seo geo attribution roas ab test orchestrator' },
-          { id: 'directAgency', label: t.nav.directAgency, section: t.sections.growthDelivery, keywords: 'direct customer price offer quote rfq non saas agency proposal per request chat customer id' },
-          { id: 'idControlHub', label: t.nav.idControlHub, section: t.sections.operations, keywords: 'id engine registry control panel edit delete archive cancel restore tenant client request process operation creation generation' },
-          { id: 'templatesHub', label: t.nav.templatesHub, section: t.sections.studioCore, keywords: 'ready ai templates presets brand marketing plan media graphic ads proposal' },
-          { id: 'graphics', label: t.nav.graphics, section: t.sections.studioCore, keywords: 'poster design banner image png' },
-          { id: 'studio', label: t.nav.studio, section: t.sections.studioCore, keywords: 'strategy marketing plan' },
-          { id: 'brand', label: t.nav.brand, section: t.sections.studioCore, keywords: 'logo identity docs letterhead' },
-          { id: 'campaigns', label: t.nav.campaigns, section: t.sections.growthDelivery, keywords: 'paid ads meta tiktok google' },
-          { id: 'media', label: t.nav.media, section: t.sections.growthDelivery, keywords: 'video reels voice zip social' },
-          { id: 'funnel', label: t.nav.funnel, section: t.sections.growthDelivery, keywords: 'crm leads drip' },
-          { id: 'proposalsHub', label: t.nav.proposalsHub, section: t.sections.growthDelivery, keywords: 'proposal offer response quotation pdf excel whatsapp email rfp chat camera scanner contract esign sign' },
-          { id: 'locationsMap', label: t.nav.locationsMap, section: t.sections.growthDelivery, keywords: 'google map contacts address branch office directions location places' },
-          { id: 'portal', label: t.nav.portal, section: t.sections.growthDelivery, keywords: 'sales clients invoices tickets' },
-          { id: 'clientAuth', label: t.nav.clientAuth, section: t.sections.growthDelivery, keywords: 'register login profile password' },
-          { id: 'concierge', label: t.nav.concierge, section: t.sections.commerceInfra, keywords: 'ai customer service voice pdf camera subagent guider' },
-          { id: 'commsInfra', label: t.nav.commsInfra, section: t.sections.commerceInfra, keywords: 'email whatsapp sms phone webhook postgresql custom domain marketing-ye.online' },
-          { id: 'docsCycle', label: t.nav.docsCycle, section: t.sections.commerceInfra, keywords: 'pdf excel xlsx csv import export documents report' },
-          { id: 'tenantUsers', label: t.nav.tenantUsers, section: t.sections.commerceInfra, keywords: 'users team rbac profile permissions mfa' },
-          { id: 'domains', label: t.nav.domains, section: t.sections.commerceInfra, keywords: 'subdomain dns ssl hierarchy tree tenant' },
-          { id: 'commerce', label: t.nav.commerce, section: t.sections.commerceInfra, keywords: 'self register checkout payment saas one time project mada stripe wire usdt' },
-          { id: 'accounting', label: t.nav.accounting, section: t.sections.commerceInfra, keywords: 'double entry ledger journal trial balance pnl invoice vat expenses' },
-          { id: 'analyticsHub', label: t.nav.analyticsHub, section: t.sections.operations, keywords: 'visitors viewers traffic analyzer telemetry report pdf excel ai' },
-          { id: 'historyHub', label: t.nav.historyHub, section: t.sections.operations, keywords: 'history records audit log vault changes' },
-          { id: 'backupsHub', label: t.nav.backupsHub, section: t.sections.operations, keywords: 'backup automatic manual snapshot 7 day 1 week cleaner restore' },
-          { id: 'learning', label: t.nav.learning, section: t.sections.operations, keywords: 'academy courses lessons' },
-          { id: 'manual', label: t.nav.manual, section: t.sections.operations, keywords: 'user guide manual docs' },
-          { id: 'library', label: t.nav.library, section: t.sections.operations, keywords: 'saved archive' },
-          ...(isSuperAdmin
-            ? [{ id: 'admin', label: t.nav.admin, section: t.sections.operations, keywords: 'settings brand security vault' }]
-            : []),
-        ]}
-        onClose={() => setCommandPaletteOpen(false)}
-        onNavigate={(viewId) => requestWorkspaceNavigation(viewId as WorkspaceViewId)}
-        onSelectProduction={handleSelectProduction}
-        onToggleLanguage={() => setUiLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
-        onAddProduction={() => {
-          if (isSuperAdmin) setAddModalOpen(true);
-        }}
-      />
+    <BillingPaymentModal
+      isOpen={billingModalOpen}
+      tenantSlug={selectedProduction.slug}
+      tenantName={uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
+      authHeaders={workspaceAuthHeaders}
+      clientUser={clientUser}
+      isSuperAdmin={isSuperAdmin}
+      uiLang={uiLang}
+      initialTab={billingModalInitialTab}
+      gateMessage={billingGateMessage}
+      onClose={() => {
+        setBillingModalOpen(false);
+        setBillingGateMessage(null);
+        setBillingModalInitialTab(undefined);
+      }}
+      onNotify={showBanner}
+    />
 
-      <UserProfileDrawer
-        open={profileDrawerOpen}
-        onClose={() => setProfileDrawerOpen(false)}
-        initialTab={profileDrawerInitialTab}
-        uiLang={uiLang}
-        isSuperAdmin={isSuperAdmin}
-        isSessionActive={isSessionActive}
-        authLoading={authLoading}
-        selectedProduction={selectedProduction}
-        activeAdminProfile={activeAdminProfile}
-        clientUser={clientUser}
-        platformUserLabel={user?.displayName || user?.email || null}
-        platformUserEmail={user?.email || null}
-        authHeaders={workspaceAuthHeaders}
-        surfaceTheme={surfaceTheme}
-        accentTheme={accentTheme}
-        accentOptions={ACCENT_THEMES}
-        onChangeUiLang={setUiLang}
-        onChangeSurfaceTheme={setSurfaceTheme}
-        onChangeAccentTheme={setAccentTheme}
-        onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-        onBrandUpdated={(saved) => {
-          setLiveAgencyBrand(saved);
-          refreshRegisteredTenants();
-        }}
-        onNotify={showBanner}
-      />
+    <SaasCommandPalette
+      isOpen={commandPaletteOpen}
+      uiLang={uiLang}
+      productions={accessibleProductions}
+      selectedSlug={selectedProduction.slug}
+      navTargets={[
+        ...(!isIsolatedAgencyContext
+          ? [
+            { id: 'home', label: t.nav.home, section: t.sections.studioCore, keywords: 'landing pricing showcase' },
+            { id: 'overview', label: t.nav.overview, section: t.sections.studioCore, keywords: 'portfolio dashboard' },
+          ]
+          : [
+            { id: 'tenantHome', label: uiLang === 'ar' ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page', section: t.sections.studioCore, keywords: 'agency home landing storefront' },
+          ]),
+        { id: 'e2ePlatform', label: t.nav.e2ePlatform, section: t.sections.studioCore, keywords: 'end to end marketing lifecycle calendar automation workflows competitor seo geo attribution roas ab test orchestrator' },
+        { id: 'directAgency', label: t.nav.directAgency, section: t.sections.growthDelivery, keywords: 'direct customer price offer quote rfq non saas agency proposal per request chat customer id' },
+        { id: 'idControlHub', label: t.nav.idControlHub, section: t.sections.operations, keywords: 'id engine registry control panel edit delete archive cancel restore tenant client request process operation creation generation' },
+        { id: 'templatesHub', label: t.nav.templatesHub, section: t.sections.studioCore, keywords: 'ready ai templates presets brand marketing plan media graphic ads proposal' },
+        { id: 'graphics', label: t.nav.graphics, section: t.sections.studioCore, keywords: 'poster design banner image png' },
+        { id: 'studio', label: t.nav.studio, section: t.sections.studioCore, keywords: 'strategy marketing plan' },
+        { id: 'brand', label: t.nav.brand, section: t.sections.studioCore, keywords: 'logo identity docs letterhead' },
+        { id: 'campaigns', label: t.nav.campaigns, section: t.sections.growthDelivery, keywords: 'paid ads meta tiktok google' },
+        { id: 'media', label: t.nav.media, section: t.sections.growthDelivery, keywords: 'video reels voice zip social' },
+        { id: 'funnel', label: t.nav.funnel, section: t.sections.growthDelivery, keywords: 'crm leads drip' },
+        { id: 'proposalsHub', label: t.nav.proposalsHub, section: t.sections.growthDelivery, keywords: 'proposal offer response quotation pdf excel whatsapp email rfp chat camera scanner contract esign sign' },
+        { id: 'locationsMap', label: t.nav.locationsMap, section: t.sections.growthDelivery, keywords: 'google map contacts address branch office directions location places' },
+        { id: 'portal', label: t.nav.portal, section: t.sections.growthDelivery, keywords: 'sales clients invoices tickets' },
+        { id: 'clientAuth', label: t.nav.clientAuth, section: t.sections.growthDelivery, keywords: 'register login profile password' },
+        { id: 'concierge', label: t.nav.concierge, section: t.sections.commerceInfra, keywords: 'ai customer service voice pdf camera subagent guider' },
+        { id: 'commsInfra', label: t.nav.commsInfra, section: t.sections.commerceInfra, keywords: 'email whatsapp sms phone webhook postgresql custom domain marketing-ye.online' },
+        { id: 'docsCycle', label: t.nav.docsCycle, section: t.sections.commerceInfra, keywords: 'pdf excel xlsx csv import export documents report' },
+        { id: 'tenantUsers', label: t.nav.tenantUsers, section: t.sections.commerceInfra, keywords: 'users team rbac profile permissions mfa' },
+        { id: 'domains', label: t.nav.domains, section: t.sections.commerceInfra, keywords: 'subdomain dns ssl hierarchy tree tenant' },
+        { id: 'commerce', label: t.nav.commerce, section: t.sections.commerceInfra, keywords: 'self register checkout payment saas one time project mada stripe wire usdt' },
+        { id: 'accounting', label: t.nav.accounting, section: t.sections.commerceInfra, keywords: 'double entry ledger journal trial balance pnl invoice vat expenses' },
+        { id: 'analyticsHub', label: t.nav.analyticsHub, section: t.sections.operations, keywords: 'visitors viewers traffic analyzer telemetry report pdf excel ai' },
+        { id: 'historyHub', label: t.nav.historyHub, section: t.sections.operations, keywords: 'history records audit log vault changes' },
+        { id: 'backupsHub', label: t.nav.backupsHub, section: t.sections.operations, keywords: 'backup automatic manual snapshot 7 day 1 week cleaner restore' },
+        { id: 'learning', label: t.nav.learning, section: t.sections.operations, keywords: 'academy courses lessons' },
+        { id: 'manual', label: t.nav.manual, section: t.sections.operations, keywords: 'user guide manual docs' },
+        { id: 'library', label: t.nav.library, section: t.sections.operations, keywords: 'saved archive' },
+        ...(isSuperAdmin
+          ? [{ id: 'admin', label: t.nav.admin, section: t.sections.operations, keywords: 'settings brand security vault' }]
+          : []),
+      ]}
+      onClose={() => setCommandPaletteOpen(false)}
+      onNavigate={(viewId) => requestWorkspaceNavigation(viewId as WorkspaceViewId)}
+      onSelectProduction={handleSelectProduction}
+      onToggleLanguage={() => setUiLang((prev) => (prev === 'en' ? 'ar' : 'en'))}
+      onAddProduction={() => {
+        if (isSuperAdmin) setAddModalOpen(true);
+      }}
+    />
 
-      {renderGlobalConciergeOverlay()}
-      <BrandedFeedbackOverlay
-        state={brandedFeedback}
-        uiLang={uiLang}
-        onDismiss={() => setBrandedFeedback(null)}
-      />
-    </div>
-  );
+    <UserProfileDrawer
+      open={profileDrawerOpen}
+      onClose={() => setProfileDrawerOpen(false)}
+      initialTab={profileDrawerInitialTab}
+      uiLang={uiLang}
+      isSuperAdmin={isSuperAdmin}
+      isSessionActive={isSessionActive}
+      authLoading={authLoading}
+      selectedProduction={selectedProduction}
+      activeAdminProfile={activeAdminProfile}
+      clientUser={clientUser}
+      platformUserLabel={user?.displayName || user?.email || null}
+      platformUserEmail={user?.email || null}
+      authHeaders={workspaceAuthHeaders}
+      surfaceTheme={surfaceTheme}
+      accentTheme={accentTheme}
+      accentOptions={ACCENT_THEMES}
+      onChangeUiLang={setUiLang}
+      onChangeSurfaceTheme={setSurfaceTheme}
+      onChangeAccentTheme={setAccentTheme}
+      onNavigateView={(nextView) => requestWorkspaceNavigation(nextView)}
+      onSignIn={handleSignIn}
+      onSignOut={handleSignOut}
+      onBrandUpdated={(saved) => {
+        setLiveAgencyBrand(saved);
+        refreshRegisteredTenants();
+      }}
+      onNotify={showBanner}
+    />
+
+    {renderGlobalConciergeOverlay()}
+    <BrandedFeedbackOverlay
+      state={brandedFeedback}
+      uiLang={uiLang}
+      onDismiss={() => setBrandedFeedback(null)}
+    />
+  </div>
+);
 }
