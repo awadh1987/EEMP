@@ -14,14 +14,21 @@
     --font-arabic: 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-    /* Strict Two-Color EEMP Brand Tokens (Adapted to Sovereign Amber + Warm Obsidian):
-       Color 1 = Sovereign Amber Gold (#f59e0b / #d97706)
-       Color 2 = Warm Obsidian Carbon (#0e0d0b) / Warm Alabaster Paper (#faf9f6) */
-    --eemp-brand-primary: #f59e0b;
+    /* Two-Level Dynamic Brand CSS Variables (EEMP Root & Isolated Tenants) */
+    --brand-primary: #f59e0b;
+    --brand-accent: #0e0d0b;
+    --brand-primary-hover: #d97706;
+    --brand-primary-soft: rgba(245, 158, 11, 0.14);
+    --brand-accent-soft: rgba(14, 13, 11, 0.14);
+    --brand-on-primary: #0e0d0b;
+    --brand-on-accent: #ffffff;
+
+    /* Legacy EEMP Brand Tokens synced dynamically with --brand-* */
+    --eemp-brand-primary: var(--brand-primary);
     --eemp-brand-primary-light: #fbbf24;
-    --eemp-brand-secondary: #0e0d0b;
-    --eemp-light-accent: #f59e0b;
-    --eemp-light-secondary: #d97706;
+    --eemp-brand-secondary: var(--brand-accent);
+    --eemp-light-accent: var(--brand-primary);
+    --eemp-light-secondary: var(--brand-primary-hover);
     --eemp-glass-alpha: 0.94;
     --eemp-glass-blur: 14px;
 
@@ -136,9 +143,57 @@
   }
 
   *:focus-visible {
-    outline: 2px solid #f59e0b;
+    outline: 2px solid var(--brand-primary);
     outline-offset: 2px;
   }
+}
+
+/* Dynamic Two-Level Brand Utility Classes */
+.bg-brand-primary {
+  background-color: var(--brand-primary);
+}
+.hover-bg-brand-primary:hover {
+  background-color: var(--brand-primary-hover);
+}
+.text-brand-on-primary {
+  color: var(--brand-on-primary);
+}
+.text-brand-primary {
+  color: var(--brand-primary);
+}
+.border-brand-primary {
+  border-color: var(--brand-primary);
+}
+.bg-brand-soft {
+  background-color: var(--brand-primary-soft);
+}
+.bg-brand-accent {
+  background-color: var(--brand-accent);
+}
+.text-brand-accent {
+  color: var(--brand-accent);
+}
+.ring-brand-primary {
+  --tw-ring-color: var(--brand-primary);
+}
+.btn-brand-primary {
+  background-color: var(--brand-primary);
+  color: var(--brand-on-primary);
+  transition: background-color 150ms ease, filter 150ms ease, border-color 150ms ease;
+}
+.btn-brand-primary:hover:not(:disabled) {
+  background-color: var(--brand-primary-hover);
+}
+.pill-brand-soft {
+  background-color: var(--brand-primary-soft);
+  color: var(--brand-primary);
+  border-color: color-mix(in srgb, var(--brand-primary) 35%, transparent);
+}
+.hover-border-brand:hover {
+  border-color: color-mix(in srgb, var(--brand-primary) 65%, transparent);
+}
+.hover-text-brand:hover {
+  color: var(--brand-primary);
 }
 
 /* ============================================================================

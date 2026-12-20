@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -23,6 +23,10 @@ import {
   UserCircle2,
   X,
 } from 'lucide-react';
+import { normalizeHost, ROOT_PLATFORM_HOSTS } from '../utils/authHeaders';
+import { isSafeImageDataUrl } from '../utils/imageUpload';
+import type { PlatformPricingTierItem } from './PlatformTiersManager';
+import type { PublicSiteConfigRecord } from './PublicSiteMediaCms';
 import heroStudioImg from '../assets/images/eemp_hero_studio_1797351284271.jpg';
 import graphicDesignImg from '../assets/images/eemp_graphic_design_1797351284074.jpg';
 import aiAdsImg from '../assets/images/eemp_ai_ads_showcase_1797351285925.jpg';
@@ -317,6 +321,58 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
   const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
 
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
+  const [livePlatformTiers, setLivePlatformTiers] = useState<PlatformPricingTierItem[] | null>(null);
+  const [rootSiteConfig, setRootSiteConfig] = useState<PublicSiteConfigRecord | null>(null);
+
+  const isTenantHost = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const h = normalizeHost(window.location.hostname);
+    return Boolean(h && !ROOT_PLATFORM_HOSTS.has(h) && h !== 'eemp.marketing-ye.online');
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (isTenantHost) return;
+    Promise.all([
+      fetch('/api/public/tiers').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch('/api/public/site-config?tenantSlug=eemp').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([tiersData, cfgData]) => {
+      if (!active) return;
+      if (Array.isArray(tiersData?.tiers)) {
+        setLivePlatformTiers(tiersData.tiers as PlatformPricingTierItem[]);
+      }
+      if (cfgData?.siteConfig) {
+        setRootSiteConfig(cfgData.siteConfig as PublicSiteConfigRecord);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isTenantHost]);
+
+  const effectiveSalesTiers = useMemo<SalesTierPackage[]>(() => {
+    if (!livePlatformTiers) return config.salesTiers;
+    return livePlatformTiers.map((t) => ({
+      id: t.id,
+      tierKey: (t.tierKey as ClientAccountTier) || 'starter',
+      nameEn: t.nameEn,
+      nameAr: t.nameAr,
+      audienceEn: t.audienceEn,
+      audienceAr: t.audienceAr,
+      monthlyPriceUsd: t.monthlyPriceUsd,
+      featured: t.isFeatured,
+      limits: {
+        tenants: t.badgeEn || t.tierKey.toUpperCase(),
+        aiCreditsPerMonth: `${t.includedCredits} AI cr/mo`,
+        videoExportsPerMonth: t.trialDays > 0 ? `${t.trialDays}d trial` : 'Instant',
+        clientPortals: `-${t.annualDiscountPct}% annual`,
+      },
+      featuresEn: t.bulletsEn,
+      featuresAr: t.bulletsAr,
+      ctaLabelEn: t.monthlyPriceUsd <= 0 ? 'Start Free Workspace' : `Start ${t.nameEn}`,
+      ctaLabelAr: t.monthlyPriceUsd <= 0 ? 'ابدأ مجاناً' : `ابدأ ${t.nameAr}`,
+    }));
+  }, [livePlatformTiers, config.salesTiers]);
   const [market, setMarket] = useState<MarketCode>(() => readMarketFromUrl(defaultCurrency));
   const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>(
     () => MARKET_PROFILES[readMarketFromUrl(defaultCurrency)].currency
@@ -660,14 +716,14 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               >
                 <span
                   className={`w-5 h-5 rounded-lg inline-flex items-center justify-center transition-colors ${
-                    surfaceTheme === 'light' ? 'bg-amber-500 text-stone-950' : 'text-slate-400'
+                    surfaceTheme === 'light' ? 'bg-brand-primary text-brand-on-primary' : 'text-slate-400'
                   }`}
                 >
                   <Sun className="w-3 h-3" />
                 </span>
                 <span
                   className={`w-5 h-5 rounded-lg inline-flex items-center justify-center transition-colors ${
-                    surfaceTheme !== 'light' ? 'bg-amber-500 text-stone-950' : 'text-slate-500'
+                    surfaceTheme !== 'light' ? 'bg-brand-primary text-brand-on-primary' : 'text-slate-500'
                   }`}
                 >
                   <Moon className="w-3 h-3" />
@@ -687,14 +743,22 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             <button
               type="button"
               onClick={() => onEnterWorkspace('e2ePlatform')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold btn-brand-primary rounded-xl transition-colors whitespace-nowrap shadow-xs"
             >
               {isAuthenticated ? (
                 <LogIn className="w-3.5 h-3.5 shrink-0" />
               ) : (
                 <Lock className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>{isAr ? 'دخول EEMP' : 'Enter EEMP'}</span>
+              <span>
+                {isTenantHost
+                  ? isAr
+                    ? 'تسجيل الدخول'
+                    : 'Login'
+                  : isAr
+                  ? 'دخول EEMP'
+                  : 'Enter EEMP'}
+              </span>
             </button>
           </div>
         </div>
@@ -710,7 +774,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             <div className="lg:col-span-6 flex flex-col justify-between space-y-6 py-1">
               <SlideIn direction="from-top-left" immediate delayMs={40} className="space-y-4">
                 <div className="inline-flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold pill-brand-soft border">
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>{isAr ? activeMarketProfile.heroBadgeAr : activeMarketProfile.heroBadgeEn}</span>
                   </span>
@@ -720,11 +784,13 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                 </div>
 
                 <h1 className="text-[clamp(2.2rem,3.9vw,3.45rem)] font-extrabold tracking-tight leading-[1.12] text-slate-950 dark:text-[#f5f2eb] text-balance">
-                  {isAr ? config.heroHeadlineAr : config.heroHeadlineEn}
+                  {(isAr ? rootSiteConfig?.heroTitleAr : rootSiteConfig?.heroTitleEn) ||
+                    (isAr ? config.heroHeadlineAr : config.heroHeadlineEn)}
                 </h1>
 
                 <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                  {isAr ? activeMarketProfile.framingAr : activeMarketProfile.framingEn}
+                  {(isAr ? rootSiteConfig?.heroSubtitleAr : rootSiteConfig?.heroSubtitleEn) ||
+                    (isAr ? activeMarketProfile.framingAr : activeMarketProfile.framingEn)}
                 </p>
               </SlideIn>
 
@@ -755,7 +821,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                           onEnterWorkspace('clientAuth');
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold btn-brand-primary rounded-xl transition-colors"
                     >
                       <span>{isAr ? 'ابدأ تجربة 30 يوماً مجاناً' : 'Start 30-Day Free Trial'}</span>
                       <ArrowIcon className="w-3.5 h-3.5" />
@@ -975,7 +1041,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               <button
                 type="button"
                 onClick={scrollToSalesTiers}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold btn-brand-primary rounded-lg transition-colors"
               >
                 <span>{isAr ? 'استعرض الباقات' : 'View Plans'}</span>
                 <ArrowIcon className="w-3.5 h-3.5" />
@@ -1042,7 +1108,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       onClick={() => toggleServiceInScope(svc.serviceCatalogId)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                         isSelected
-                          ? 'bg-amber-500 text-stone-950'
+                          ? 'bg-brand-primary text-brand-on-primary'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
                       }`}
                     >
@@ -1097,7 +1163,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
               <div
                 className="h-full p-5 rounded-2xl bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] space-y-2"
               >
-                <span className="inline-block text-xs font-mono-tabular font-bold px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                <span className="inline-block text-xs font-mono-tabular font-bold px-2.5 py-0.5 rounded-md pill-brand-soft border">
                   {isAr ? `المرحلة ${step.num}` : `STEP ${step.num}`}
                 </span>
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-50">
@@ -1141,7 +1207,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       }}
                       className={`text-start p-3 rounded-xl border text-xs transition-colors ${
                         active
-                          ? 'bg-amber-500 text-stone-950 border-amber-400 font-bold'
+                          ? 'bg-brand-primary text-brand-on-primary border-brand-primary font-bold'
                           : 'bg-white/5 text-slate-200 border-white/10 hover:border-amber-400/50'
                       }`}
                     >
@@ -1218,7 +1284,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                     setSelectedServiceIds(preset.recommendedServiceIds);
                     scrollToSalesTiers();
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold btn-brand-primary rounded-xl transition-colors"
                 >
                   <span>{isAr ? 'استعرض الباقات والأسعار' : 'Explore Plans & Pricing'}</span>
                   <ArrowIcon className="w-3.5 h-3.5" />
@@ -1621,7 +1687,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenTenantHome(prod)}
-                        className="w-full px-3 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors"
+                        className="w-full px-3 py-2 text-xs font-bold btn-brand-primary rounded-lg transition-colors"
                       >
                         {isAr ? 'صفحة الوكالة وطلب عرض سعر' : 'Agency Home & Price Offer'}
                       </button>
@@ -1631,7 +1697,15 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                         className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
                       >
                         {!isAuthenticated && <Lock className="w-3 h-3 shrink-0 opacity-75" />}
-                        <span>{isAr ? 'دخول مساحة عمل الوكالة' : 'Open Agency Workspace'}</span>
+                        <span>
+                          {isTenantHost
+                            ? isAr
+                              ? 'تسجيل الدخول'
+                              : 'Login'
+                            : isAr
+                            ? 'دخول مساحة عمل الوكالة'
+                            : 'Open Agency Workspace'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1643,9 +1717,11 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
         )}
 
         {/* ==================================================================
-            5. SAAS SALES TIERS & MULTI-CURRENCY PRICING + ONBOARDING FORM
+            5. SAAS SALES TIERS & MULTI-CURRENCY PRICING + ONBOARDING FORM (EEMP Root Only)
         ================================================================== */}
-        {config.showSalesTiers && (
+        {!isTenantHost &&
+          config.showSalesTiers &&
+          rootSiteConfig?.sectionsVisibility?.tiers !== false && (
           <section
             id="sales-tiers"
             className="py-14 border-t border-slate-200 dark:border-slate-800 space-y-10"
@@ -1705,7 +1781,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 items-stretch">
-              {config.salesTiers.map((tier, idx) => (
+              {effectiveSalesTiers.map((tier, idx) => (
                 <SlideIn
                   key={tier.id}
                   direction={tierDirs[idx % tierDirs.length]}
@@ -1798,8 +1874,8 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                     onClick={() => handleChooseTier(tier)}
                     className={`w-full py-2.5 px-4 text-xs font-bold rounded-xl transition-colors ${
                       tier.featured
-                        ? 'bg-amber-500 hover:bg-amber-400 text-stone-950'
-                        : 'bg-slate-900 dark:bg-amber-500/15 dark:border dark:border-amber-500/40 hover:bg-slate-800 dark:hover:bg-amber-500 dark:hover:text-stone-950 text-white dark:text-amber-300'
+                        ? 'btn-brand-primary'
+                        : 'bg-slate-900 dark:bg-brand-soft dark:border dark:border-brand-primary/40 hover:bg-slate-800 text-white dark:text-brand-primary'
                     }`}
                   >
                     {isAr ? tier.ctaLabelAr : tier.ctaLabelEn}
@@ -2011,7 +2087,7 @@ export const StudioHomeLanding: React.FC<StudioHomeLandingProps> = ({
                     setInspectedService(null);
                     scrollToSalesTiers();
                   }}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl btn-brand-primary"
                 >
                   <span>{isAr ? 'اختر الباقة المناسبة' : 'Choose Your Plan'}</span>
                   <ArrowIcon className="w-3.5 h-3.5" />

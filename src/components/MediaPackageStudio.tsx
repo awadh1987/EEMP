@@ -34,6 +34,7 @@ import type {
 } from '../types/mediaPackage';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 import { renderBrandAndFaviconKit, renderMarketingImages } from '../utils/mediaRenderer';
 import { synthesizePromoVideo } from '../utils/videoSynthesizer';
 import {
@@ -100,6 +101,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang ? uiLang === 'ar' : viewMode === 'ar';
+  const actionFeedback = useActionFeedback();
   const clientBrandVisual = useMemo(() => {
     const palette = brandIdentity ? getBrandPaletteColors(brandIdentity) : null;
     const primary = palette?.primary || production.themeColor || '#0f766e';
@@ -199,6 +201,15 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
 
   const handleGenerateMediaPackage = async () => {
     setIsGeneratingSpec(true);
+    const loadId = actionFeedback.showLoading(
+      `Generating Media Package for ${production.nameEn}`,
+      `جاري توليد الباقة الإعلامية لـ ${production.nameAr}`,
+      {
+        mode: 'overlay',
+        detailEn: 'Creating logo concepts, favicons, social creatives, video storyboard & publish kits…',
+        detailAr: 'إنتاج الشعارات والأيقونات وتصاميم السوشيال وسيناريو الفيديو وحزم النشر…',
+      }
+    );
     try {
       const enrichedPositioning = [
         positioningHint || '',
@@ -229,25 +240,34 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
         if (res.status === 402) {
           const msg402 = formatBilling402Context(data, isAr ? 'توليد الباقة الإعلامية' : 'Media Package Generation', isAr);
           onBillingRequired?.(msg402);
           throw new Error(msg402);
         }
-        throw new Error(extractApiErrorMessage(data, 'Failed to generate media marketing package.', isAr));
+        const errMsg = extractApiErrorMessage(data, 'Failed to generate media marketing package.', isAr);
+        actionFeedback.showError(errMsg, errMsg, handleGenerateMediaPackage);
+        throw new Error(errMsg);
       }
       onUpdatePackage(data.mediaPackage);
+      actionFeedback.showSuccess(
+        `Media package generated for ${production.nameEn}`,
+        `تم توليد الباقة الإعلامية الكاملة لـ ${production.nameAr}`
+      );
       onNotify(
         'success',
         `Complete media package generated for ${production.nameEn}: SVG logo, 5 favicons, 4 social creatives, 12s video storyboard, and 6 platform publish kits.`
       );
     } catch (err) {
+      actionFeedback.dismiss(loadId);
       onNotify(
         'error',
         err instanceof Error ? err.message : 'Media package generation failed.'
       );
     } finally {
+      actionFeedback.dismiss(loadId);
       setIsGeneratingSpec(false);
     }
   };

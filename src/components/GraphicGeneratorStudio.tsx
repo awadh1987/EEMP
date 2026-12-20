@@ -34,6 +34,7 @@ import {
 } from '../utils/graphicCanvasExport';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 
 function deriveClientMonogram(nameEn?: string, nameAr?: string): string {
   const raw = (nameEn || nameAr || '').trim();
@@ -263,6 +264,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
+  const actionFeedback = useActionFeedback();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastClientContextRef = useRef<string>(production.auditKey || production.slug);
 
@@ -504,6 +506,15 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     }
 
     setIsGenerating(true);
+    const loadId = actionFeedback.showLoading(
+      `Generating ${quality.toUpperCase()} AI Graphic…`,
+      `جاري توليد التصميم الجرافيكي (${quality.toUpperCase()})…`,
+      {
+        mode: 'overlay',
+        detailEn: `${activeFormat.labelEn} (${activeFormat.dimsLabel})`,
+        detailAr: `${activeFormat.labelAr} (${activeFormat.dimsLabel})`,
+      }
+    );
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
@@ -517,14 +528,18 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
         if (res.status === 402) {
           const msg402 = formatBilling402Context(data, isAr ? 'توليد التصميم الجرافيكي AI' : 'AI Graphic Generation', isAr);
           onBillingRequired?.(msg402);
           throw new Error(msg402);
         }
-        throw new Error(extractApiErrorMessage(data, 'Graphic generation failed.', isAr));
+        const errMsg = extractApiErrorMessage(data, 'Graphic generation failed.', isAr);
+        actionFeedback.showError(errMsg, errMsg, handleGenerateGraphic);
+        throw new Error(errMsg);
       }
+      actionFeedback.showSuccess('AI Graphic generated & saved to gallery', 'تم توليد التصميم وحفظه في المعرض');
 
       setCurrentImageUrl(data.imageDataUrl);
       setLastModel(data.model || (quality === 'standard' ? 'gemini-3.1-flash-lite-image' : 'gemini-nano-banana-3'));

@@ -18,6 +18,7 @@ import { BilingualBlock } from './BilingualBlock';
 import { buildLandingPageHtml, buildLeadsCsv, triggerDownload } from '../utils/manualExport';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
 import type { WorkProduction } from './ClientSwitcherBar';
 import type { TenantBrandIdentity } from '../types/enterpriseStudio';
@@ -84,6 +85,7 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang ? uiLang === 'ar' : viewMode === 'ar';
+  const actionFeedback = useActionFeedback();
   const [hubTab, setHubTab] = useState<'funnel' | 'crm'>('funnel');
   const [campaignOffer, setCampaignOffer] = useState(
     'Free 15-minute live Arabic/English demo + assisted onboarding'
@@ -135,6 +137,11 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
 
   const handleGenerateFunnelKit = async () => {
     setIsGeneratingFunnel(true);
+    const loadId = actionFeedback.showLoading(
+      `Generating Growth Funnel & Drip Kit for ${production.nameEn}`,
+      `جاري توليد قمع النمو وسلسلة المتابعة لـ ${production.nameAr}`,
+      { mode: 'overlay' }
+    );
     try {
       const enrichedSummary = [
         production.summaryEn,
@@ -163,22 +170,31 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
         if (res.status === 402) {
           const msg402 = formatBilling402Context(data, isAr ? 'توليد قمع النمو وصفحة الهبوط' : 'Funnel & Drip Kit', isAr);
           onBillingRequired?.(msg402);
           throw new Error(msg402);
         }
-        throw new Error(extractApiErrorMessage(data, 'Funnel generation failed.', isAr));
+        const errMsg = extractApiErrorMessage(data, 'Funnel generation failed.', isAr);
+        actionFeedback.showError(errMsg, errMsg, handleGenerateFunnelKit);
+        throw new Error(errMsg);
       }
       onUpdateFunnelKit(data.funnelKit);
+      actionFeedback.showSuccess(
+        `Growth funnel & 14-day drip generated for ${production.nameEn}`,
+        `تم توليد قمع النمو وسلسلة 14 يوماً لـ ${production.nameAr}`
+      );
       onNotify(
         'success',
         `Landing page blueprint & 14-day multi-channel drip sequence generated for ${production.nameEn}.`
       );
     } catch (err) {
+      actionFeedback.dismiss(loadId);
       onNotify('error', err instanceof Error ? err.message : 'Unable to generate funnel kit.');
     } finally {
+      actionFeedback.dismiss(loadId);
       setIsGeneratingFunnel(false);
     }
   };

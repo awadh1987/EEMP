@@ -65,6 +65,8 @@ import { isSafeImageDataUrl } from '../utils/imageUpload';
 import { AdminProfilePanel } from './AdminProfilePanel';
 import { EempBrandSettingsPanel } from './EempBrandSettingsPanel';
 import { TenantDatabaseManagerModal } from './TenantDatabaseManagerModal';
+import { PlatformTiersManager } from './PlatformTiersManager';
+import { PublicSiteMediaCms } from './PublicSiteMediaCms';
 
 interface PlatformTenantAdminRecord {
   slug: string;
@@ -142,6 +144,8 @@ type AdminTab =
   | 'overview'
   | 'tenants'
   | 'ai_billing'
+  | 'platform_tiers'
+  | 'site_cms'
   | 'domains'
   | 'databases'
   | 'profile'
@@ -1070,6 +1074,12 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
               { id: 'domains', icon: Globe, en: 'Domains & Routing', ar: 'النطاقات والتوجيه' },
               { id: 'databases', icon: Database, en: 'Databases & Migrations', ar: 'قواعد البيانات والترحيل' },
               { id: 'profile', icon: Users, en: 'Global Users & Access', ar: 'المستخدمون والصلاحيات' },
+              ...(isAuthenticatedAdmin
+                ? [
+                  { id: 'platform_tiers' as const, icon: CreditCard, en: 'Platform Tiers Manager', ar: 'إدارة باقات المنصة (SaaS)' },
+                  { id: 'site_cms' as const, icon: Globe, en: 'Public Site & Media Studio', ar: 'استوديو الموقع العام والميديا' },
+                ]
+                : []),
               { id: 'landing', icon: CreditCard, en: 'Plans, Tiers & Billing', ar: 'الباقات والأسعار والعملات' },
               { id: 'branding', icon: Palette, en: 'Platform Brand & CMS', ar: 'هوية المنصة والواجهة' },
               { id: 'rbac', icon: Shield, en: `Operators RBAC (${adminSettings.teamMembers.length})`, ar: `فريق الإدارة (${adminSettings.teamMembers.length})` },
@@ -1084,7 +1094,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-xs font-semibold rounded-xl transition-colors text-start ${active
-                  ? 'bg-teal-700 text-white shadow-xs'
+                  ? 'btn-brand-primary shadow-xs'
                   : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
               >
@@ -2196,6 +2206,27 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
               }
               onSetAdminToken={onSetAdminToken}
               onAuditEvent={onAuditEvent}
+              onNotify={onNotify}
+            />
+          )}
+
+          {/* TAB: PLATFORM TIERS MANAGER (SUPER-ADMIN ROOT EEMP ONLY) */}
+          {activeTab === 'platform_tiers' && isAuthenticatedAdmin && (
+            <PlatformTiersManager
+              uiLang={uiLang}
+              authHeaders={authHeaders || {}}
+              onNotify={onNotify}
+            />
+          )}
+
+          {/* TAB: PUBLIC SITE & MEDIA STUDIO CMS (EEMP ROOT) */}
+          {activeTab === 'site_cms' && isAuthenticatedAdmin && (
+            <PublicSiteMediaCms
+              tenantSlug="eemp"
+              brandSettings={adminSettings.brandSettings}
+              authHeaders={authHeaders || {}}
+              uiLang={uiLang}
+              showPackagesTab={true}
               onNotify={onNotify}
             />
           )}

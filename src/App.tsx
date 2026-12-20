@@ -1,4 +1,3 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -100,7 +99,14 @@ import { WorkspaceAiBillingGate } from './components/WorkspaceAiBillingGate';
 import { TenantOnboardingWizard } from './components/TenantOnboardingWizard';
 import { BillingPaymentModal } from './components/BillingPaymentModal';
 import { BrandedFeedbackOverlay } from './components/BrandedFeedbackOverlay';
+import {
+  BrandedActionFeedbackProvider,
+  useActionFeedback,
+  useSyncActionFeedbackBrand,
+} from './components/BrandedActionFeedback';
 import { EempAuroraBackdrop } from './components/EempAuroraBackdrop';
+import { PublicSiteMediaCms } from './components/PublicSiteMediaCms';
+import { applyBrandThemeTokens } from './utils/brandTheme';
 import { useActionGuard } from './hooks/useActionGuard';
 import {
   DEFAULT_ADMIN_PROFILE,
@@ -973,8 +979,8 @@ function savePersistedWorkspaceView(view: WorkspaceViewId | null): void {
   }
 }
 
-export default function App() {
-  const [authReady, setAuthReady] = useState(false);
+function AppContent() {
+  const actionFeedback = useActionFeedback();
   const [authReady, setAuthReady] = useState<boolean>(() => !hasStoredPlatformSessionHint());
   const authHydrating = !authReady;
   const [user, setUser] = useState<PlatformUser | null>(null);
@@ -1014,6 +1020,10 @@ export default function App() {
   const [billingModalInitialTab, setBillingModalInitialTab] = useState<'subscription' | 'credits' | 'client_invoices' | undefined>(undefined);
   const [billingGateMessage, setBillingGateMessage] = useState<string | null>(null);
   const openBillingGateModal = useCallback((message: string) => {
+    setBrandedFeedback(null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('eemp:billing-402'));
+    }
     setBillingGateMessage(message);
     setBillingModalInitialTab('credits');
     setBillingModalOpen(true);
@@ -1681,9 +1691,11 @@ export default function App() {
     setSurfaceTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  // Sync dynamic browser tab title, favicon, font preset & radius scale (white-labeled on agency hosts)
+  // Sync dynamic browser tab title, favicon, two-level CSS brand tokens, font preset & radius scale
+  useSyncActionFeedbackBrand(effectiveBrandSettings, uiLang);
   useEffect(() => {
     syncEempBrowserBrand(effectiveBrandSettings, uiLang);
+    applyBrandThemeTokens(effectiveBrandSettings, !isIsolatedAgencyContext);
     const root = document.documentElement;
     if (effectiveBrandSettings.fontPreset) {
       root.dataset.font = effectiveBrandSettings.fontPreset;
@@ -1695,7 +1707,7 @@ export default function App() {
     } else {
       delete root.dataset.radius;
     }
-  }, [effectiveBrandSettings, uiLang]);
+  }, [effectiveBrandSettings, uiLang, isIsolatedAgencyContext]);
 
   // Global Cmd/Ctrl + K shortcut for Multi-Tenant SaaS Command Palette (authenticated staff/admin only)
   useEffect(() => {
@@ -1714,19 +1726,16 @@ export default function App() {
   useEffect(() => {
     setLocalGuestActive(false);
     let cancelled = false;
-    void platformMe().then((u) => {
-      if (cancelled) return;
-      setUser(u);
-      if (hasStoredPlatformSessionHint()) {
-        void platformMe().then((u) => {
-          if (cancelled) return;
-          setUser(u);
-          setPlatformSessionToken(u ? 'cookie-session' : null);
-          setAuthReady(true);
-        });
-      } else {
+    if (hasStoredPlatformSessionHint()) {
+      void platformMe().then((u) => {
+        if (cancelled) return;
+        setUser(u);
+        setPlatformSessionToken(u ? 'cookie-session' : null);
         setAuthReady(true);
-      }
+      });
+    } else {
+      setAuthReady(true);
+    }
     const onAuthChanged = (e: Event) => {
     const u = ((e as CustomEvent).detail as PlatformUser | null) || null;
     setUser(u);
@@ -1989,8 +1998,7 @@ const requestWorkspaceNavigation = useCallback(
 );
 
 // Sync direct URL / hash / hostname changes and enforce subdomain redirect when /<slug> is visited on marketing-ye.online
-useEffect(() => {
-  const syncFromUrl = () => {
+const syncFromUrl = () => {
     if (isDirectCustomerSession) {
       if (window.location.hash || window.location.pathname !== '/client/portal') {
         window.history.replaceState(null, '', '/client/portal');
@@ -2195,6 +2203,10 @@ const handleSelectProduction = (prod: ProductionProfile) => {
   }
   resetTransientWorkspaceState();
   setSelectedSlug(prod.slug);
+  actionFeedback.showInfo(
+    `Switched workspace to ${prod.nameEn}`,
+    `تم التبديل إلى مساحة عمل ${prod.nameAr || prod.nameEn}`
+  );
   if (
     isWorkspaceAuthenticated &&
     (workspaceView === 'library' || workspaceView === 'overview')
@@ -2235,13 +2247,19 @@ const handleSelectProduction = (prod: ProductionProfile) => {
 const handleSignIn = async (): Promise<PlatformUser | null> => {
   setBannerMessage(null);
   setGoogleAuthError(null);
+  actionFeedback.showInfo('Opening sign-in dialog…', 'جاري فتح نافذة تسجيل الدخول…');
   requestPlatformLogin(); // opens the PostgreSQL login modal; result arrives via `eemp:auth-changed`
   return null;
 };
 
 const handleSignOut = async () => {
-  if (user) {
-    await platformLogout();
+  const loadId = actionFeedback.showLoading('Signing out…', 'جاري تسجيل الخروج…', { mode: 'toast' });
+  try {
+    if (user) {
+      await platformLogout();
+    }
+  } finally {
+    actionFeedback.dismiss(loadId);
   }
   setLocalGuestActive(false);
   setPlatformSessionToken(null);
@@ -2255,6 +2273,7 @@ const handleSignOut = async () => {
   if (typeof window !== 'undefined' && window.location.pathname !== '/') {
     window.history.replaceState(null, '', '/');
   }
+  actionFeedback.showSuccess('Signed out securely', 'تم تسجيل الخروج بنجاح');
   showBanner('success', uiLang === 'ar' ? 'تم تسجيل الخروج بنجاح.' : 'Signed out.');
 };
 
@@ -2343,6 +2362,10 @@ const handleInspectProduction = async (
 
 const handleInspectSite = async (): Promise<LiveSiteAudit | null> => {
   if (activeClient && !workProduction.url) {
+    actionFeedback.showError(
+      'This client has no website URL saved. Add one first.',
+      'لا يوجد موقع إلكتروني محفوظ لهذا العميل. أضف رابط الموقع أولاً.'
+    );
     showBanner(
       'error',
       uiLang === 'ar'
@@ -2353,9 +2376,27 @@ const handleInspectSite = async (): Promise<LiveSiteAudit | null> => {
   }
   setIsAuditing(true);
   setBannerMessage(null);
+  const overlayId = actionFeedback.showLoading(
+    `Inspecting ${workProduction.nameEn}`,
+    `جاري فحص موقع ${workProduction.nameAr || workProduction.nameEn}`,
+    {
+      mode: 'overlay',
+      detailEn: `Analyzing live HTTP metadata, SEO tags, and performance for ${workProduction.url}`,
+      detailAr: `تحليل استجابة الموقع ووسوم السيو والأداء للرابط ${workProduction.url}`,
+    }
+  );
   try {
-    return await handleInspectProduction(workProduction, false);
+    const audit = await handleInspectProduction(workProduction, false);
+    actionFeedback.dismiss(overlayId);
+    if (audit?.reachable) {
+      actionFeedback.showSuccess(
+        `Site inspection completed (${audit.responseTimeMs ?? 0}ms)`,
+        `اكتمل فحص الموقع بنجاح (${audit.responseTimeMs ?? 0}ms)`
+      );
+    }
+    return audit;
   } finally {
+    actionFeedback.dismiss(overlayId);
     setIsAuditing(false);
   }
 };
@@ -2454,6 +2495,10 @@ const handleGeneratePlan = async () => {
           uiLang === 'ar' ? 'توليد الخطة التسويقية' : 'Generate Marketing Plan',
           uiLang === 'ar'
         );
+        setBrandedFeedback(null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('eemp:billing-402'));
+        }
         setBillingGateMessage(gateText);
         setBillingModalInitialTab(data?.detail?.code === 'BILLING_GATE_REQUIRED' ? 'subscription' : 'credits');
         setBillingModalOpen(true);
@@ -3353,6 +3398,14 @@ const handleSubmitSalesInquiry = useCallback(
 
 const handleClientAuthSuccess = useCallback(
   (portalUser: PortalRegisteredUser, token: string, isNewRegistration?: boolean) => {
+    actionFeedback.showSuccess(
+      isNewRegistration
+        ? `Account created & signed in as ${portalUser.fullName || portalUser.email}`
+        : `Welcome back, ${portalUser.fullName || portalUser.email}`,
+      isNewRegistration
+        ? `تم إنشاء الحساب وتسجيل الدخول: ${portalUser.fullName || portalUser.email}`
+        : `مرحباً بعودتك، ${portalUser.fullName || portalUser.email}`
+    );
     setClientUser(portalUser);
     setClientToken(token);
     const isClientRole = !AGENCY_STAFF_ROLES.has((portalUser.role || '').trim().toLowerCase());
@@ -5255,6 +5308,15 @@ return (
             onSaveLeads={handleSaveLeads}
             onNotify={showBanner}
           />
+        ) : workspaceView === 'siteCms' ? (
+          <PublicSiteMediaCms
+            tenantSlug={selectedProduction.slug}
+            brandSettings={effectiveBrandSettings}
+            authHeaders={workspaceAuthHeaders}
+            uiLang={uiLang}
+            showPackagesTab={true}
+            onNotify={showBanner}
+          />
         ) : workspaceView === 'learning' ? (
           <PublicLearningHub
             production={selectedProduction}
@@ -5622,4 +5684,12 @@ return (
     />
   </div>
 );
+}
+
+export default function App() {
+  return (
+    <BrandedActionFeedbackProvider>
+      <AppContent />
+    </BrandedActionFeedbackProvider>
+  );
 }

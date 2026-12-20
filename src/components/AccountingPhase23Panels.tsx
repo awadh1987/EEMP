@@ -20,6 +20,7 @@ import type {
   YearEndClosingPreview,
 } from '../types/enterpriseOps';
 import { extractApiErrorMessage } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 
 export interface AccountingPanelBaseProps {
   isAr: boolean;
@@ -639,6 +640,7 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
   onSnapshotUpdated,
   onStatus,
 }) => {
+  const actionFeedback = useActionFeedback();
   const [periods, setPeriods] = useState<AccountingPeriodItem[]>(snapshot.periods || []);
   const [periodYm, setPeriodYm] = useState(() => new Date().toISOString().slice(0, 7));
   const [periodStatus, setPeriodStatus] = useState<'open' | 'closed' | 'locked'>('closed');
@@ -712,6 +714,15 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
   const handleExecuteClose = async () => {
     setBusy(true);
     onStatus(null);
+    const loadId = actionFeedback.showLoading(
+      `Executing Year-End Close for FY-${fy}`,
+      `جاري تنفيذ إقفال السنة المالية ${fy}`,
+      {
+        mode: 'overlay',
+        detailEn: 'Closing revenue & expense accounts into Retained Earnings (3010) and locking periods…',
+        detailAr: 'إقفال حسابات الإيرادات والمصروفات في الأرباح المبقاة (3010) وقفل الفترات…',
+      }
+    );
     try {
       const res = await fetch('/api/commerce/closing/year-end', {
         method: 'POST',
@@ -719,13 +730,16 @@ export const GovernancePeriodsPanel: React.FC<AccountingPanelBaseProps> = ({
         body: JSON.stringify({ tenantSlug, fiscalYear: fy, lockYear: true }),
       });
       const data = await res.json();
+      actionFeedback.dismiss(loadId);
       if (!res.ok) throw new Error(extractApiErrorMessage(data, 'Year-end closing failed', isAr));
       if (data.snapshot) onSnapshotUpdated(data.snapshot);
       await loadGov();
       onStatus({ type: 'ok', text: isAr ? `تم إقفال السنة المالية ${fy} وترحيل الصافي إلى 3010.` : `Closed FY-${fy} into Retained Earnings (3010).` });
     } catch (err) {
+      actionFeedback.dismiss(loadId);
       onStatus({ type: 'err', text: err instanceof Error ? err.message : 'Closing error' });
     } finally {
+      actionFeedback.dismiss(loadId);
       setBusy(false);
     }
   };

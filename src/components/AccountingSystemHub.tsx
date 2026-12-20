@@ -22,6 +22,7 @@ import {
   GovernancePeriodsPanel,
   MultiCurrencyFxPanel,
 } from './AccountingPhase23Panels';
+import { useActionFeedback } from './BrandedActionFeedback';
 import { CURRENCY_RATES } from '../data/landingDefaults';
 import type {
   AccountingInvoice,
@@ -67,6 +68,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
   onSnapshotUpdated,
 }) => {
   const isAr = uiLang === 'ar';
+  const actionFeedback = useActionFeedback();
   const reqHeaders = useMemo(
     () => ({
       'Content-Type': 'application/json',
@@ -79,7 +81,15 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     'invoices' | 'ledger' | 'trial_balance' | 'pnl' | 'cash_flow' | 'expenses' | 'ap_bank' | 'fx' | 'governance'
   >('invoices');
   const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>('USD');
-  const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [statusMsg, setStatusMsgState] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const setStatusMsg = (next: { type: 'ok' | 'err'; text: string } | null) => {
+    setStatusMsgState(next);
+    if (next?.type === 'ok') {
+      actionFeedback.showSuccess(next.text, next.text);
+    } else if (next?.type === 'err') {
+      actionFeedback.showError(next.text, next.text);
+    }
+  };
 
   // New Invoice Modal/Inline Form
   const [showNewInvoice, setShowNewInvoice] = useState(false);
@@ -347,6 +357,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     a.download = `eemp-general-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+    actionFeedback.showSuccess('General Ledger CSV exported', 'تم تصدير دفتر الأستاذ العام CSV');
   };
 
   const handleDownloadInvoiceHtml = (inv: AccountingInvoice) => {

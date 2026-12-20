@@ -72,7 +72,7 @@ export const PlatformLoginModal: React.FC<{ inline?: boolean }> = ({ inline = fa
       >
         <div className="flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <Lock className="w-4 h-4 text-teal-700" />
+            <Lock className="w-4 h-4 text-brand-primary" />
             {isAr ? 'تسجيل دخول إدارة المنصة' : 'Platform administration sign-in'}
           </h2>
           {!inline && (
@@ -113,7 +113,7 @@ export const PlatformLoginModal: React.FC<{ inline?: boolean }> = ({ inline = fa
         <button
           type="submit"
           disabled={busy || !email || !password}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-60"
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold btn-brand-primary rounded-lg disabled:opacity-60"
         >
           <LogIn className="w-4 h-4" />
           {isAr ? 'دخول' : 'Sign in'}

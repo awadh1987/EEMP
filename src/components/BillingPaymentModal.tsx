@@ -23,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { extractApiErrorMessage } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 import type { AiPricingItem } from './WorkspaceAiBillingGate';
 import type { UiLanguage } from '../i18n/uiStrings';
 import type { PortalRegisteredUser } from '../types/enterpriseStudio';
@@ -211,6 +212,7 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
+  const actionFeedback = useActionFeedback();
   const isClientOnly =
     !isSuperAdmin &&
     Boolean(clientUser) &&
@@ -456,10 +458,20 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
       return;
     }
     setSubmitting(true);
+    const loadId = actionFeedback.showLoading(
+      'Submitting credit top-up proof…',
+      'جاري إرسال إيصال شحن الرصيد…',
+      { mode: 'toast' }
+    );
     try {
       const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/billing/topup`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders, 'X-Tenant-Slug': tenantSlug },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+          'X-Tenant-Slug': tenantSlug,
+          'Idempotency-Key': `topup-${tenantSlug}-${Date.now()}`,
+        },
         body: JSON.stringify({
           packId: selectedPackId,
           paymentMethod: topupMethod,
@@ -470,8 +482,11 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
-        onNotify('error', extractApiErrorMessage(data, 'Top-up failed.', isAr));
+        const err = extractApiErrorMessage(data, 'Top-up failed.', isAr);
+        actionFeedback.showError(err, err);
+        onNotify('error', err);
         return;
       }
       if (data?.billing) setBilling(data.billing);
@@ -480,6 +495,14 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
       setTopupNotes('');
       setTopupReceiptDataUrl('');
       setTopupReceiptName('');
+      actionFeedback.showSuccess(
+        data?.creditsAdded > 0
+          ? `Added ${data.creditsAdded} PAYG AI credits!`
+          : 'Top-up payment proof submitted for verification',
+        data?.creditsAdded > 0
+          ? `تمت إضافة ${data.creditsAdded} رصيد ذكاء اصطناعي فوراً!`
+          : 'تم إرسال إيصال شحن الرصيد وبانتظار الاعتماد المالي'
+      );
       onNotify(
         'success',
         data?.creditsAdded > 0
@@ -491,8 +514,11 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           : 'Top-up payment receipt submitted and queued for verification.'
       );
     } catch {
+      actionFeedback.dismiss(loadId);
+      actionFeedback.showError('Network error submitting top-up.', 'تعذر إرسال طلب شحن الرصيد.');
       onNotify('error', isAr ? 'تعذر إرسال طلب شحن الرصيد.' : 'Network error submitting top-up.');
     } finally {
+      actionFeedback.dismiss(loadId);
       setSubmitting(false);
     }
   };
@@ -509,10 +535,20 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
       return;
     }
     setSubmitting(true);
+    const loadId = actionFeedback.showLoading(
+      'Submitting subscription payment proof…',
+      'جاري إرسال إيصال دفع الاشتراك…',
+      { mode: 'toast' }
+    );
     try {
       const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/billing/payments`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders, 'X-Tenant-Slug': tenantSlug },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+          'X-Tenant-Slug': tenantSlug,
+          'Idempotency-Key': `subpay-${tenantSlug}-${Date.now()}`,
+        },
         body: JSON.stringify({
           tier: selectedTier,
           billingCycle,
@@ -524,8 +560,11 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
-        onNotify('error', extractApiErrorMessage(data, 'Payment submission failed.', isAr));
+        const err = extractApiErrorMessage(data, 'Payment submission failed.', isAr);
+        actionFeedback.showError(err, err);
+        onNotify('error', err);
         return;
       }
       if (data?.billing) setBilling(data.billing);
@@ -535,6 +574,10 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
       setReceiptDataUrl('');
       setReceiptFileName('');
       const isPaidNow = data?.payment?.status === 'paid';
+      actionFeedback.showSuccess(
+        isPaidNow ? `${selectedTier} plan activated!` : 'Payment proof submitted for verification',
+        isPaidNow ? `تم تفعيل باقة ${selectedTier} بنجاح!` : 'تم إرسال إيصال الدفع وبانتظار الاعتماد'
+      );
       onNotify(
         'success',
         isPaidNow
@@ -546,8 +589,11 @@ export const BillingPaymentModal: React.FC<BillingPaymentModalProps> = ({
           : 'Payment receipt submitted and queued for verification.'
       );
     } catch {
+      actionFeedback.dismiss(loadId);
+      actionFeedback.showError('Network error submitting payment.', 'تعذر إرسال الدفع حالياً.');
       onNotify('error', isAr ? 'تعذر إرسال الدفع حالياً.' : 'Network error submitting payment.');
     } finally {
+      actionFeedback.dismiss(loadId);
       setSubmitting(false);
     }
   };

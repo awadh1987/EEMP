@@ -17,6 +17,7 @@ import { triggerDownload } from '../utils/manualExport';
 import { triggerDataUrlDownload } from '../utils/packageZip';
 import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
 import type { WorkProduction } from './ClientSwitcherBar';
 import type { TenantBrandIdentity } from '../types/enterpriseStudio';
@@ -97,6 +98,7 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang ? uiLang === 'ar' : viewMode === 'ar';
+  const actionFeedback = useActionFeedback();
   const [activeTab, setActiveTab] = useState<'multi' | 'ads'>('multi');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -209,6 +211,15 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
       return;
     }
     setIsGeneratingMulti(true);
+    const loadId = actionFeedback.showLoading(
+      'Generating Multi-Campaign Master Plan',
+      'جاري توليد خطة الحملات المتعددة',
+      {
+        mode: 'overlay',
+        detailEn: 'Allocating budgets, creative angles, and cross-channel KPIs…',
+        detailAr: 'توزيع الميزانيات والزوايا الإبداعية ومؤشرات الأداء عبر القنوات…',
+      }
+    );
     try {
       const res = await fetch('/api/generate-multi-campaign', {
         method: 'POST',
@@ -225,25 +236,34 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
         if (res.status === 402) {
           const msg402 = formatBilling402Context(data, isAr ? 'توليد خطة الحملات المتعددة' : 'Multi-Campaign Plan', isAr);
           onBillingRequired?.(msg402);
           throw new Error(msg402);
         }
-        throw new Error(extractApiErrorMessage(data, 'Multi-campaign generation failed.', isAr));
+        const errMsg = extractApiErrorMessage(data, 'Multi-campaign generation failed.', isAr);
+        actionFeedback.showError(errMsg, errMsg, handleGenerateMultiCampaign);
+        throw new Error(errMsg);
       }
       onUpdateMultiCampaign(data.plan);
+      actionFeedback.showSuccess(
+        'Multi-Campaign Master Plan generated',
+        'تم توليد خطة الحملات المتعددة بنجاح'
+      );
       onNotify(
         'success',
         `Multi-Campaign Master Plan generated across ${selectedProductionObjects.length} live productions.`
       );
     } catch (err) {
+      actionFeedback.dismiss(loadId);
       onNotify(
         'error',
         err instanceof Error ? err.message : 'Unable to generate multi-campaign plan.'
       );
     } finally {
+      actionFeedback.dismiss(loadId);
       setIsGeneratingMulti(false);
     }
   };

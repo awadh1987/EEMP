@@ -87,7 +87,8 @@ export type WorkspaceViewId =
   | 'analyticsHub'
   | 'historyHub'
   | 'backupsHub'
-  | 'templatesHub';
+  | 'templatesHub'
+  | 'siteCms';
 
 interface WorkspaceLauncherNavProps {
   workspaceView: WorkspaceViewId;
@@ -325,6 +326,11 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
                 ]
                 : []),
               { id: 'library', label: t.nav.library, icon: BookMarked },
+              {
+                id: 'siteCms',
+                label: isAr ? 'استوديو الموقع العام والميديا' : 'Public Site & Media CMS',
+                icon: Palette,
+              },
               {
                 id: 'tenantHome',
                 label: isAr ? 'الصفحة الرئيسية للوكالة' : 'Agency Home Page',

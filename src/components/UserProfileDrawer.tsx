@@ -31,6 +31,8 @@ import type { StudioAccentTheme, StudioSurfaceTheme } from '../types/endToEnd';
 import type { WorkspaceViewId } from './WorkspaceLauncherNav';
 import { isSafeImageDataUrl, processUploadedImageFile } from '../utils/imageUpload';
 import { extractApiErrorMessage } from '../utils/authHeaders';
+import { applyBrandThemeTokens } from '../utils/brandTheme';
+import { useActionFeedback } from './BrandedActionFeedback';
 
 export type ProfileIdentityKind = 'super_admin' | 'workspace_staff' | 'client_portal' | 'visitor';
 export type ProfileDrawerTab = 'identity' | 'brand' | 'preferences' | 'security';
@@ -105,6 +107,7 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
+  const actionFeedback = useActionFeedback();
   const [activeTab, setActiveTab] = useState<ProfileDrawerTab>(initialTab);
   const [fullName, setFullName] = useState(clientUser?.fullName || '');
   const [companyName, setCompanyName] = useState(clientUser?.companyName || '');
@@ -199,6 +202,11 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
     e.preventDefault();
     if (!canManageTenantBrand || !selectedProduction.slug) return;
     setBrandSaving(true);
+    const loadId = actionFeedback.showLoading(
+      brandClearLogo ? 'Clearing logo & saving brand…' : 'Saving brand & theme settings…',
+      brandClearLogo ? 'جاري إزالة الشعار وحفظ الهوية…' : 'جاري حفظ الهوية وألوان العلامة…',
+      { mode: 'toast' }
+    );
     try {
       const trimmedUrl = brandLogoUrlInput.trim();
       const effectiveLogo = brandClearLogo ? '' : trimmedUrl || brandLogoSrc;
@@ -228,20 +236,35 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        onNotify?.(
-          'error',
-          extractApiErrorMessage(data, isAr ? 'تعذر حفظ هوية وشعار المنشأة.' : 'Failed to save tenant brand settings.', isAr)
-        );
+        const errMsg = extractApiErrorMessage(data, isAr ? 'تعذر حفظ هوية وشعار المنشأة.' : 'Failed to save tenant brand settings.', isAr);
+        actionFeedback.dismiss(loadId);
+        actionFeedback.showError(errMsg, errMsg);
+        onNotify?.('error', errMsg);
         return;
       }
       const saved = (data.brand || {}) as SavedTenantBrandRecord;
       setBrandLogoSrc(saved.logoDataUrl || '');
       setBrandClearLogo(false);
+      applyBrandThemeTokens(
+        { primaryColor: saved.primaryColor, accentColor: saved.accentColor },
+        selectedProduction.slug === 'eemp'
+      );
       onBrandUpdated?.(saved);
+      actionFeedback.dismiss(loadId);
+      actionFeedback.showSuccess(
+        brandClearLogo ? 'Logo cleared & brand theme updated' : 'Brand logo & colors applied live',
+        brandClearLogo ? 'تمت إزالة الشعار وتحديث الهوية' : 'تم حفظ الشعار وألوان العلامة وتطبيقها فوراً'
+      );
       onNotify?.('success', isAr ? 'تم حفظ هوية وشعار المنشأة بنجاح وتحديث الشريط العلوي.' : 'Tenant brand & logo saved and synced to the workspace.');
     } catch {
+      actionFeedback.dismiss(loadId);
+      actionFeedback.showError(
+        'Network error saving tenant brand settings.',
+        'تعذر الاتصال بالخادم أثناء حفظ الهوية.'
+      );
       onNotify?.('error', isAr ? 'تعذر الاتصال بالخادم أثناء حفظ الهوية.' : 'Network error saving tenant brand settings.');
     } finally {
+      actionFeedback.dismiss(loadId);
       setBrandSaving(false);
     }
   };

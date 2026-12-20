@@ -38,6 +38,7 @@ import type {
 import type { OfficeLocationRecord } from '../types/dealsMaps';
 import type { UiLanguage } from '../i18n/uiStrings';
 import { isSafeImageDataUrl, processUploadedImageFile } from '../utils/imageUpload';
+import { normalizeHost, ROOT_PLATFORM_HOSTS } from '../utils/authHeaders';
 import { EempBrandMark } from './EempBrandMark';
 import { CommsChatPanel, NotificationBell, ShareMenu } from './CommsKit';
 
@@ -258,12 +259,28 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   const isAr = uiLang === 'ar';
   const ArrowIcon = isAr ? ArrowLeft : ArrowRight;
   const scopedSlug = activeTenant?.slug || productions[0]?.slug || 'eemp';
+  const isTenantSubdomainHost = useMemo(() => {
+    if (typeof window !== 'undefined') {
+      const h = normalizeHost(window.location.hostname);
+      if (h && !ROOT_PLATFORM_HOSTS.has(h) && h !== 'eemp.marketing-ye.online') {
+        return true;
+      }
+    }
+    return Boolean(isTenantScopedContext && activeTenant?.slug && activeTenant.slug !== 'eemp');
+  }, [isTenantScopedContext, activeTenant?.slug]);
   const isPortalClientOnly = Boolean(
     clientUser && !CLIENT_STAFF_ROLES.has((clientUser.role || '').trim().toLowerCase())
   );
 
-  // Unauthenticated state
-  const [authTab, setAuthTab] = useState<AuthTab>(initialAuthTab);
+  // Unauthenticated state (block register_tenant on tenant subdomains)
+  const [authTab, setAuthTab] = useState<AuthTab>(
+    isTenantSubdomainHost && initialAuthTab === 'register_tenant' ? 'login' : initialAuthTab
+  );
+  useEffect(() => {
+    if (isTenantSubdomainHost && authTab === 'register_tenant') {
+      setAuthTab('login');
+    }
+  }, [isTenantSubdomainHost, authTab]);
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<string | null>(null);
@@ -2384,12 +2401,18 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-medium">
+          <div
+            className={`grid ${
+              isTenantSubdomainHost ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+            } gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-medium`}
+          >
             {(
               [
-                { id: 'login', icon: LogIn, en: 'Sign In', ar: 'دخول' },
+                { id: 'login', icon: LogIn, en: 'Login', ar: 'تسجيل الدخول' },
                 { id: 'register', icon: UserPlus, en: 'Customer Signup', ar: 'حساب عميل' },
-                { id: 'register_tenant', icon: Building2, en: 'New Agency', ar: 'تسجيل شركة' },
+                ...(!isTenantSubdomainHost
+                  ? [{ id: 'register_tenant' as const, icon: Building2, en: 'Register a company', ar: 'تسجيل شركة' }]
+                  : []),
                 { id: 'reset', icon: KeyRound, en: 'Reset PW', ar: 'استعادة' },
               ] as const
             ).map((tab) => {
@@ -2784,7 +2807,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-60"
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold btn-brand-primary rounded-lg transition-colors disabled:opacity-60"
               >
                 <UserPlus className="w-4 h-4" />
                 <span>
@@ -2800,8 +2823,8 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
             </form>
           )}
 
-          {/* MARKETING COMPANY (<slug>) SELF-REGISTRATION FORM */}
-          {authTab === 'register_tenant' && (
+          {/* MARKETING COMPANY (<slug>) SELF-REGISTRATION FORM (EEMP Root Hosts Only) */}
+          {authTab === 'register_tenant' && !isTenantSubdomainHost && (
             <form onSubmit={handleRegisterAgencySubmit} className="space-y-4">
               <div className="space-y-1">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">

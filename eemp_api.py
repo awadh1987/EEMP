@@ -44,6 +44,8 @@ app.add_middleware(
     allow_headers=[
         "Authorization",
         "Content-Type",
+        "Idempotency-Key",
+        "X-Requested-With",
         "X-Admin-Email",
         "X-Admin-Token",
         "X-Client-Email",
@@ -1516,6 +1518,59 @@ def ensure_tenant_tables(conn: psycopg.Connection[Any]) -> None:
             );
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.tenant_service_packages (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                package_key TEXT NOT NULL,
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                description_en TEXT NOT NULL DEFAULT '',
+                description_ar TEXT NOT NULL DEFAULT '',
+                price_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+                billing_cadence TEXT NOT NULL DEFAULT 'monthly',
+                badge_en TEXT NOT NULL DEFAULT '',
+                badge_ar TEXT NOT NULL DEFAULT '',
+                deliverables_en_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                deliverables_ar_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                cta_label_en TEXT NOT NULL DEFAULT 'Request Quote',
+                cta_label_ar TEXT NOT NULL DEFAULT 'طلب عرض سعر',
+                is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+                is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+                sort_order INT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (tenant_slug, package_key)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.public_site_config (
+                tenant_slug TEXT PRIMARY KEY,
+                hero_title_en TEXT NOT NULL DEFAULT '',
+                hero_title_ar TEXT NOT NULL DEFAULT '',
+                hero_subtitle_en TEXT NOT NULL DEFAULT '',
+                hero_subtitle_ar TEXT NOT NULL DEFAULT '',
+                hero_badge_en TEXT NOT NULL DEFAULT '',
+                hero_badge_ar TEXT NOT NULL DEFAULT '',
+                hero_media_url TEXT NOT NULL DEFAULT '',
+                cta_primary_en TEXT NOT NULL DEFAULT '',
+                cta_primary_ar TEXT NOT NULL DEFAULT '',
+                cta_secondary_en TEXT NOT NULL DEFAULT '',
+                cta_secondary_ar TEXT NOT NULL DEFAULT '',
+                media_gallery_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                sections_visibility_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                faqs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                testimonials_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                footer_text_en TEXT NOT NULL DEFAULT '',
+                footer_text_ar TEXT NOT NULL DEFAULT '',
+                social_links_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
         for pu_alter in (
             "ALTER TABLE eemp.portal_users ADD COLUMN IF NOT EXISTS full_name_ar TEXT NOT NULL DEFAULT '';",
             "ALTER TABLE eemp.portal_users ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';",
@@ -1546,6 +1601,7 @@ def ensure_tenant_tables(conn: psycopg.Connection[Any]) -> None:
             "CREATE INDEX IF NOT EXISTS idx_workspace_webhook_deliveries_slug ON eemp.workspace_webhook_deliveries (workspace_slug, created_at DESC);",
             "CREATE INDEX IF NOT EXISTS idx_workspace_webhook_deliveries_wh ON eemp.workspace_webhook_deliveries (webhook_id, created_at DESC);",
             "CREATE INDEX IF NOT EXISTS idx_governance_audit_logs_slug ON eemp.governance_audit_logs (workspace_slug, created_at DESC);",
+            "CREATE INDEX IF NOT EXISTS idx_tenant_service_packages_slug ON eemp.tenant_service_packages (tenant_slug, sort_order ASC, id ASC);",
         ):
             cur.execute("SAVEPOINT eemp_idx_sp;")
             try:
@@ -1923,6 +1979,245 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
             """,
             (EEMP_TENANT_SLUG,),
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_idempotency (
+                tenant_slug TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                status_code INTEGER NOT NULL DEFAULT 201,
+                response_json JSONB NOT NULL,
+                created_at_ms BIGINT NOT NULL,
+                PRIMARY KEY (tenant_slug, idempotency_key)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.platform_pricing_tiers (
+                id TEXT PRIMARY KEY,
+                tier_key TEXT UNIQUE NOT NULL,
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                audience_en TEXT NOT NULL DEFAULT '',
+                audience_ar TEXT NOT NULL DEFAULT '',
+                monthly_price_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+                annual_discount_pct NUMERIC(5, 2) NOT NULL DEFAULT 20.00,
+                included_credits INT NOT NULL DEFAULT 0,
+                trial_days INT NOT NULL DEFAULT 0,
+                badge_en TEXT NOT NULL DEFAULT '',
+                badge_ar TEXT NOT NULL DEFAULT '',
+                bullets_en_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                bullets_ar_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+                is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+                sort_order INT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.tenant_service_packages (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                package_key TEXT NOT NULL,
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                description_en TEXT NOT NULL DEFAULT '',
+                description_ar TEXT NOT NULL DEFAULT '',
+                price_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+                billing_cadence TEXT NOT NULL DEFAULT 'monthly',
+                badge_en TEXT NOT NULL DEFAULT '',
+                badge_ar TEXT NOT NULL DEFAULT '',
+                deliverables_en_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                deliverables_ar_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                cta_label_en TEXT NOT NULL DEFAULT 'Request Quote',
+                cta_label_ar TEXT NOT NULL DEFAULT 'طلب عرض سعر',
+                is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+                is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+                sort_order INT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (tenant_slug, package_key)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.public_site_config (
+                tenant_slug TEXT PRIMARY KEY,
+                hero_title_en TEXT NOT NULL DEFAULT '',
+                hero_title_ar TEXT NOT NULL DEFAULT '',
+                hero_subtitle_en TEXT NOT NULL DEFAULT '',
+                hero_subtitle_ar TEXT NOT NULL DEFAULT '',
+                hero_badge_en TEXT NOT NULL DEFAULT '',
+                hero_badge_ar TEXT NOT NULL DEFAULT '',
+                hero_media_url TEXT NOT NULL DEFAULT '',
+                cta_primary_en TEXT NOT NULL DEFAULT '',
+                cta_primary_ar TEXT NOT NULL DEFAULT '',
+                cta_secondary_en TEXT NOT NULL DEFAULT '',
+                cta_secondary_ar TEXT NOT NULL DEFAULT '',
+                media_gallery_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                sections_visibility_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                faqs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                testimonials_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                footer_text_en TEXT NOT NULL DEFAULT '',
+                footer_text_ar TEXT NOT NULL DEFAULT '',
+                social_links_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        for tier_seed in (
+            (
+                "tier_free",
+                "free",
+                "Free Starter",
+                "الباقة المجانية",
+                "Solo marketers & agencies exploring isolated workspaces with 1 free starter client.",
+                "للمسوقين والوكالات الناشئة لتجربة مساحة العمل المعزولة مع عميل مجاني واحد.",
+                Decimal("0.00"),
+                Decimal("20.00"),
+                50,
+                30,
+                "FREE FOREVER",
+                "مجانية دائماً",
+                [
+                    "Isolated PostgreSQL workspace & subdomain",
+                    "1 free starter client (2 audits + 1 full plan)",
+                    "White-label client portal & brand studio",
+                    "Pay-as-you-go AI credit top-ups anytime",
+                ],
+                [
+                    "مساحة عمل بقاعدة PostgreSQL معزولة ونطاق فرعي",
+                    "عميل مجاني واحد (فحصان للموقع + خطة تسويقية كاملة)",
+                    "بوابة عملاء بهوية بيضاء واستوديو الهوية البصرية",
+                    "شحن رصيد الذكاء الاصطناعي عند الحاجة (PAYG)",
+                ],
+                False,
+                True,
+                1,
+            ),
+            (
+                "tier_starter",
+                "starter",
+                "Agency Starter",
+                "باقة انطلاقة الوكالات",
+                "Growing marketing studios managing up to 10 active retainers & bilingual campaigns.",
+                "لوكالات التسويق النامية لإدارة حتى 10 عملاء نشطين وحملات ثنائية اللغة.",
+                Decimal("49.00"),
+                Decimal("20.00"),
+                350,
+                14,
+                "STARTER",
+                "انطلاقة",
+                [
+                    "Up to 10 active client workspaces & portals",
+                    "350 monthly AI credits included + PAYG rollover",
+                    "Double-entry GL accounting, invoicing & receipts",
+                    "Custom domain routing + Public Site CMS",
+                ],
+                [
+                    "حتى 10 عملاء نشطين مع بوابات عملاء معزولة",
+                    "350 رصيد ذكاء اصطناعي شهرياً مع شحن مرن",
+                    "نظام محاسبة مزدوج القيد وفوترة وإيصالات",
+                    "ربط نطاق مخصص + إدارة محتوى الموقع العام CMS",
+                ],
+                False,
+                True,
+                2,
+            ),
+            (
+                "tier_growth",
+                "growth",
+                "Agency Growth",
+                "باقة نمو الوكالات",
+                "Full-service agencies scaling AI creative studios, multi-channel ads & client portals.",
+                "لوكالات التسويق المتكاملة لتوسيع الاستوديوهات الإبداعية والحملات وبوابات العملاء.",
+                Decimal("149.00"),
+                Decimal("20.00"),
+                1200,
+                14,
+                "MOST POPULAR",
+                "الأكثر اختياراً",
+                [
+                    "Up to 40 active clients + unlimited team seats",
+                    "1,200 monthly AI credits (Graphics, Video Reels & TTS)",
+                    "Multi-channel Meta/Google/TikTok Ads & Webhook API",
+                    "Priority onboarding, BYO-DB support & full accounting",
+                ],
+                [
+                    "حتى 40 عميلاً نشطاً مع مقاعد فريق غير محدودة",
+                    "1,200 رصيد ذكاء اصطناعي شهرياً (جرافيك، فيديو، صوت)",
+                    "استوديو حملات إعلانية متعدد القنوات وربط Webhooks",
+                    "دعم قاعدة بيانات خاصة BYO-DB ومحاسبة متقدمة",
+                ],
+                True,
+                True,
+                3,
+            ),
+            (
+                "tier_enterprise",
+                "enterprise",
+                "Enterprise Group",
+                "باقة المؤسسات والمجموعات",
+                "Multi-branch holdings & enterprise networks requiring custom SLAs and dedicated DBs.",
+                "للمجموعات والشركات الكبرى متعددة الفروع مع اتفاقيات خدمة مخصصة وقواعد بيانات مستقلة.",
+                Decimal("399.00"),
+                Decimal("20.00"),
+                4000,
+                30,
+                "ENTERPRISE",
+                "مؤسسي",
+                [
+                    "Unlimited clients, brands, custom domains & staff",
+                    "4,000 monthly AI credits + custom postpaid credit limit",
+                    "Dedicated external PostgreSQL BYO-DB & audit exports",
+                    "Dedicated SLA, executive governance & custom integrations",
+                ],
+                [
+                    "عملاء وعلامات ونطاقات مخصصة وفريق عمل غير محدود",
+                    "4,000 رصيد ذكاء اصطناعي شهرياً مع حد ائتماني مرن",
+                    "قاعدة بيانات PostgreSQL خارجية مخصصة وتقارير تدقيق",
+                    "اتفاقية مستوى خدمة مخصصة وتكاملات مؤسسية متقدمة",
+                ],
+                False,
+                True,
+                4,
+            ),
+        ):
+            cur.execute(
+                """
+                INSERT INTO eemp.platform_pricing_tiers (
+                    id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                    monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                    badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                    is_featured, is_visible, sort_order, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, NOW())
+                ON CONFLICT (tier_key) DO NOTHING;
+                """,
+                (
+                    tier_seed[0],
+                    tier_seed[1],
+                    tier_seed[2],
+                    tier_seed[3],
+                    tier_seed[4],
+                    tier_seed[5],
+                    tier_seed[6],
+                    tier_seed[7],
+                    tier_seed[8],
+                    tier_seed[9],
+                    tier_seed[10],
+                    tier_seed[11],
+                    json.dumps(tier_seed[12], ensure_ascii=False),
+                    json.dumps(tier_seed[13], ensure_ascii=False),
+                    tier_seed[14],
+                    tier_seed[15],
+                    tier_seed[16],
+                ),
+            )
     conn.commit()
     _ops_tables_ready = True
 
@@ -2102,6 +2397,8 @@ def ensure_tenant_database(slug: str) -> tuple[str, bool]:
                         pass
         with psycopg.connect(t_url, connect_timeout=4) as t_conn:
             ensure_tenant_tables(t_conn)
+            _seed_tenant_service_packages(t_conn, norm)
+            _seed_public_site_config(t_conn, norm)
             _ensure_commerce_accounting_schema(t_conn, norm)
             _ensure_e2e_schema(t_conn, norm)
             _ensure_comms_schema(t_conn, norm)
@@ -3250,6 +3547,59 @@ def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: st
                 details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                 ip_address TEXT NOT NULL DEFAULT '',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.tenant_service_packages (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                package_key TEXT NOT NULL,
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                description_en TEXT NOT NULL DEFAULT '',
+                description_ar TEXT NOT NULL DEFAULT '',
+                price_usd NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+                billing_cadence TEXT NOT NULL DEFAULT 'monthly',
+                badge_en TEXT NOT NULL DEFAULT '',
+                badge_ar TEXT NOT NULL DEFAULT '',
+                deliverables_en_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                deliverables_ar_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                cta_label_en TEXT NOT NULL DEFAULT 'Request Quote',
+                cta_label_ar TEXT NOT NULL DEFAULT 'طلب عرض سعر',
+                is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+                is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+                sort_order INT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (tenant_slug, package_key)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.public_site_config (
+                tenant_slug TEXT PRIMARY KEY,
+                hero_title_en TEXT NOT NULL DEFAULT '',
+                hero_title_ar TEXT NOT NULL DEFAULT '',
+                hero_subtitle_en TEXT NOT NULL DEFAULT '',
+                hero_subtitle_ar TEXT NOT NULL DEFAULT '',
+                hero_badge_en TEXT NOT NULL DEFAULT '',
+                hero_badge_ar TEXT NOT NULL DEFAULT '',
+                hero_media_url TEXT NOT NULL DEFAULT '',
+                cta_primary_en TEXT NOT NULL DEFAULT '',
+                cta_primary_ar TEXT NOT NULL DEFAULT '',
+                cta_secondary_en TEXT NOT NULL DEFAULT '',
+                cta_secondary_ar TEXT NOT NULL DEFAULT '',
+                media_gallery_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                sections_visibility_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                faqs_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                testimonials_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                footer_text_en TEXT NOT NULL DEFAULT '',
+                footer_text_ar TEXT NOT NULL DEFAULT '',
+                social_links_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             """
         )
@@ -7375,6 +7725,1287 @@ async def update_tenant_brand(slug: str, request: Request):
         raise
     except Exception as exc:
         return _portal_error(500, f"Failed to save tenant brand: {exc}")
+
+
+# =============================================================================
+# PRICING TIERS (PLATFORM), TENANT SERVICE PACKAGES & PUBLIC SITE CMS
+# =============================================================================
+
+
+def _to_decimal_price(val: Any, default: str = "0.00", min_val: Decimal = Decimal("0.00"), max_val: Decimal = Decimal("9999999.99")) -> Decimal:
+    if val is None or val == "":
+        return Decimal(default).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    try:
+        dec = Decimal(str(val).strip()).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid numeric price value: {val}") from exc
+    if dec < min_val or dec > max_val:
+        raise HTTPException(status_code=400, detail=f"Numeric value out of allowed range [{min_val}, {max_val}]")
+    return dec
+
+
+def _validate_cms_media_url(raw: Any, allow_empty: bool = True) -> str:
+    if raw is None:
+        return "" if allow_empty else _raise_bad_media_url()
+    if not isinstance(raw, str):
+        raise HTTPException(status_code=400, detail="Media URL must be a string")
+    val = raw.strip()
+    if not val:
+        if allow_empty:
+            return ""
+        raise HTTPException(status_code=400, detail="Media URL is required")
+    sanitized = _sanitize_brand_logo_src(val)
+    if not sanitized:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or unsafe media URL: only public HTTPS URLs or PNG/JPEG/WEBP/SVG base64 images are allowed",
+        )
+    return sanitized
+
+
+def _raise_bad_media_url() -> str:
+    raise HTTPException(status_code=400, detail="Media URL is required")
+
+
+def _validate_public_https_link(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise HTTPException(status_code=400, detail="Link URL must be a string")
+    val = raw.strip()
+    if not val:
+        return ""
+    if not val.startswith("https://") or len(val) > 500 or any(ch.isspace() or ord(ch) < 32 for ch in val):
+        raise HTTPException(status_code=400, detail="Social/external links must use public https:// URLs")
+    parsed = urlparse(val)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith((".local", ".internal")):
+        raise HTTPException(status_code=400, detail="Private or internal link hosts are not allowed")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+            or ip_obj.is_multicast
+        ):
+            raise HTTPException(status_code=400, detail="Private or reserved IP links are not allowed")
+    except ValueError:
+        if "." not in host:
+            raise HTTPException(status_code=400, detail="Link hostname must be a public domain")
+    return val
+
+
+def _require_platform_super_admin(request: Request) -> str:
+    admin_email = get_verified_admin_email(request)
+    if admin_email == PLATFORM_SUPER_ADMIN_EMAIL:
+        return PLATFORM_SUPER_ADMIN_EMAIL
+    has_any_creds = bool(
+        _extract_bearer_token(request)
+        or (request.headers.get("X-Admin-Token") or "").strip()
+        or (request.headers.get("X-Admin-Email") or "").strip()
+        or request.cookies.get("eemp_session")
+    )
+    if not has_any_creds:
+        raise HTTPException(status_code=401, detail="Platform super-admin authentication required")
+    raise HTTPException(status_code=403, detail="Super-admin access required")
+
+
+def _serialize_platform_tier(row: tuple[Any, ...]) -> dict[str, Any]:
+    monthly = Decimal(str(row[6] if row[6] is not None else "0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    discount_pct = Decimal(str(row[7] if row[7] is not None else "20.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    factor = (Decimal("100.00") - discount_pct) / Decimal("100.00")
+    annual_monthly = (monthly * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    annual_total = (annual_monthly * Decimal("12")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    bullets_en = row[12] if isinstance(row[12], list) else []
+    bullets_ar = row[13] if isinstance(row[13], list) else []
+    return {
+        "id": str(row[0]),
+        "tierKey": str(row[1]),
+        "nameEn": str(row[2] or ""),
+        "nameAr": str(row[3] or ""),
+        "audienceEn": str(row[4] or ""),
+        "audienceAr": str(row[5] or ""),
+        "monthlyPriceUsd": float(monthly),
+        "monthlyPriceUsdStr": f"{monthly:.2f}",
+        "annualDiscountPct": float(discount_pct),
+        "annualMonthlyUsd": float(annual_monthly),
+        "annualMonthlyUsdStr": f"{annual_monthly:.2f}",
+        "annualTotalUsd": float(annual_total),
+        "annualTotalUsdStr": f"{annual_total:.2f}",
+        "includedCredits": int(row[8] or 0),
+        "trialDays": int(row[9] or 0),
+        "badgeEn": str(row[10] or ""),
+        "badgeAr": str(row[11] or ""),
+        "bulletsEn": [str(x) for x in bullets_en],
+        "bulletsAr": [str(x) for x in bullets_ar],
+        "isFeatured": bool(row[14]),
+        "isVisible": bool(row[15]),
+        "sortOrder": int(row[16] or 0),
+        "updatedAt": row[17].isoformat() if len(row) > 17 and row[17] else None,
+    }
+
+
+def _seed_tenant_service_packages(conn: psycopg.Connection[Any], slug: str) -> None:
+    norm = normalize_tenant_slug(slug)
+    if not norm or norm in (PLATFORM_SLUG, "all"):
+        norm = EEMP_TENANT_SLUG
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM eemp.tenant_service_packages WHERE tenant_slug = %s;", (norm,))
+            cnt = int((cur.fetchone() or (0,))[0] or 0)
+            if cnt > 0:
+                return
+            for pkg in (
+                (
+                    f"pkg_{norm}_social_starter",
+                    norm,
+                    "social-starter",
+                    "Social & Content Starter",
+                    "باقة المحتوى والسوشيال ميديا",
+                    "Consistent bilingual brand presence with editorial calendar, reels & community management.",
+                    "حضور رقمي متكامل ثنائي اللغة مع خطة محتوى وتصاميم وريلز وإدارة تفاعل.",
+                    Decimal("450.00"),
+                    "monthly",
+                    "STARTER",
+                    "أساسية",
+                    [
+                        "12 branded bilingual posts + 4 short vertical reels",
+                        "Monthly editorial calendar & audience messaging",
+                        "Dedicated Client Portal tracking & monthly report",
+                    ],
+                    [
+                        "12 منشوراً بهوية العلامة + 4 فيديوهات ريلز قصيرة",
+                        "تقويم محتوى شهري ورسائل تسويقية متناسقة",
+                        "متابعة المخرجات عبر بوابة العميل وتقرير أداء شهري",
+                    ],
+                    "Request Quote",
+                    "طلب عرض سعر",
+                    False,
+                    True,
+                    1,
+                ),
+                (
+                    f"pkg_{norm}_growth_ads",
+                    norm,
+                    "growth-performance",
+                    "Growth & Paid Ads Suite",
+                    "باقة النمو والحملات الممولة",
+                    "Performance-driven acquisition across Meta, Google & TikTok with conversion creative testing.",
+                    "حملات استحواذ ومبيعات عبر ميتا وجوجل وتيك توك مع اختبار إبداعي وتحسين التحويل.",
+                    Decimal("950.00"),
+                    "monthly",
+                    "MOST POPULAR",
+                    "الأكثر طلباً",
+                    [
+                        "Full Meta + Google + TikTok campaign management",
+                        "20 performance creatives + 8 ad video variations",
+                        "Landing page conversion audit + weekly ROAS reporting",
+                    ],
+                    [
+                        "إدارة حملات ميتا وجوجل وتيك توك بشكل كامل",
+                        "20 تصميماً إعلانياً + 8 نسخ فيديو مخصصة للتحويل",
+                        "تحسين صفحة الهبوط وتقارير عائد إعلاني أسبوعية",
+                    ],
+                    "Request Quote",
+                    "طلب عرض سعر",
+                    True,
+                    True,
+                    2,
+                ),
+                (
+                    f"pkg_{norm}_full_360",
+                    norm,
+                    "full-360-retainer",
+                    "Full 360 Brand & Growth Retainer",
+                    "الباقة الشاملة 360 للعلامة والنمو",
+                    "Dedicated creative, media production, paid growth & CRM automation team for ambitious brands.",
+                    "فريق متكامل للهوية والإنتاج الإبداعي والحملات الممولة وأتمتة المبيعات للشركات الطموحة.",
+                    Decimal("1800.00"),
+                    "monthly",
+                    "ENTERPRISE",
+                    "شاملة 360",
+                    [
+                        "Brand identity refresh + full monthly creative studio",
+                        "Multi-channel paid acquisition & retargeting funnels",
+                        "Dedicated account strategist & executive KPI reviews",
+                    ],
+                    [
+                        "تطوير الهوية البصرية وإنتاج إبداعي شهري كامل",
+                        "حملات ممولة متعددة القنوات وأقماع إعادة الاستهداف",
+                        "مدير حساب مخصص ومراجعات تنفيذية لمؤشرات الأداء",
+                    ],
+                    "Request Quote",
+                    "طلب عرض سعر",
+                    False,
+                    True,
+                    3,
+                ),
+            ):
+                cur.execute(
+                    """
+                    INSERT INTO eemp.tenant_service_packages (
+                        id, tenant_slug, package_key, name_en, name_ar,
+                        description_en, description_ar, price_usd, billing_cadence,
+                        badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                        cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, NOW())
+                    ON CONFLICT (tenant_slug, package_key) DO NOTHING;
+                    """,
+                    (
+                        pkg[0],
+                        pkg[1],
+                        pkg[2],
+                        pkg[3],
+                        pkg[4],
+                        pkg[5],
+                        pkg[6],
+                        pkg[7],
+                        pkg[8],
+                        pkg[9],
+                        pkg[10],
+                        json.dumps(pkg[11], ensure_ascii=False),
+                        json.dumps(pkg[12], ensure_ascii=False),
+                        pkg[13],
+                        pkg[14],
+                        pkg[15],
+                        pkg[16],
+                        pkg[17],
+                    ),
+                )
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _serialize_tenant_package(row: tuple[Any, ...]) -> dict[str, Any]:
+    price = Decimal(str(row[7] if row[7] is not None else "0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    deliv_en = row[11] if isinstance(row[11], list) else []
+    deliv_ar = row[12] if isinstance(row[12], list) else []
+    return {
+        "id": str(row[0]),
+        "tenantSlug": str(row[1]),
+        "packageKey": str(row[2]),
+        "nameEn": str(row[3] or ""),
+        "nameAr": str(row[4] or ""),
+        "descriptionEn": str(row[5] or ""),
+        "descriptionAr": str(row[6] or ""),
+        "priceUsd": float(price),
+        "priceUsdStr": f"{price:.2f}",
+        "billingCadence": str(row[8] or "monthly"),
+        "badgeEn": str(row[9] or ""),
+        "badgeAr": str(row[10] or ""),
+        "deliverablesEn": [str(x) for x in deliv_en],
+        "deliverablesAr": [str(x) for x in deliv_ar],
+        "ctaLabelEn": str(row[13] or "Request Quote"),
+        "ctaLabelAr": str(row[14] or "طلب عرض سعر"),
+        "isFeatured": bool(row[15]),
+        "isVisible": bool(row[16]),
+        "sortOrder": int(row[17] or 0),
+        "updatedAt": row[18].isoformat() if len(row) > 18 and row[18] else None,
+    }
+
+
+def _seed_public_site_config(conn: psycopg.Connection[Any], slug: str) -> None:
+    norm = normalize_tenant_slug(slug)
+    if not norm or norm in (PLATFORM_SLUG, "all"):
+        norm = EEMP_TENANT_SLUG
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM eemp.public_site_config WHERE tenant_slug = %s LIMIT 1;", (norm,))
+            if cur.fetchone():
+                return
+            ident = _resolve_eemp_agency_identity(norm)
+            name_en = ident["nameEn"] if ident else norm.upper()
+            name_ar = ident["nameAr"] if ident else name_en
+            is_root = norm == EEMP_TENANT_SLUG
+            default_sections = {
+                "hero": True,
+                "services": True,
+                "packages": True,
+                "mediaGallery": True,
+                "process": True,
+                "testimonials": True,
+                "faqs": True,
+                "contacts": True,
+                "tiers": is_root,
+            }
+            default_faqs = [
+                {
+                    "id": "faq_1",
+                    "questionEn": "How quickly can we launch our first campaign?" if not is_root else "How fast can our agency launch an isolated EEMP workspace?",
+                    "questionAr": "ما مدى سرعة إطلاق حملتنا التسويقية الأولى؟" if not is_root else "ما مدى سرعة إطلاق مساحة عمل معزولة لوكالتنا على EEMP؟",
+                    "answerEn": "Within 48 hours of approving your quotation, we activate your Client Portal and begin production." if not is_root else "Within 60 seconds: register your slug, get an isolated PostgreSQL database, custom brand theme, and client portal immediately.",
+                    "answerAr": "خلال 48 ساعة من اعتماد عرض السعر يتم تفعيل بوابة العميل والبدء الفوري بالإنتاج." if not is_root else "خلال 60 ثانية: سجّل نطاق وكالتك لتحصل فوراً على قاعدة بيانات PostgreSQL معزولة وهوية مخصصة وبوابة عملاء.",
+                },
+                {
+                    "id": "faq_2",
+                    "questionEn": "Can we track deliverables and invoices online?" if not is_root else "Does each agency get separate data and custom branding?",
+                    "questionAr": "هل يمكننا متابعة المخرجات والفواتير إلكترونياً؟" if not is_root else "هل تحصل كل وكالة على بيانات معزولة وهوية بصرية مستقلة؟",
+                    "answerEn": "Yes—every client receives a private portal to review creatives, message our team, and download invoices." if not is_root else "Yes—every agency runs on its own isolated database, custom domain/subdomain, logo, color theme, and client packages.",
+                    "answerAr": "نعم، يحصل كل عميل على بوابة خاصة لمراجعة التصاميم والتواصل المباشر وتحميل الفواتير." if not is_root else "نعم، تعمل كل وكالة بقاعدة بيانات مستقلة تماماً ونطاق مخصص وشعار وألوان وباقات خدمات خاصة بها.",
+                },
+            ]
+            default_testimonials = [
+                {
+                    "id": "test_1",
+                    "authorEn": "Executive Growth Partner",
+                    "authorAr": "شريك نمو تنفيذي",
+                    "roleEn": "Regional Commerce Group",
+                    "roleAr": "مجموعة تجارية إقليمية",
+                    "quoteEn": f"Working with {name_en} streamlined our entire bilingual creative and paid acquisition workflow.",
+                    "quoteAr": f"العمل مع {name_ar} رفع كفاءة الإنتاج الإبداعي والحملات الإعلانية ثنائية اللغة بشكل ملموس.",
+                }
+            ]
+            cur.execute(
+                """
+                INSERT INTO eemp.public_site_config (
+                    tenant_slug, hero_title_en, hero_title_ar, hero_subtitle_en, hero_subtitle_ar,
+                    hero_badge_en, hero_badge_ar, hero_media_url,
+                    cta_primary_en, cta_primary_ar, cta_secondary_en, cta_secondary_ar,
+                    media_gallery_json, sections_visibility_json, faqs_json, testimonials_json,
+                    footer_text_en, footer_text_ar, social_links_json, updated_by, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, '', %s, %s, %s, %s, '[]'::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, '{}'::jsonb, 'system', NOW())
+                ON CONFLICT (tenant_slug) DO NOTHING;
+                """,
+                (
+                    norm,
+                    "Multi-Agency AI Marketing & Growth Operating System" if is_root else name_en,
+                    "منصة التشغيل المتكاملة لوكالات التسويق والنمو بالذكاء الاصطناعي" if is_root else name_ar,
+                    "Launch isolated white-label agency workspaces with AI creative studios, client portals, and double-entry accounting." if is_root else f"Bilingual marketing strategy, brand identity, media production & performance campaigns by {name_en}.",
+                    "أطلق منصة وكالتك المستقلة بالهوية البيضاء مع استوديوهات الذكاء الاصطناعي وبوابات العملاء والمحاسبة." if is_root else f"استراتيجية تسويق ثنائية اللغة وهوية بصرية وإنتاج إبداعي وحملات أداء عالية من {name_ar}.",
+                    "B2B SaaS · Isolated Multi-Tenant" if is_root else "Full-Service Marketing Studio",
+                    "منصة SaaS متعددة الوكالات" if is_root else "استوديو تسويق وإنتاج متكامل",
+                    "Start 30-Day Free Trial" if is_root else "Request Quote",
+                    "ابدأ تجربة 30 يوماً مجاناً" if is_root else "طلب عرض سعر",
+                    "Client Portal" if is_root else "Login",
+                    "بوابة العملاء" if is_root else "تسجيل الدخول",
+                    json.dumps(default_sections, ensure_ascii=False),
+                    json.dumps(default_faqs, ensure_ascii=False),
+                    json.dumps(default_testimonials, ensure_ascii=False),
+                    f"© 2026 {name_en}",
+                    f"© 2026 {name_ar}",
+                ),
+            )
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _serialize_public_site_config(row: tuple[Any, ...] | None, slug: str) -> dict[str, Any]:
+    if not row:
+        return {
+            "tenantSlug": slug,
+            "heroTitleEn": "",
+            "heroTitleAr": "",
+            "heroSubtitleEn": "",
+            "heroSubtitleAr": "",
+            "heroBadgeEn": "",
+            "heroBadgeAr": "",
+            "heroMediaUrl": "",
+            "ctaPrimaryEn": "",
+            "ctaPrimaryAr": "",
+            "ctaSecondaryEn": "",
+            "ctaSecondaryAr": "",
+            "mediaGallery": [],
+            "sectionsVisibility": {
+                "hero": True,
+                "services": True,
+                "packages": True,
+                "mediaGallery": True,
+                "process": True,
+                "testimonials": True,
+                "faqs": True,
+                "contacts": True,
+                "tiers": slug == EEMP_TENANT_SLUG,
+            },
+            "faqs": [],
+            "testimonials": [],
+            "footerTextEn": "",
+            "footerTextAr": "",
+            "socialLinks": {},
+            "updatedBy": "",
+            "updatedAt": None,
+        }
+    return {
+        "tenantSlug": str(row[0]),
+        "heroTitleEn": str(row[1] or ""),
+        "heroTitleAr": str(row[2] or ""),
+        "heroSubtitleEn": str(row[3] or ""),
+        "heroSubtitleAr": str(row[4] or ""),
+        "heroBadgeEn": str(row[5] or ""),
+        "heroBadgeAr": str(row[6] or ""),
+        "heroMediaUrl": str(row[7] or ""),
+        "ctaPrimaryEn": str(row[8] or ""),
+        "ctaPrimaryAr": str(row[9] or ""),
+        "ctaSecondaryEn": str(row[10] or ""),
+        "ctaSecondaryAr": str(row[11] or ""),
+        "mediaGallery": row[12] if isinstance(row[12], list) else [],
+        "sectionsVisibility": row[13] if isinstance(row[13], dict) else {},
+        "faqs": row[14] if isinstance(row[14], list) else [],
+        "testimonials": row[15] if isinstance(row[15], list) else [],
+        "footerTextEn": str(row[16] or ""),
+        "footerTextAr": str(row[17] or ""),
+        "socialLinks": row[18] if isinstance(row[18], dict) else {},
+        "updatedBy": str(row[19] or ""),
+        "updatedAt": row[20].isoformat() if len(row) > 20 and row[20] else None,
+    }
+
+
+@app.get("/api/public/tiers")
+def list_public_platform_tiers():
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                           monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                           badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                           is_featured, is_visible, sort_order, updated_at
+                    FROM eemp.platform_pricing_tiers
+                    WHERE is_visible = TRUE
+                    ORDER BY sort_order ASC, id ASC;
+                    """
+                )
+                rows = cur.fetchall()
+        return {"ok": True, "tiers": [_serialize_platform_tier(r) for r in rows]}
+    except Exception as exc:
+        return _portal_error(500, f"Failed to load public platform tiers: {exc}")
+
+
+@app.get("/api/platform/tiers")
+def admin_list_platform_tiers(request: Request):
+    _require_platform_super_admin(request)
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+            ensure_ops_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                           monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                           badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                           is_featured, is_visible, sort_order, updated_at
+                    FROM eemp.platform_pricing_tiers
+                    ORDER BY sort_order ASC, id ASC;
+                    """
+                )
+                rows = cur.fetchall()
+        return {"ok": True, "tiers": [_serialize_platform_tier(r) for r in rows]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to load platform tiers: {exc}")
+
+
+@app.post("/api/platform/tiers", status_code=201)
+async def admin_create_platform_tier(request: Request):
+    admin_email = _require_platform_super_admin(request)
+    body = await parse_optional_json(request)
+    idem_key = _get_idempotency_key(request, body)
+    now_ms = int(time.time() * 1000)
+
+    tier_key = re.sub(r"[^a-z0-9_-]+", "-", _clean_str(body.get("tierKey"), "", 48).lower()).strip("-")
+    if not tier_key:
+        raise HTTPException(status_code=400, detail="tierKey is required")
+    tier_id = _clean_str(body.get("id"), f"tier_{tier_key}_{secrets.token_hex(3)}", 64)
+    name_en = _clean_str(body.get("nameEn"), tier_key.title(), 120)
+    name_ar = _clean_str(body.get("nameAr"), name_en, 120)
+    audience_en = _clean_str(body.get("audienceEn"), "", 300)
+    audience_ar = _clean_str(body.get("audienceAr"), audience_en, 300)
+    monthly_price = _to_decimal_price(body.get("monthlyPriceUsd"), "0.00")
+    annual_discount = _to_decimal_price(body.get("annualDiscountPct"), "20.00", Decimal("0.00"), Decimal("90.00"))
+    included_credits = max(0, int(body.get("includedCredits") or 0))
+    trial_days = max(0, min(365, int(body.get("trialDays") or 0)))
+    badge_en = _clean_str(body.get("badgeEn"), "", 60)
+    badge_ar = _clean_str(body.get("badgeAr"), badge_en, 60)
+    bullets_en = [str(x).strip()[:200] for x in (body.get("bulletsEn") or []) if str(x).strip()][:20]
+    bullets_ar = [str(x).strip()[:200] for x in (body.get("bulletsAr") or []) if str(x).strip()][:20]
+    is_featured = bool(body.get("isFeatured", False))
+    is_visible = bool(body.get("isVisible", True))
+    sort_order = int(body.get("sortOrder") or 10)
+
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+            ensure_ops_tables(conn)
+            if idem_key:
+                _ensure_commerce_accounting_schema(conn, EEMP_TENANT_SLUG)
+                cached = _check_idempotency(conn, EEMP_TENANT_SLUG, idem_key, "platform:tier_create")
+                if cached is not None:
+                    return JSONResponse(status_code=cached[0], content=cached[1])
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.platform_pricing_tiers (
+                        id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                        monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                        badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                        is_featured, is_visible, sort_order, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, NOW())
+                    RETURNING id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                              monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                              badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                              is_featured, is_visible, sort_order, updated_at;
+                    """,
+                    (
+                        tier_id,
+                        tier_key,
+                        name_en,
+                        name_ar,
+                        audience_en,
+                        audience_ar,
+                        monthly_price,
+                        annual_discount,
+                        included_credits,
+                        trial_days,
+                        badge_en,
+                        badge_ar,
+                        json.dumps(bullets_en, ensure_ascii=False),
+                        json.dumps(bullets_ar, ensure_ascii=False),
+                        is_featured,
+                        is_visible,
+                        sort_order,
+                    ),
+                )
+                row = cur.fetchone()
+            payload = {"ok": True, "tier": _serialize_platform_tier(row)}
+            _record_governance_audit(
+                conn,
+                EEMP_TENANT_SLUG,
+                admin_email,
+                "super_admin",
+                "platform.tier_created",
+                "platform_pricing_tiers",
+                str(row[0]),
+                {"tierKey": tier_key, "monthlyPriceUsd": str(monthly_price), "isVisible": is_visible},
+                request,
+                commit=False,
+            )
+            if idem_key:
+                _save_idempotency(conn, EEMP_TENANT_SLUG, idem_key, "platform:tier_create", 201, payload, now_ms)
+            conn.commit()
+        return payload
+    except psycopg.errors.UniqueViolation as exc:
+        raise HTTPException(status_code=409, detail=f"Tier key '{tier_key}' already exists") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to create platform tier: {exc}")
+
+
+async def _update_platform_tier_impl(tier_id: str, request: Request):
+    admin_email = _require_platform_super_admin(request)
+    body = await parse_optional_json(request)
+    idem_key = _get_idempotency_key(request, body)
+    now_ms = int(time.time() * 1000)
+    clean_id = _clean_str(tier_id, "", 80)
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="tier_id is required")
+
+    try:
+        with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
+            ensure_ops_tables(conn)
+            if idem_key:
+                _ensure_commerce_accounting_schema(conn, EEMP_TENANT_SLUG)
+                cached = _check_idempotency(conn, EEMP_TENANT_SLUG, idem_key, f"platform:tier_update:{clean_id}")
+                if cached is not None:
+                    return JSONResponse(status_code=cached[0], content=cached[1])
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                           monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                           badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                           is_featured, is_visible, sort_order, updated_at
+                    FROM eemp.platform_pricing_tiers
+                    WHERE id = %s OR tier_key = %s
+                    LIMIT 1;
+                    """,
+                    (clean_id, clean_id),
+                )
+                existing = cur.fetchone()
+                if not existing:
+                    raise HTTPException(status_code=404, detail="Platform pricing tier not found")
+
+                name_en = _clean_str(body.get("nameEn"), str(existing[2]), 120) if "nameEn" in body else str(existing[2])
+                name_ar = _clean_str(body.get("nameAr"), str(existing[3]), 120) if "nameAr" in body else str(existing[3])
+                audience_en = _clean_str(body.get("audienceEn"), "", 300) if "audienceEn" in body else str(existing[4] or "")
+                audience_ar = _clean_str(body.get("audienceAr"), "", 300) if "audienceAr" in body else str(existing[5] or "")
+                monthly_price = (
+                    _to_decimal_price(body.get("monthlyPriceUsd"), str(existing[6]))
+                    if "monthlyPriceUsd" in body
+                    else Decimal(str(existing[6])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                )
+                annual_discount = (
+                    _to_decimal_price(body.get("annualDiscountPct"), str(existing[7]), Decimal("0.00"), Decimal("90.00"))
+                    if "annualDiscountPct" in body
+                    else Decimal(str(existing[7])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                )
+                included_credits = max(0, int(body["includedCredits"])) if "includedCredits" in body else int(existing[8] or 0)
+                trial_days = max(0, min(365, int(body["trialDays"]))) if "trialDays" in body else int(existing[9] or 0)
+                badge_en = _clean_str(body.get("badgeEn"), "", 60) if "badgeEn" in body else str(existing[10] or "")
+                badge_ar = _clean_str(body.get("badgeAr"), "", 60) if "badgeAr" in body else str(existing[11] or "")
+                bullets_en = (
+                    [str(x).strip()[:200] for x in (body.get("bulletsEn") or []) if str(x).strip()][:20]
+                    if "bulletsEn" in body
+                    else (existing[12] if isinstance(existing[12], list) else [])
+                )
+                bullets_ar = (
+                    [str(x).strip()[:200] for x in (body.get("bulletsAr") or []) if str(x).strip()][:20]
+                    if "bulletsAr" in body
+                    else (existing[13] if isinstance(existing[13], list) else [])
+                )
+                is_featured = bool(body["isFeatured"]) if "isFeatured" in body else bool(existing[14])
+                is_visible = bool(body["isVisible"]) if "isVisible" in body else bool(existing[15])
+                sort_order = int(body["sortOrder"]) if "sortOrder" in body else int(existing[16] or 0)
+
+                cur.execute(
+                    """
+                    UPDATE eemp.platform_pricing_tiers
+                    SET name_en = %s,
+                        name_ar = %s,
+                        audience_en = %s,
+                        audience_ar = %s,
+                        monthly_price_usd = %s,
+                        annual_discount_pct = %s,
+                        included_credits = %s,
+                        trial_days = %s,
+                        badge_en = %s,
+                        badge_ar = %s,
+                        bullets_en_json = %s::jsonb,
+                        bullets_ar_json = %s::jsonb,
+                        is_featured = %s,
+                        is_visible = %s,
+                        sort_order = %s,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    RETURNING id, tier_key, name_en, name_ar, audience_en, audience_ar,
+                              monthly_price_usd, annual_discount_pct, included_credits, trial_days,
+                              badge_en, badge_ar, bullets_en_json, bullets_ar_json,
+                              is_featured, is_visible, sort_order, updated_at;
+                    """,
+                    (
+                        name_en,
+                        name_ar,
+                        audience_en,
+                        audience_ar,
+                        monthly_price,
+                        annual_discount,
+                        included_credits,
+                        trial_days,
+                        badge_en,
+                        badge_ar,
+                        json.dumps(bullets_en, ensure_ascii=False),
+                        json.dumps(bullets_ar, ensure_ascii=False),
+                        is_featured,
+                        is_visible,
+                        sort_order,
+                        existing[0],
+                    ),
+                )
+                row = cur.fetchone()
+            payload = {"ok": True, "tier": _serialize_platform_tier(row)}
+            _record_governance_audit(
+                conn,
+                EEMP_TENANT_SLUG,
+                admin_email,
+                "super_admin",
+                "platform.tier_updated",
+                "platform_pricing_tiers",
+                str(row[0]),
+                {
+                    "tierKey": str(row[1]),
+                    "monthlyPriceUsd": str(monthly_price),
+                    "annualDiscountPct": str(annual_discount),
+                    "isVisible": is_visible,
+                    "sortOrder": sort_order,
+                },
+                request,
+                commit=False,
+            )
+            if idem_key:
+                _save_idempotency(conn, EEMP_TENANT_SLUG, idem_key, f"platform:tier_update:{clean_id}", 200, payload, now_ms)
+            conn.commit()
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to update platform tier: {exc}")
+
+
+@app.put("/api/platform/tiers/{tier_id}")
+async def admin_put_platform_tier(tier_id: str, request: Request):
+    return await _update_platform_tier_impl(tier_id, request)
+
+
+@app.patch("/api/platform/tiers/{tier_id}")
+async def admin_patch_platform_tier(tier_id: str, request: Request):
+    return await _update_platform_tier_impl(tier_id, request)
+
+
+@app.get("/api/tenants/{slug}/public-packages")
+def get_tenant_public_packages(slug: str):
+    norm = normalize_tenant_slug(slug)
+    if norm in (PLATFORM_SLUG, "all"):
+        norm = EEMP_TENANT_SLUG
+    try:
+        with connect_tenant_db(norm) as conn:
+            ensure_tenant_tables(conn)
+            _seed_tenant_service_packages(conn, norm)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tenant_slug, package_key, name_en, name_ar,
+                           description_en, description_ar, price_usd, billing_cadence,
+                           badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                           cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at
+                    FROM eemp.tenant_service_packages
+                    WHERE tenant_slug = %s AND is_visible = TRUE
+                    ORDER BY sort_order ASC, id ASC;
+                    """,
+                    (norm,),
+                )
+                rows = cur.fetchall()
+        return {"ok": True, "tenantSlug": norm, "packages": [_serialize_tenant_package(r) for r in rows]}
+    except Exception as exc:
+        return _portal_error(500, f"Failed to load public tenant service packages: {exc}")
+
+
+@app.get("/api/tenants/{slug}/packages")
+def list_tenant_packages(slug: str, request: Request):
+    resolved, _, _ = _require_workspace_admin(request, slug)
+    try:
+        with connect_tenant_db(resolved) as conn:
+            ensure_tenant_tables(conn)
+            _seed_tenant_service_packages(conn, resolved)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tenant_slug, package_key, name_en, name_ar,
+                           description_en, description_ar, price_usd, billing_cadence,
+                           badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                           cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at
+                    FROM eemp.tenant_service_packages
+                    WHERE tenant_slug = %s
+                    ORDER BY sort_order ASC, id ASC;
+                    """,
+                    (resolved,),
+                )
+                rows = cur.fetchall()
+        return {"ok": True, "tenantSlug": resolved, "packages": [_serialize_tenant_package(r) for r in rows]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to load tenant packages: {exc}")
+
+
+@app.post("/api/tenants/{slug}/packages", status_code=201)
+async def create_tenant_package(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    idem_key = _get_idempotency_key(request, body)
+    now_ms = int(time.time() * 1000)
+
+    name_en = _clean_str(body.get("nameEn"), "", 140)
+    if not name_en:
+        raise HTTPException(status_code=400, detail="nameEn is required")
+    name_ar = _clean_str(body.get("nameAr"), name_en, 140)
+    raw_key = _clean_str(body.get("packageKey"), name_en.lower(), 60)
+    package_key = re.sub(r"[^a-z0-9_-]+", "-", raw_key.lower()).strip("-") or f"pkg-{secrets.token_hex(3)}"
+    pkg_id = _clean_str(body.get("id"), f"pkg_{resolved}_{secrets.token_hex(4)}", 80)
+    desc_en = _clean_str(body.get("descriptionEn"), "", 400)
+    desc_ar = _clean_str(body.get("descriptionAr"), desc_en, 400)
+    price_usd = _to_decimal_price(body.get("priceUsd"), "0.00")
+    cadence = _clean_str(body.get("billingCadence"), "monthly", 32).lower()
+    if cadence not in ("monthly", "quarterly", "one_time", "custom"):
+        cadence = "monthly"
+    badge_en = _clean_str(body.get("badgeEn"), "", 60)
+    badge_ar = _clean_str(body.get("badgeAr"), badge_en, 60)
+    deliv_en = [str(x).strip()[:200] for x in (body.get("deliverablesEn") or []) if str(x).strip()][:20]
+    deliv_ar = [str(x).strip()[:200] for x in (body.get("deliverablesAr") or []) if str(x).strip()][:20]
+    cta_en = _clean_str(body.get("ctaLabelEn"), "Request Quote", 60)
+    cta_ar = _clean_str(body.get("ctaLabelAr"), "طلب عرض سعر", 60)
+    is_featured = bool(body.get("isFeatured", False))
+    is_visible = bool(body.get("isVisible", True))
+    sort_order = int(body.get("sortOrder") or 10)
+
+    try:
+        with connect_tenant_db(resolved) as conn:
+            ensure_tenant_tables(conn)
+            if idem_key:
+                _ensure_commerce_accounting_schema(conn, resolved)
+                cached = _check_idempotency(conn, resolved, idem_key, "tenant:package_create")
+                if cached is not None:
+                    return JSONResponse(status_code=cached[0], content=cached[1])
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.tenant_service_packages (
+                        id, tenant_slug, package_key, name_en, name_ar,
+                        description_en, description_ar, price_usd, billing_cadence,
+                        badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                        cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, NOW())
+                    RETURNING id, tenant_slug, package_key, name_en, name_ar,
+                              description_en, description_ar, price_usd, billing_cadence,
+                              badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                              cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at;
+                    """,
+                    (
+                        pkg_id,
+                        resolved,
+                        package_key,
+                        name_en,
+                        name_ar,
+                        desc_en,
+                        desc_ar,
+                        price_usd,
+                        cadence,
+                        badge_en,
+                        badge_ar,
+                        json.dumps(deliv_en, ensure_ascii=False),
+                        json.dumps(deliv_ar, ensure_ascii=False),
+                        cta_en,
+                        cta_ar,
+                        is_featured,
+                        is_visible,
+                        sort_order,
+                    ),
+                )
+                row = cur.fetchone()
+            payload = {"ok": True, "package": _serialize_tenant_package(row)}
+            _record_governance_audit(
+                conn,
+                resolved,
+                actor_email or "workspace-admin",
+                actor_role or "tenant_admin",
+                "tenant.package_created",
+                "tenant_service_packages",
+                str(row[0]),
+                {"packageKey": package_key, "priceUsd": str(price_usd), "isVisible": is_visible},
+                request,
+                commit=False,
+            )
+            if idem_key:
+                _save_idempotency(conn, resolved, idem_key, "tenant:package_create", 201, payload, now_ms)
+            conn.commit()
+        return payload
+    except psycopg.errors.UniqueViolation as exc:
+        raise HTTPException(status_code=409, detail=f"Package key '{package_key}' already exists") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to create tenant package: {exc}")
+
+
+async def _update_tenant_package_impl(slug: str, package_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    idem_key = _get_idempotency_key(request, body)
+    now_ms = int(time.time() * 1000)
+    clean_id = _clean_str(package_id, "", 80)
+
+    try:
+        with connect_tenant_db(resolved) as conn:
+            ensure_tenant_tables(conn)
+            if idem_key:
+                _ensure_commerce_accounting_schema(conn, resolved)
+                cached = _check_idempotency(conn, resolved, idem_key, f"tenant:package_update:{clean_id}")
+                if cached is not None:
+                    return JSONResponse(status_code=cached[0], content=cached[1])
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, tenant_slug, package_key, name_en, name_ar,
+                           description_en, description_ar, price_usd, billing_cadence,
+                           badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                           cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at
+                    FROM eemp.tenant_service_packages
+                    WHERE tenant_slug = %s AND (id = %s OR package_key = %s)
+                    LIMIT 1;
+                    """,
+                    (resolved, clean_id, clean_id),
+                )
+                existing = cur.fetchone()
+                if not existing:
+                    raise HTTPException(status_code=404, detail="Tenant service package not found")
+
+                name_en = _clean_str(body.get("nameEn"), str(existing[3]), 140) if "nameEn" in body else str(existing[3])
+                name_ar = _clean_str(body.get("nameAr"), str(existing[4]), 140) if "nameAr" in body else str(existing[4])
+                desc_en = _clean_str(body.get("descriptionEn"), "", 400) if "descriptionEn" in body else str(existing[5] or "")
+                desc_ar = _clean_str(body.get("descriptionAr"), "", 400) if "descriptionAr" in body else str(existing[6] or "")
+                price_usd = (
+                    _to_decimal_price(body.get("priceUsd"), str(existing[7]))
+                    if "priceUsd" in body
+                    else Decimal(str(existing[7])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                )
+                cadence = _clean_str(body.get("billingCadence"), str(existing[8]), 32).lower() if "billingCadence" in body else str(existing[8] or "monthly")
+                if cadence not in ("monthly", "quarterly", "one_time", "custom"):
+                    cadence = "monthly"
+                badge_en = _clean_str(body.get("badgeEn"), "", 60) if "badgeEn" in body else str(existing[9] or "")
+                badge_ar = _clean_str(body.get("badgeAr"), "", 60) if "badgeAr" in body else str(existing[10] or "")
+                deliv_en = (
+                    [str(x).strip()[:200] for x in (body.get("deliverablesEn") or []) if str(x).strip()][:20]
+                    if "deliverablesEn" in body
+                    else (existing[11] if isinstance(existing[11], list) else [])
+                )
+                deliv_ar = (
+                    [str(x).strip()[:200] for x in (body.get("deliverablesAr") or []) if str(x).strip()][:20]
+                    if "deliverablesAr" in body
+                    else (existing[12] if isinstance(existing[12], list) else [])
+                )
+                cta_en = _clean_str(body.get("ctaLabelEn"), "Request Quote", 60) if "ctaLabelEn" in body else str(existing[13] or "Request Quote")
+                cta_ar = _clean_str(body.get("ctaLabelAr"), "طلب عرض سعر", 60) if "ctaLabelAr" in body else str(existing[14] or "طلب عرض سعر")
+                is_featured = bool(body["isFeatured"]) if "isFeatured" in body else bool(existing[15])
+                is_visible = bool(body["isVisible"]) if "isVisible" in body else bool(existing[16])
+                sort_order = int(body["sortOrder"]) if "sortOrder" in body else int(existing[17] or 0)
+
+                cur.execute(
+                    """
+                    UPDATE eemp.tenant_service_packages
+                    SET name_en = %s,
+                        name_ar = %s,
+                        description_en = %s,
+                        description_ar = %s,
+                        price_usd = %s,
+                        billing_cadence = %s,
+                        badge_en = %s,
+                        badge_ar = %s,
+                        deliverables_en_json = %s::jsonb,
+                        deliverables_ar_json = %s::jsonb,
+                        cta_label_en = %s,
+                        cta_label_ar = %s,
+                        is_featured = %s,
+                        is_visible = %s,
+                        sort_order = %s,
+                        updated_at = NOW()
+                    WHERE id = %s AND tenant_slug = %s
+                    RETURNING id, tenant_slug, package_key, name_en, name_ar,
+                              description_en, description_ar, price_usd, billing_cadence,
+                              badge_en, badge_ar, deliverables_en_json, deliverables_ar_json,
+                              cta_label_en, cta_label_ar, is_featured, is_visible, sort_order, updated_at;
+                    """,
+                    (
+                        name_en,
+                        name_ar,
+                        desc_en,
+                        desc_ar,
+                        price_usd,
+                        cadence,
+                        badge_en,
+                        badge_ar,
+                        json.dumps(deliv_en, ensure_ascii=False),
+                        json.dumps(deliv_ar, ensure_ascii=False),
+                        cta_en,
+                        cta_ar,
+                        is_featured,
+                        is_visible,
+                        sort_order,
+                        existing[0],
+                        resolved,
+                    ),
+                )
+                row = cur.fetchone()
+            payload = {"ok": True, "package": _serialize_tenant_package(row)}
+            _record_governance_audit(
+                conn,
+                resolved,
+                actor_email or "workspace-admin",
+                actor_role or "tenant_admin",
+                "tenant.package_updated",
+                "tenant_service_packages",
+                str(row[0]),
+                {"priceUsd": str(price_usd), "isVisible": is_visible, "sortOrder": sort_order},
+                request,
+                commit=False,
+            )
+            if idem_key:
+                _save_idempotency(conn, resolved, idem_key, f"tenant:package_update:{clean_id}", 200, payload, now_ms)
+            conn.commit()
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to update tenant package: {exc}")
+
+
+@app.put("/api/tenants/{slug}/packages/{package_id}")
+async def put_tenant_package(slug: str, package_id: str, request: Request):
+    return await _update_tenant_package_impl(slug, package_id, request)
+
+
+@app.patch("/api/tenants/{slug}/packages/{package_id}")
+async def patch_tenant_package(slug: str, package_id: str, request: Request):
+    return await _update_tenant_package_impl(slug, package_id, request)
+
+
+@app.delete("/api/tenants/{slug}/packages/{package_id}")
+async def delete_tenant_package(slug: str, package_id: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    clean_id = _clean_str(package_id, "", 80)
+    try:
+        with connect_tenant_db(resolved) as conn:
+            ensure_tenant_tables(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM eemp.tenant_service_packages
+                    WHERE tenant_slug = %s AND (id = %s OR package_key = %s)
+                    RETURNING id, package_key;
+                    """,
+                    (resolved, clean_id, clean_id),
+                )
+                deleted = cur.fetchone()
+                if not deleted:
+                    raise HTTPException(status_code=404, detail="Tenant service package not found")
+            _record_governance_audit(
+                conn,
+                resolved,
+                actor_email or "workspace-admin",
+                actor_role or "tenant_admin",
+                "tenant.package_deleted",
+                "tenant_service_packages",
+                str(deleted[0]),
+                {"packageKey": str(deleted[1])},
+                request,
+                commit=False,
+            )
+            conn.commit()
+        return {"ok": True, "deletedId": str(deleted[0])}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to delete tenant package: {exc}")
+
+
+@app.get("/api/public/site-config")
+def get_public_site_config(request: Request, tenantSlug: str = ""):
+    raw_slug = tenantSlug.strip() or _extract_host_workspace_slug(request) or EEMP_TENANT_SLUG
+    norm = normalize_tenant_slug(raw_slug)
+    if norm in (PLATFORM_SLUG, "all"):
+        norm = EEMP_TENANT_SLUG
+    try:
+        with connect_tenant_db(norm) as conn:
+            ensure_tenant_tables(conn)
+            _seed_public_site_config(conn, norm)
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT tenant_slug, hero_title_en, hero_title_ar, hero_subtitle_en, hero_subtitle_ar,
+                           hero_badge_en, hero_badge_ar, hero_media_url,
+                           cta_primary_en, cta_primary_ar, cta_secondary_en, cta_secondary_ar,
+                           media_gallery_json, sections_visibility_json, faqs_json, testimonials_json,
+                           footer_text_en, footer_text_ar, social_links_json, updated_by, updated_at
+                    FROM eemp.public_site_config
+                    WHERE tenant_slug = %s
+                    LIMIT 1;
+                    """,
+                    (norm,),
+                )
+                row = cur.fetchone()
+        return {"ok": True, "siteConfig": _serialize_public_site_config(row, norm)}
+    except Exception as exc:
+        return _portal_error(500, f"Failed to load public site config: {exc}")
+
+
+@app.put("/api/tenants/{slug}/site-config")
+async def update_tenant_site_config(slug: str, request: Request):
+    resolved, actor_email, actor_role = _require_workspace_admin(request, slug)
+    body = await parse_optional_json(request)
+    idem_key = _get_idempotency_key(request, body)
+    now_ms = int(time.time() * 1000)
+
+    hero_title_en = _clean_str(body.get("heroTitleEn"), "", 220)
+    hero_title_ar = _clean_str(body.get("heroTitleAr"), hero_title_en, 220)
+    hero_subtitle_en = _clean_str(body.get("heroSubtitleEn"), "", 600)
+    hero_subtitle_ar = _clean_str(body.get("heroSubtitleAr"), hero_subtitle_en, 600)
+    hero_badge_en = _clean_str(body.get("heroBadgeEn"), "", 120)
+    hero_badge_ar = _clean_str(body.get("heroBadgeAr"), hero_badge_en, 120)
+    hero_media_url = _validate_cms_media_url(body.get("heroMediaUrl"), allow_empty=True)
+    cta_primary_en = _clean_str(body.get("ctaPrimaryEn"), "", 80)
+    cta_primary_ar = _clean_str(body.get("ctaPrimaryAr"), cta_primary_en, 80)
+    cta_secondary_en = _clean_str(body.get("ctaSecondaryEn"), "", 80)
+    cta_secondary_ar = _clean_str(body.get("ctaSecondaryAr"), cta_secondary_en, 80)
+    footer_text_en = _clean_str(body.get("footerTextEn"), "", 240)
+    footer_text_ar = _clean_str(body.get("footerTextAr"), footer_text_en, 240)
+
+    raw_gallery = body.get("mediaGallery") if isinstance(body.get("mediaGallery"), list) else []
+    clean_gallery: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_gallery[:24]):
+        if not isinstance(item, dict):
+            continue
+        url = _validate_cms_media_url(item.get("url"), allow_empty=False)
+        clean_gallery.append(
+            {
+                "id": _clean_str(item.get("id"), f"media_{idx + 1}", 64),
+                "url": url,
+                "titleEn": _clean_str(item.get("titleEn"), "", 140),
+                "titleAr": _clean_str(item.get("titleAr"), "", 140),
+                "captionEn": _clean_str(item.get("captionEn"), "", 280),
+                "captionAr": _clean_str(item.get("captionAr"), "", 280),
+                "category": _clean_str(item.get("category"), "portfolio", 40),
+            }
+        )
+
+    raw_sections = body.get("sectionsVisibility") if isinstance(body.get("sectionsVisibility"), dict) else {}
+    allowed_section_keys = ("hero", "services", "packages", "mediaGallery", "process", "testimonials", "faqs", "contacts", "tiers")
+    clean_sections = {k: bool(raw_sections.get(k, True if k != "tiers" else (resolved == EEMP_TENANT_SLUG))) for k in allowed_section_keys}
+    if resolved != EEMP_TENANT_SLUG:
+        clean_sections["tiers"] = False
+
+    raw_faqs = body.get("faqs") if isinstance(body.get("faqs"), list) else []
+    clean_faqs: list[dict[str, Any]] = []
+    for idx, f in enumerate(raw_faqs[:20]):
+        if not isinstance(f, dict):
+            continue
+        q_en = _clean_str(f.get("questionEn"), "", 240)
+        q_ar = _clean_str(f.get("questionAr"), q_en, 240)
+        a_en = _clean_str(f.get("answerEn"), "", 800)
+        a_ar = _clean_str(f.get("answerAr"), a_en, 800)
+        if q_en or q_ar:
+            clean_faqs.append(
+                {
+                    "id": _clean_str(f.get("id"), f"faq_{idx + 1}", 64),
+                    "questionEn": q_en,
+                    "questionAr": q_ar,
+                    "answerEn": a_en,
+                    "answerAr": a_ar,
+                }
+            )
+
+    raw_testimonials = body.get("testimonials") if isinstance(body.get("testimonials"), list) else []
+    clean_testimonials: list[dict[str, Any]] = []
+    for idx, tm in enumerate(raw_testimonials[:12]):
+        if not isinstance(tm, dict):
+            continue
+        quote_en = _clean_str(tm.get("quoteEn"), "", 500)
+        quote_ar = _clean_str(tm.get("quoteAr"), quote_en, 500)
+        if quote_en or quote_ar:
+            clean_testimonials.append(
+                {
+                    "id": _clean_str(tm.get("id"), f"test_{idx + 1}", 64),
+                    "authorEn": _clean_str(tm.get("authorEn"), "", 120),
+                    "authorAr": _clean_str(tm.get("authorAr"), "", 120),
+                    "roleEn": _clean_str(tm.get("roleEn"), "", 120),
+                    "roleAr": _clean_str(tm.get("roleAr"), "", 120),
+                    "quoteEn": quote_en,
+                    "quoteAr": quote_ar,
+                }
+            )
+
+    raw_socials = body.get("socialLinks") if isinstance(body.get("socialLinks"), dict) else {}
+    clean_socials: dict[str, str] = {}
+    for sk in ("website", "instagram", "linkedin", "x", "facebook", "youtube", "tiktok", "whatsapp"):
+        if sk in raw_socials and raw_socials[sk]:
+            if sk == "whatsapp" and isinstance(raw_socials[sk], str) and not raw_socials[sk].strip().startswith("http"):
+                clean_socials[sk] = _clean_str(raw_socials[sk], "", 40)
+            else:
+                clean_socials[sk] = _validate_public_https_link(raw_socials[sk])
+
+    try:
+        with connect_tenant_db(resolved) as conn:
+            ensure_tenant_tables(conn)
+            if idem_key:
+                _ensure_commerce_accounting_schema(conn, resolved)
+                cached = _check_idempotency(conn, resolved, idem_key, "tenant:site_config_update")
+                if cached is not None:
+                    return JSONResponse(status_code=cached[0], content=cached[1])
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.public_site_config (
+                        tenant_slug, hero_title_en, hero_title_ar, hero_subtitle_en, hero_subtitle_ar,
+                        hero_badge_en, hero_badge_ar, hero_media_url,
+                        cta_primary_en, cta_primary_ar, cta_secondary_en, cta_secondary_ar,
+                        media_gallery_json, sections_visibility_json, faqs_json, testimonials_json,
+                        footer_text_en, footer_text_ar, social_links_json, updated_by, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, NOW())
+                    ON CONFLICT (tenant_slug) DO UPDATE SET
+                        hero_title_en = EXCLUDED.hero_title_en,
+                        hero_title_ar = EXCLUDED.hero_title_ar,
+                        hero_subtitle_en = EXCLUDED.hero_subtitle_en,
+                        hero_subtitle_ar = EXCLUDED.hero_subtitle_ar,
+                        hero_badge_en = EXCLUDED.hero_badge_en,
+                        hero_badge_ar = EXCLUDED.hero_badge_ar,
+                        hero_media_url = EXCLUDED.hero_media_url,
+                        cta_primary_en = EXCLUDED.cta_primary_en,
+                        cta_primary_ar = EXCLUDED.cta_primary_ar,
+                        cta_secondary_en = EXCLUDED.cta_secondary_en,
+                        cta_secondary_ar = EXCLUDED.cta_secondary_ar,
+                        media_gallery_json = EXCLUDED.media_gallery_json,
+                        sections_visibility_json = EXCLUDED.sections_visibility_json,
+                        faqs_json = EXCLUDED.faqs_json,
+                        testimonials_json = EXCLUDED.testimonials_json,
+                        footer_text_en = EXCLUDED.footer_text_en,
+                        footer_text_ar = EXCLUDED.footer_text_ar,
+                        social_links_json = EXCLUDED.social_links_json,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = NOW()
+                    RETURNING tenant_slug, hero_title_en, hero_title_ar, hero_subtitle_en, hero_subtitle_ar,
+                              hero_badge_en, hero_badge_ar, hero_media_url,
+                              cta_primary_en, cta_primary_ar, cta_secondary_en, cta_secondary_ar,
+                              media_gallery_json, sections_visibility_json, faqs_json, testimonials_json,
+                              footer_text_en, footer_text_ar, social_links_json, updated_by, updated_at;
+                    """,
+                    (
+                        resolved,
+                        hero_title_en,
+                        hero_title_ar,
+                        hero_subtitle_en,
+                        hero_subtitle_ar,
+                        hero_badge_en,
+                        hero_badge_ar,
+                        hero_media_url,
+                        cta_primary_en,
+                        cta_primary_ar,
+                        cta_secondary_en,
+                        cta_secondary_ar,
+                        json.dumps(clean_gallery, ensure_ascii=False),
+                        json.dumps(clean_sections, ensure_ascii=False),
+                        json.dumps(clean_faqs, ensure_ascii=False),
+                        json.dumps(clean_testimonials, ensure_ascii=False),
+                        footer_text_en,
+                        footer_text_ar,
+                        json.dumps(clean_socials, ensure_ascii=False),
+                        actor_email or "workspace-admin",
+                    ),
+                )
+                row = cur.fetchone()
+            payload = {"ok": True, "siteConfig": _serialize_public_site_config(row, resolved)}
+            _record_governance_audit(
+                conn,
+                resolved,
+                actor_email or "workspace-admin",
+                actor_role or "tenant_admin",
+                "tenant.site_config_updated",
+                "public_site_config",
+                resolved,
+                {
+                    "galleryCount": len(clean_gallery),
+                    "faqsCount": len(clean_faqs),
+                    "testimonialsCount": len(clean_testimonials),
+                    "hasHeroMedia": bool(hero_media_url),
+                },
+                request,
+                commit=False,
+            )
+            if idem_key:
+                _save_idempotency(conn, resolved, idem_key, "tenant:site_config_update", 200, payload, now_ms)
+            conn.commit()
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return _portal_error(500, f"Failed to save public site config: {exc}")
 
 
 @app.post("/api/tenants/{slug}/domain/verify")

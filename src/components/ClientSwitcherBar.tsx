@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, Building2, ExternalLink, Globe, Loader2, Pencil, Play, Plus, Save, Trash2, UserRound, X } from 'lucide-react';
 import { CAMPAIGN_GOALS } from '../data/productions';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 import type { CampaignGoal, LiveSiteAudit, ProductionProfile } from '../types/marketing';
 
 /** Free-form brief the operator edits (auto-filled from the live-site inspection). */
@@ -210,6 +211,7 @@ export const ClientSwitcherBar: React.FC<{
   onNotify,
 }) => {
   const isAr = lang === 'ar';
+  const actionFeedback = useActionFeedback();
   const [panel, setPanel] = useState(false);
   const [editingClientId, setEditingClientId] = useState<string | null>(null);
   const [mutatingAction, setMutatingAction] = useState<'archive' | 'delete' | null>(null);
@@ -267,10 +269,16 @@ export const ClientSwitcherBar: React.FC<{
   const inspect = async () => {
     const url = form.websiteUrl.trim();
     if (!url) {
+      actionFeedback.showError('Enter a website URL first.', 'أدخل رابط الموقع أولاً.');
       onNotify('error', isAr ? 'أدخل رابط الموقع أولاً.' : 'Enter a website URL first.');
       return;
     }
     setInspecting(true);
+    const loadId = actionFeedback.showLoading(
+      'Inspecting client website…',
+      'جاري فحص موقع العميل…',
+      { mode: 'overlay', detailEn: url, detailAr: url }
+    );
     try {
       const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
       const res = await fetch('/api/inspect-site', {
@@ -280,15 +288,19 @@ export const ClientSwitcherBar: React.FC<{
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
+        actionFeedback.dismiss(loadId);
         if (res.status === 402) {
           const msg402 = formatBilling402Context(d, isAr ? 'فحص الموقع المباشر' : 'Inspect Live Site', isAr);
           onBillingRequired?.(msg402);
           throw new Error(msg402);
         }
         const msg = extractApiErrorMessage(d, isAr ? 'تعذر فحص الموقع.' : 'Site inspection failed.', isAr);
+        actionFeedback.showError(msg, msg);
         throw new Error(msg);
       }
       const a: LiveSiteAudit = d.audit;
+      actionFeedback.dismiss(loadId);
+      actionFeedback.showSuccess('Website inspected & fields pre-filled', 'تم فحص الموقع وتعبئة الحقول تلقائياً');
       setAudit(a);
       const host = (() => {
         try {
@@ -333,8 +345,10 @@ export const ClientSwitcherBar: React.FC<{
         );
       }
     } catch (err) {
+      actionFeedback.dismiss(loadId);
       onNotify('error', err instanceof Error ? err.message : 'Inspection failed');
     } finally {
+      actionFeedback.dismiss(loadId);
       setInspecting(false);
     }
   };

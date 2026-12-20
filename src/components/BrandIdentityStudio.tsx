@@ -46,6 +46,7 @@ import {
   type BrandBoardThemeId,
 } from '../utils/brandBoardExport';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 
 interface BrandIdentityStudioProps {
   production: ProductionProfile;
@@ -108,6 +109,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
   onNotify,
 }) => {
   const isAr = uiLang === 'ar';
+  const actionFeedback = useActionFeedback();
   const [activeTab, setActiveTab] = useState<BrandTab>('identity');
   const [personalityNotes, setPersonalityNotes] = useState(clientDirection);
   // Bind the free-form direction to the active client (tone / notes / colour hint); remains fully editable.
@@ -205,6 +207,15 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
 
   const handleGenerateBrand = async () => {
     setIsGenerating(true);
+    const loadId = actionFeedback.showLoading(
+      `Generating Brand Identity for ${production.nameEn}`,
+      `جاري توليد الهوية البصرية لـ ${production.nameAr}`,
+      {
+        mode: 'overlay',
+        detailEn: 'Building bilingual logo concepts, palette, typography & official brand guidelines.',
+        detailAr: 'بناء مفاهيم الشعار والألوان والخطوط ودليل الهوية البصرية الرسمي.',
+      }
+    );
     try {
       const res = await fetch('/api/generate-brand-identity', {
         method: 'POST',
@@ -223,13 +234,16 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
+      actionFeedback.dismiss(loadId);
       if (!res.ok) {
         if (res.status === 402) {
           const msg402 = formatBilling402Context(data, isAr ? 'توليد الهوية البصرية' : 'Brand Identity Generation', isAr);
           onBillingRequired?.(msg402);
           throw new Error(msg402);
         }
-        throw new Error(extractApiErrorMessage(data, 'Brand generation failed.', isAr));
+        const errMsg = extractApiErrorMessage(data, 'Brand generation failed.', isAr);
+        actionFeedback.showError(errMsg, errMsg, handleGenerateBrand);
+        throw new Error(errMsg);
       }
 
       const created: TenantBrandIdentity = data.brandIdentity;
@@ -238,6 +252,10 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
         'brand_identity.generated',
         `Generated full bilingual brand identity & docs for ${production.nameEn}`
       );
+      actionFeedback.showSuccess(
+        `Brand identity generated for ${production.nameEn}`,
+        `تم توليد الهوية الكاملة لـ ${production.nameAr}`
+      );
       onNotify(
         'success',
         isAr
@@ -245,8 +263,10 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
           : `Full bilingual brand identity and branded docs generated for ${production.nameEn}.`
       );
     } catch (err) {
+      actionFeedback.dismiss(loadId);
       onNotify('error', err instanceof Error ? err.message : 'Failed to generate brand identity.');
     } finally {
+      actionFeedback.dismiss(loadId);
       setIsGenerating(false);
     }
   };

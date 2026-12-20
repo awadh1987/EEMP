@@ -34,6 +34,9 @@ import {
   type SlideDirection,
 } from './SlideMotion';
 import { buildWorkspaceUrls, normalizeHost, ROOT_PLATFORM_HOSTS } from '../utils/authHeaders';
+import { applyBrandThemeTokens } from '../utils/brandTheme';
+import { isSafeImageDataUrl } from '../utils/imageUpload';
+import type { PublicSiteConfigRecord, TenantServicePackageItem } from './PublicSiteMediaCms';
 import {
   INTERACTIVE_SERVICES,
   MARKET_ORDER,
@@ -100,6 +103,8 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
   const isAr = uiLang === 'ar';
   const ForwardIcon = isAr ? ArrowLeft : ArrowRight;
   const [liveBrand, setLiveBrand] = useState<StandaloneAgencyBrand | null>(null);
+  const [publicPackages, setPublicPackages] = useState<TenantServicePackageItem[]>([]);
+  const [siteConfig, setSiteConfig] = useState<PublicSiteConfigRecord | null>(null);
   const [market, setMarket] = useState<MarketCode>(() => readMarketFromUrl(defaultCurrency));
   const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>(
     () => MARKET_PROFILES[readMarketFromUrl(defaultCurrency)].currency
@@ -114,15 +119,33 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
   useEffect(() => {
     let active = true;
     setLiveBrand(null);
+    setPublicPackages([]);
+    setSiteConfig(null);
     if (!tenant?.slug) return;
-    fetch(`/api/tenants/${encodeURIComponent(tenant.slug)}/brand`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data?.brand) {
-          setLiveBrand(data.brand);
-        }
-      })
-      .catch(() => {});
+    const slugEnc = encodeURIComponent(tenant.slug);
+    Promise.all([
+      fetch(`/api/tenants/${slugEnc}/brand`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch(`/api/tenants/${slugEnc}/public-packages`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch(`/api/public/site-config?tenantSlug=${slugEnc}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([brandData, pkgData, cfgData]) => {
+      if (!active) return;
+      if (brandData?.brand) {
+        setLiveBrand(brandData.brand);
+        applyBrandThemeTokens(
+          {
+            primaryColor: brandData.brand.primaryColor,
+            accentColor: brandData.brand.accentColor,
+          },
+          tenant.slug === 'eemp'
+        );
+      }
+      if (Array.isArray(pkgData?.packages)) {
+        setPublicPackages(pkgData.packages as TenantServicePackageItem[]);
+      }
+      if (cfgData?.siteConfig) {
+        setSiteConfig(cfgData.siteConfig as PublicSiteConfigRecord);
+      }
+    });
     return () => {
       active = false;
     };
@@ -307,14 +330,14 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
             >
               <span
                 className={`w-5 h-5 rounded-lg inline-flex items-center justify-center ${
-                  surfaceTheme === 'light' ? 'bg-amber-500 text-stone-950' : 'text-slate-400'
+                  surfaceTheme === 'light' ? 'bg-brand-primary text-brand-on-primary' : 'text-slate-400'
                 }`}
               >
                 <Sun className="w-3 h-3" />
               </span>
               <span
                 className={`w-5 h-5 rounded-lg inline-flex items-center justify-center ${
-                  surfaceTheme !== 'light' ? 'bg-amber-500 text-stone-950' : 'text-slate-500'
+                  surfaceTheme !== 'light' ? 'bg-brand-primary text-brand-on-primary' : 'text-slate-500'
                 }`}
               >
                 <Moon className="w-3 h-3" />
@@ -324,10 +347,18 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
             <button
               type="button"
               onClick={onOpenClientPortal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold btn-brand-primary rounded-xl transition-colors whitespace-nowrap"
             >
               <UserCircle2 className="w-3.5 h-3.5" />
-              <span>{isAr ? 'بوابة العميل' : 'Client Portal'}</span>
+              <span>
+                {isDedicatedAgencyHost || !isEempDirectAgency
+                  ? isAr
+                    ? 'تسجيل الدخول'
+                    : 'Login'
+                  : isAr
+                  ? 'بوابة العميل'
+                  : 'Client Portal'}
+              </span>
             </button>
           </div>
         </div>
@@ -340,22 +371,24 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
             <div className="lg:col-span-7 flex flex-col justify-between space-y-6 py-2">
               <SlideIn direction="from-top-left" immediate delayMs={40} className="space-y-4">
                 <div className="inline-flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold pill-brand-soft border">
                     <Building2 className="w-3.5 h-3.5" />
                     <span>
-                      {isAr
-                        ? `${tenant.sectorAr || tenant.sectorEn} · ${activeMarketProfile.nameAr}`
-                        : `${tenant.sectorEn} · ${activeMarketProfile.nameEn}`}
+                      {(isAr ? siteConfig?.heroBadgeAr : siteConfig?.heroBadgeEn) ||
+                        (isAr
+                          ? `${tenant.sectorAr || tenant.sectorEn} · ${activeMarketProfile.nameAr}`
+                          : `${tenant.sectorEn} · ${activeMarketProfile.nameEn}`)}
                     </span>
                   </span>
                 </div>
 
                 <h1 className="text-[clamp(2.2rem,3.8vw,3.4rem)] font-extrabold tracking-tight leading-[1.12] text-slate-950 dark:text-[#f5f2eb] text-balance">
-                  {agencyName}
+                  {(isAr ? siteConfig?.heroTitleAr : siteConfig?.heroTitleEn) || agencyName}
                 </h1>
 
                 <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-                  {(isAr ? liveBrand?.taglineAr : liveBrand?.taglineEn) ||
+                  {(isAr ? siteConfig?.heroSubtitleAr : siteConfig?.heroSubtitleEn) ||
+                    (isAr ? liveBrand?.taglineAr : liveBrand?.taglineEn) ||
                     (isAr ? tenantBrand?.tagline?.ar : tenantBrand?.tagline?.en) ||
                     (isAr ? tenant.summaryAr : tenant.summaryEn)}
                 </p>
@@ -363,27 +396,38 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
 
               <SlideIn direction="from-bottom-left" immediate delayMs={150} className="flex flex-wrap items-center gap-3 pt-1">
                 <a
-                  href="#agency-services"
-                  className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap"
+                  href="#agency-packages"
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold btn-brand-primary rounded-xl transition-colors whitespace-nowrap"
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>{isAr ? 'اختر خدماتك واطلب عرض سعر' : 'Build Scope & Request Offer'}</span>
+                  <span>
+                    {(isAr ? siteConfig?.ctaPrimaryAr : siteConfig?.ctaPrimaryEn) ||
+                      (isAr ? 'طلب عرض سعر' : 'Request Quote')}
+                  </span>
                 </a>
                 <button
                   type="button"
                   onClick={onOpenClientPortal}
-                  className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 hover:border-teal-500 rounded-xl transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-brand-primary bg-brand-soft border border-brand-primary/40 hover-border-brand rounded-xl transition-colors whitespace-nowrap"
                 >
                   <UserCircle2 className="w-4 h-4" />
-                  <span>{isAr ? 'دخول بوابة العملاء' : 'Open Client Portal'}</span>
+                  <span>{isAr ? 'تسجيل الدخول' : 'Login'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenTenantWorkspace}
-                  className="inline-flex items-center gap-2 px-4 py-3.5 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#161411] border border-slate-300 dark:border-[#322c23] hover:border-amber-500/60 rounded-xl transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-3.5 text-sm font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-[#161411] border border-slate-300 dark:border-[#322c23] hover-border-brand rounded-xl transition-colors whitespace-nowrap"
                 >
                   {!isAuthenticated && <Lock className="w-3.5 h-3.5 shrink-0 opacity-75" />}
-                  <span>{isAr ? 'مساحة الفريق' : 'Team Workspace'}</span>
+                  <span>
+                    {isDedicatedAgencyHost || !isEempDirectAgency
+                      ? isAr
+                        ? 'تسجيل الدخول'
+                        : 'Login'
+                      : isAr
+                      ? 'مساحة الفريق'
+                      : 'Team Workspace'}
+                  </span>
                   <ForwardIcon className="w-4 h-4" />
                 </button>
               </SlideIn>
@@ -441,6 +485,142 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
           </div>
         </section>
 
+        {/* 1B. Tenant-Owned Client Service Packages (Never EEMP SaaS Tiers) */}
+        {publicPackages.length > 0 && siteConfig?.sectionsVisibility?.packages !== false && (
+          <section
+            id="agency-packages"
+            className="py-12 border-t border-slate-200 dark:border-slate-800 space-y-6"
+          >
+            <div className="space-y-1.5 max-w-2xl">
+              <p className="text-xs font-bold text-brand-primary">
+                {isAr ? `باقات خدمات ${agencyName}` : `${agencyName} Client Service Packages`}
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
+                {isAr ? 'اختر الباقة المناسبة واطلب عرض سعر مخصص' : 'Tailored Agency Retainers & Campaign Packages'}
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-stretch">
+              {publicPackages.map((pkg, idx) => (
+                <SlideIn key={pkg.id} direction={serviceCardDirs[idx % serviceCardDirs.length]} delayMs={idx * 65} className="h-full">
+                  <div
+                    className={`h-full p-6 rounded-2xl border flex flex-col justify-between gap-5 bg-white dark:bg-[#161411] ${
+                      pkg.isFeatured
+                        ? 'border-brand-primary ring-2 ring-brand-primary/25'
+                        : 'border-slate-200 dark:border-[#2a251f]'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        {(pkg.badgeEn || pkg.badgeAr) && (
+                          <span className="px-2.5 py-0.5 text-[11px] font-bold rounded-full pill-brand-soft border">
+                            {isAr ? pkg.badgeAr || pkg.badgeEn : pkg.badgeEn || pkg.badgeAr}
+                          </span>
+                        )}
+                        <span className="text-[11px] font-mono-tabular uppercase text-slate-500">
+                          {pkg.billingCadence}
+                        </span>
+                      </div>
+                      <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                        {isAr ? pkg.nameAr : pkg.nameEn}
+                      </h3>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-2xl font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                          {pkg.priceUsd > 0 ? formatMarketMoney(pkg.priceUsd) : isAr ? 'حسب الطلب' : 'Custom'}
+                        </span>
+                        {pkg.priceUsd > 0 && (
+                          <span className="text-xs text-slate-500">
+                            /{pkg.billingCadence === 'one_time' ? (isAr ? 'مرة واحدة' : 'project') : (isAr ? 'شهرياً' : 'mo')}
+                          </span>
+                        )}
+                      </div>
+                      {(pkg.descriptionEn || pkg.descriptionAr) && (
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {isAr ? pkg.descriptionAr || pkg.descriptionEn : pkg.descriptionEn || pkg.descriptionAr}
+                        </p>
+                      )}
+                      <ul className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-[#26221c] text-xs text-slate-700 dark:text-slate-300">
+                        {(isAr ? pkg.deliverablesAr : pkg.deliverablesEn).map((d, i) => (
+                          <li key={i} className="flex items-start gap-2">
+                            <Check className="w-3.5 h-3.5 text-brand-primary shrink-0 mt-0.5" />
+                            <span>{d}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="flex flex-col gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          scrollToOfferAndPrefill({
+                            services: [pkg.nameEn],
+                            projectTitle: isAr ? `طلب عرض سعر: ${pkg.nameAr}` : `Quote Request: ${pkg.nameEn}`,
+                            notes: isAr
+                              ? `الباقة المختارة: ${pkg.nameAr} (${pkg.priceUsdStr || pkg.priceUsd} USD)`
+                              : `Selected package: ${pkg.nameEn} ($${pkg.priceUsdStr || pkg.priceUsd} USD)`,
+                          })
+                        }
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold rounded-xl btn-brand-primary"
+                      >
+                        <span>{isAr ? pkg.ctaLabelAr || 'طلب عرض سعر' : pkg.ctaLabelEn || 'Request Quote'}</span>
+                        <ForwardIcon className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenClientPortal}
+                        className="w-full px-3 py-2 text-[11px] font-semibold rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover-border-brand"
+                      >
+                        {isAr ? 'متابعة الطلب عبر بوابة العميل' : 'Open Client Portal'}
+                      </button>
+                    </div>
+                  </div>
+                </SlideIn>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* 1C. CMS Media Gallery & Portfolio Showcase */}
+        {siteConfig &&
+          siteConfig.mediaGallery.length > 0 &&
+          siteConfig.sectionsVisibility?.mediaGallery !== false && (
+            <section className="py-10 border-t border-slate-200 dark:border-slate-800 space-y-5">
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-brand-primary">
+                  {isAr ? 'معرض الأعمال والميديا' : 'Portfolio & Media Studio'}
+                </p>
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  {isAr ? `أبرز أعمال ${agencyName}` : `${agencyName} Featured Showcase`}
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {siteConfig.mediaGallery.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161411]"
+                  >
+                    {isSafeImageDataUrl(item.url) && (
+                      <div className="aspect-[16/10] bg-slate-900 overflow-hidden">
+                        <img src={item.url} alt={item.titleEn} className="w-full h-full object-cover" />
+                      </div>
+                    )}
+                    <div className="p-4 space-y-1">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {isAr ? item.titleAr || item.titleEn : item.titleEn || item.titleAr}
+                      </h3>
+                      {(item.captionEn || item.captionAr) && (
+                        <p className="text-xs text-slate-600 dark:text-slate-400">
+                          {isAr ? item.captionAr || item.captionEn : item.captionEn || item.captionAr}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
         {/* 2. Interactive Agency Service Explorer & Multi-Select Scope Builder */}
         <section
           id="agency-services"
@@ -477,7 +657,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
                       : `Selected services for ${activeMarketProfile.nameEn} (${currency}): ${selectedServiceIds.join(', ')}`,
                   })
                 }
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold btn-brand-primary rounded-lg transition-colors"
               >
                 <span>{isAr ? 'طلب عرض للخدمات المختارة' : 'Request Offer for Selected'}</span>
                 <ForwardIcon className="w-3.5 h-3.5" />
@@ -544,7 +724,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
                       onClick={() => toggleServiceInScope(svc.serviceCatalogId)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                         isSelected
-                          ? 'bg-amber-500 text-stone-950'
+                          ? 'bg-brand-primary text-brand-on-primary'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
                       }`}
                     >
@@ -627,7 +807,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
               <div
                 className="h-full p-5 rounded-2xl bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] space-y-2"
               >
-                <span className="inline-block text-xs font-mono-tabular font-bold px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                <span className="inline-block text-xs font-mono-tabular font-bold px-2.5 py-0.5 rounded-md pill-brand-soft border">
                   {isAr ? `الخطوة ${item.step}` : `STEP ${item.step}`}
                 </span>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -656,7 +836,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
             <button
               type="button"
               onClick={onOpenClientPortal}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 whitespace-nowrap self-start sm:self-auto"
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-xl btn-brand-primary whitespace-nowrap self-start sm:self-auto"
             >
               <UserCircle2 className="w-4 h-4" />
               <span>{isAr ? 'دخول بوابة العميل' : 'Go to Client Portal'}</span>
@@ -706,7 +886,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
               </div>
               <a
                 href="#agency-request-offer"
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-stone-950 bg-amber-500 hover:bg-amber-400 rounded-lg whitespace-nowrap self-start sm:self-auto"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold btn-brand-primary rounded-lg whitespace-nowrap self-start sm:self-auto"
               >
                 <span>{isAr ? 'أرسل طلبك الآن' : 'Send Request Now'}</span>
                 <ForwardIcon className="w-3.5 h-3.5" />
@@ -715,12 +895,64 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
           )}
           </SlideIn>
         </section>
+        {/* CMS Testimonials & FAQs */}
+        {siteConfig &&
+          ((siteConfig.testimonials.length > 0 && siteConfig.sectionsVisibility?.testimonials !== false) ||
+            (siteConfig.faqs.length > 0 && siteConfig.sectionsVisibility?.faqs !== false)) && (
+            <section className="py-10 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {siteConfig.testimonials.length > 0 && siteConfig.sectionsVisibility?.testimonials !== false && (
+                <div className="space-y-3">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    {isAr ? 'آراء عملائنا' : 'Client Testimonials'}
+                  </h3>
+                  {siteConfig.testimonials.map((tm) => (
+                    <blockquote
+                      key={tm.id}
+                      className="p-4 rounded-2xl bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] space-y-2 text-xs"
+                    >
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                        “{isAr ? tm.quoteAr || tm.quoteEn : tm.quoteEn || tm.quoteAr}”
+                      </p>
+                      <footer className="font-bold text-brand-primary">
+                        {isAr ? tm.authorAr || tm.authorEn : tm.authorEn || tm.authorAr}
+                        {(tm.roleEn || tm.roleAr) && (
+                          <span className="text-slate-500 font-normal">
+                            {' '}· {isAr ? tm.roleAr || tm.roleEn : tm.roleEn || tm.roleAr}
+                          </span>
+                        )}
+                      </footer>
+                    </blockquote>
+                  ))}
+                </div>
+              )}
+              {siteConfig.faqs.length > 0 && siteConfig.sectionsVisibility?.faqs !== false && (
+                <div className="space-y-3">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    {isAr ? 'الأسئلة الشائعة' : 'Frequently Asked Questions'}
+                  </h3>
+                  {siteConfig.faqs.map((faq) => (
+                    <details
+                      key={faq.id}
+                      className="p-4 rounded-2xl bg-white dark:bg-[#161411] border border-slate-200 dark:border-[#2a251f] text-xs"
+                    >
+                      <summary className="font-bold text-slate-900 dark:text-white cursor-pointer">
+                        {isAr ? faq.questionAr || faq.questionEn : faq.questionEn || faq.questionAr}
+                      </summary>
+                      <p className="mt-2 text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {isAr ? faq.answerAr || faq.answerEn : faq.answerEn || faq.answerAr}
+                      </p>
+                    </details>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
       </main>
 
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 mt-10">
         <div className="max-w-[1360px] mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <p>
-            {(isAr ? liveBrand?.footerCopyrightAr : liveBrand?.footerCopyrightEn) ||
+            {(isAr ? siteConfig?.footerTextAr || liveBrand?.footerCopyrightAr : siteConfig?.footerTextEn || liveBrand?.footerCopyrightEn) ||
               `© 2026 ${agencyName}`} · <span dir="ltr">{canonicalUrls.host}</span>
           </p>
           <div className="flex items-center gap-4">
@@ -828,7 +1060,7 @@ export const TenantHomeLanding: React.FC<TenantHomeLandingProps> = ({
                         : `Offer inquiry for ${chosen.titleEn} (${activeMarketProfile.nameEn})`,
                     });
                   }}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold rounded-xl btn-brand-primary"
                 >
                   <span>{isAr ? 'تعبئة طلب عرض السعر' : 'Pre-Fill Price Offer'}</span>
                   <ForwardIcon className="w-3.5 h-3.5" />

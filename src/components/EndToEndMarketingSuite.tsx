@@ -36,6 +36,7 @@ import type { WorkspaceViewId } from './WorkspaceLauncherNav';
 import { useActionGuard } from '../hooks/useActionGuard';
 import { exportE2eExecutiveExcel, exportE2eExecutivePdf } from '../utils/e2eExecutiveExport';
 import { extractApiErrorMessage, formatBilling402Context } from '../utils/authHeaders';
+import { useActionFeedback } from './BrandedActionFeedback';
 
 interface EndToEndMarketingSuiteProps {
   uiLang: UiLanguage;
@@ -152,6 +153,8 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
   const [expVarB, setExpVarB] = useState('Challenger B: Instant WhatsApp Quote');
 
   const activeClientId = (selectedProduction as { clientId?: string }).clientId;
+  const actionFeedback = useActionFeedback();
+  const activeFeedbackIdRef = React.useRef<string>('');
   const e2eHeaders = useMemo(
     () => ({
       'Content-Type': 'application/json',
@@ -201,12 +204,31 @@ export const EndToEndMarketingSuite: React.FC<EndToEndMarketingSuiteProps> = ({
     detailEn?: string,
     detailAr?: string
   ) => {
-    onNotifyFeedback({ visible: true, phase, titleEn, titleAr, detailEn, detailAr });
-    if (phase === 'success' || phase === 'error') {
-      window.setTimeout(() => {
-        onNotifyFeedback({ visible: false, phase: 'success', titleEn: '', titleAr: '' });
-      }, 2200);
+    if (activeFeedbackIdRef.current) {
+      actionFeedback.dismiss(activeFeedbackIdRef.current);
+      activeFeedbackIdRef.current = '';
     }
+    if (phase === 'processing' || phase === 'loading') {
+      activeFeedbackIdRef.current = actionFeedback.showLoading(titleEn, titleAr, {
+        mode: 'overlay',
+        detailEn,
+        detailAr,
+      });
+    } else if (phase === 'saving') {
+      activeFeedbackIdRef.current = actionFeedback.showLoading(titleEn, titleAr, {
+        mode: 'toast',
+        detailEn,
+        detailAr,
+      });
+    } else if (phase === 'success') {
+      actionFeedback.showSuccess(titleEn, titleAr);
+    } else if (phase === 'error') {
+      actionFeedback.showError(
+        detailEn ? `${titleEn}: ${detailEn}` : titleEn,
+        detailAr || detailEn ? `${titleAr}: ${detailAr || detailEn}` : titleAr
+      );
+    }
+    onNotifyFeedback({ visible: false, phase: 'success', titleEn: '', titleAr: '' });
   };
 
   // One-Click Full Lifecycle Launch Orchestrator
