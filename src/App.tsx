@@ -1663,9 +1663,100 @@ function AppContent() {
     text: string;
   } | null>(null);
 
-  const showBanner = useCallback((type: 'success' | 'error', text: string) => {
-    setBannerMessage({ type, text });
-  }, []);
+  const showBanner = useCallback(
+    (type: 'success' | 'error', text: string) => {
+      setBannerMessage({ type, text });
+      if (type === 'error') {
+        actionFeedback.showError(text, text);
+      } else {
+        actionFeedback.showSuccess(text, text, { actionKind: 'save', debounceKey: 'app:banner' });
+      }
+    },
+    [actionFeedback]
+  );
+
+  // Debounced lifecycle triggers for workspace navigation & modal open/close transitions
+  const prevWorkspaceViewRef = useRef<WorkspaceViewId | null>(null);
+  const prevModalStateRef = useRef<{
+    billing: boolean;
+    profile: boolean;
+    palette: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (prevWorkspaceViewRef.current === null) {
+      prevWorkspaceViewRef.current = workspaceView;
+      return;
+    }
+    if (prevWorkspaceViewRef.current === workspaceView) return;
+    prevWorkspaceViewRef.current = workspaceView;
+    const label = workspaceView.replace(/([A-Z])/g, ' $1').trim();
+    actionFeedback.triggerLifecycle('navigate', {
+      labelEn: `Switched to ${label}`,
+      labelAr: `تم الانتقال إلى ${label}`,
+      mode: 'toast',
+      debounceKey: 'app:navigate',
+      antiFlickerMs: 150,
+      autoDismissMs: 1850,
+    });
+  }, [workspaceView, actionFeedback]);
+
+  useEffect(() => {
+    const prev = prevModalStateRef.current;
+    const next = {
+      billing: billingModalOpen,
+      profile: profileDrawerOpen,
+      palette: commandPaletteOpen,
+    };
+    prevModalStateRef.current = next;
+    if (!prev) return;
+
+    if (next.billing && !prev.billing) {
+      // Ensure no heavy popup/overlay ever stacks behind BillingPaymentModal
+      actionFeedback.dismissAllOverlays();
+      actionFeedback.triggerLifecycle('open_window', {
+        labelEn: 'Opened Billing & Payments',
+        labelAr: 'تم فتح نافذة الفوترة والمدفوعات',
+        mode: 'toast',
+        debounceKey: 'app:modal',
+      });
+    } else if (!next.billing && prev.billing) {
+      actionFeedback.triggerLifecycle('close', {
+        labelEn: 'Closed Billing & Payments',
+        labelAr: 'تم إغلاق نافذة الفوترة والمدفوعات',
+        mode: 'toast',
+        debounceKey: 'app:modal',
+      });
+    } else if (next.profile && !prev.profile) {
+      actionFeedback.triggerLifecycle('open_window', {
+        labelEn: 'Opened Account & Profile',
+        labelAr: 'تم فتح لوحة الحساب والملف الشخصي',
+        mode: 'toast',
+        debounceKey: 'app:modal',
+      });
+    } else if (!next.profile && prev.profile) {
+      actionFeedback.triggerLifecycle('close', {
+        labelEn: 'Closed Account & Profile',
+        labelAr: 'تم إغلاق لوحة الحساب والملف الشخصي',
+        mode: 'toast',
+        debounceKey: 'app:modal',
+      });
+    } else if (next.palette && !prev.palette) {
+      actionFeedback.triggerLifecycle('open_window', {
+        labelEn: 'Opened Quick Command Palette',
+        labelAr: 'تم فتح لوحة الأوامر السريعة',
+        mode: 'toast',
+        debounceKey: 'app:modal',
+      });
+    } else if (!next.palette && prev.palette) {
+      actionFeedback.triggerLifecycle('close', {
+        labelEn: 'Closed Quick Command Palette',
+        labelAr: 'تم إغلاق لوحة الأوامر السريعة',
+        mode: 'toast',
+        debounceKey: 'app:modal',
+      });
+    }
+  }, [billingModalOpen, profileDrawerOpen, commandPaletteOpen, actionFeedback]);
 
   // Sync crisp Dark/Light theme and UI language (LTR/RTL) to <html> (strict two-color EEMP brand)
   useEffect(() => {
