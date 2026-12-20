@@ -576,8 +576,10 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/publish-webhook', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           webhookUrl: webhookUrl.trim(),
           payload: {
             source: `${production.nameEn} Media Studio`,

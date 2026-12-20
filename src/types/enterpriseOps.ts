@@ -237,11 +237,29 @@ export interface AccountingJournalEntry {
   entryNumber: string;
   date: string;
   description: string;
-  sourceType: 'saas_checkout' | 'one_time_project' | 'invoice_payment' | 'expense' | 'manual';
+  sourceType:
+    | 'saas_checkout'
+    | 'saas_deferred'
+    | 'one_time_project'
+    | 'invoice_payment'
+    | 'expense'
+    | 'manual'
+    | 'reversal'
+    | 'year_end_close'
+    | 'revenue_recognition'
+    | 'client_payment'
+    | 'subscription_payment'
+    | 'vendor_bill'
+    | 'vendor_bill_payment'
+    | string;
   sourceRef: string;
   tenantSlug: string;
   lines: JournalEntryLine[];
   createdAtMs: number;
+  status?: 'posted' | 'pending_approval' | string;
+  createdBy?: string;
+  approvedBy?: string;
+  reversedEntryId?: string;
 }
 
 export interface AccountingExpenseRecord {
@@ -319,6 +337,120 @@ export interface ServerCashFlowReport {
   computedOnServer?: boolean;
 }
 
+export interface AccountingPeriodItem {
+  id: string;
+  fiscalYear: number;
+  periodYm: string;
+  status: 'open' | 'closed' | 'locked';
+  closedBy: string;
+  closedAtMs: number | null;
+  updatedAtMs: number;
+}
+
+export interface YearEndClosingPreview {
+  tenantSlug: string;
+  fiscalYear: number;
+  fromDate: string;
+  toDate: string;
+  alreadyClosed: boolean;
+  existingClosingEntryNumber: string | null;
+  netIncomeUsd: number;
+  retainedEarningsAccount: string;
+  lines: JournalEntryLine[];
+}
+
+export interface ApBillItem {
+  id: string;
+  billNumber: string;
+  vendor: string;
+  category: string;
+  accountCode: string;
+  totalUsd: number;
+  paidUsd: number;
+  remainingUsd: number;
+  status: 'open' | 'partial' | 'paid';
+  issuedDate: string;
+  dueDate: string;
+  daysPastDue: number;
+  agingBucket: string;
+}
+
+export interface ApAgingReport {
+  tenantSlug: string;
+  asOfDate: string;
+  totalPayableUsd: number;
+  bucketsUsd: {
+    current: number;
+    days_1_30: number;
+    days_31_60: number;
+    days_61_90: number;
+    days_90_plus: number;
+  };
+  bills: ApBillItem[];
+}
+
+export interface BankReconciliationReport {
+  tenantSlug: string;
+  accountCode: string;
+  bookBalanceUsd: number;
+  statementBalanceUsd: number;
+  matchedTotalUsd: number;
+  varianceUsd: number;
+  isReconciled: boolean;
+  unreconciledBookLines: Array<{
+    journalLineId: number;
+    entryNumber: string;
+    date: string;
+    description: string;
+    amountUsd: number;
+  }>;
+  unreconciledBankLines: Array<{
+    id: string;
+    statementDate: string;
+    description: string;
+    reference: string;
+    amountUsd: number;
+  }>;
+}
+
+export interface FxRateItem {
+  id: string;
+  currency: string;
+  rateToUsd: number;
+  effectiveDate: string;
+  source: string;
+  createdBy: string;
+}
+
+export interface FxUnrealizedReport {
+  tenantSlug: string;
+  standard: string;
+  asOfDate: string;
+  totalUnrealizedFxDiffUsd: number;
+  missingRates: string[];
+  items: Array<{
+    invoiceId: string;
+    invoiceNumber: string;
+    companyName: string;
+    currency: string;
+    bookedRateToUsd: number;
+    closingRateToUsd: number;
+    bookedRemainingUsd: number;
+    revaluedRemainingUsd: number;
+    unrealizedFxDiffUsd: number;
+  }>;
+}
+
+export interface GovernanceAuditLogItem {
+  id: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  createdAt: string;
+}
+
 export interface CommerceAndAccountingSnapshot {
   rootDomain: string;
   defaultTaxRatePercent: number;
@@ -330,6 +462,7 @@ export interface CommerceAndAccountingSnapshot {
   journalEntries: AccountingJournalEntry[];
   expenses: AccountingExpenseRecord[];
   chartOfAccounts: ChartOfAccountItem[];
+  periods?: AccountingPeriodItem[];
   trialBalance?: ServerTrialBalanceReport;
   profitAndLoss?: ServerProfitAndLossReport;
   balanceSheet?: ServerBalanceSheetReport;

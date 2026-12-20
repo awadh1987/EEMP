@@ -1087,6 +1087,7 @@ export default function App() {
       return {};
     }
   });
+  const [commerceLoadError, setCommerceLoadError] = useState<string | null>(null);
   const [commerceSnapshot, setCommerceSnapshot] = useState<CommerceAndAccountingSnapshot>(() => ({
     rootDomain: 'marketing-ye.online',
     defaultTaxRatePercent: 15,
@@ -3360,17 +3361,30 @@ export default function App() {
     const tenantHeaders = { ...workspaceAuthHeaders, 'X-Tenant-Slug': effectiveSlug };
     const tenantParam = encodeURIComponent(effectiveSlug);
 
-    fetch(`/api/commerce/snapshot?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        const snap = data?.snapshot || data;
-        if (!cancelled && snap && Array.isArray(snap.domains)) {
-          setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
-        }
-      })
-      .catch(() => {
-        // Keep fallback initial snapshot if backend is still starting
-      });
+    const loadCommerce = () => {
+      setCommerceLoadError(null);
+      fetch(`/api/commerce/snapshot?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+            throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
+          }
+          return data;
+        })
+        .then((data) => {
+          const snap = data?.snapshot || data;
+          if (!cancelled && snap && Array.isArray(snap.domains)) {
+            setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
+            setCommerceLoadError(null);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setCommerceLoadError(err instanceof Error ? err.message : 'Unable to load accounting snapshot.');
+          }
+        });
+    };
+    loadCommerce();
 
     fetch(`/api/platform/overview?tenantSlug=${tenantParam}`, { headers: tenantHeaders })
       .then((res) => (res.ok ? res.json() : null))
@@ -5069,6 +5083,23 @@ export default function App() {
               authHeaders={workspaceAuthHeaders}
               studioNameEn={effectiveBrandSettings.brandNameEn || selectedProduction.nameEn}
               studioNameAr={effectiveBrandSettings.brandNameAr || selectedProduction.nameAr}
+              loadError={commerceLoadError}
+              onReloadSnapshot={() => {
+                setCommerceLoadError(null);
+                const slug = !isSuperAdmin && lockedTenantSlug ? lockedTenantSlug : activeTenantSlug;
+                fetch(`/api/commerce/snapshot?tenantSlug=${encodeURIComponent(slug)}`, {
+                  headers: { ...workspaceAuthHeaders, 'X-Tenant-Slug': slug },
+                })
+                  .then(async (res) => {
+                    const data = await res.json().catch(() => null);
+                    if (!res.ok) throw new Error((data && (data.detail || data.error)) || `HTTP ${res.status}`);
+                    const snap = data?.snapshot || data;
+                    if (snap && Array.isArray(snap.domains)) setCommerceSnapshot(snap as CommerceAndAccountingSnapshot);
+                  })
+                  .catch((err) =>
+                    setCommerceLoadError(err instanceof Error ? err.message : 'Unable to load accounting snapshot.')
+                  );
+              }}
               onSnapshotUpdated={setCommerceSnapshot}
             />
           ) : workspaceView === 'commsInfra' ? (

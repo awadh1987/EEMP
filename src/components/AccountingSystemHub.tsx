@@ -1,16 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   FileText,
+  Globe,
   Landmark,
   Loader2,
+  Lock,
   Plus,
   Printer,
   Receipt,
+  RefreshCw,
   Scale,
+  ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
+import {
+  ApBankReconciliationPanel,
+  BalanceSheetCashFlowPanel,
+  GovernancePeriodsPanel,
+  MultiCurrencyFxPanel,
+} from './AccountingPhase23Panels';
 import { CURRENCY_RATES } from '../data/landingDefaults';
 import type {
   AccountingInvoice,
@@ -27,6 +38,8 @@ interface AccountingSystemHubProps {
   authHeaders?: Record<string, string>;
   studioNameEn: string;
   studioNameAr: string;
+  loadError?: string | null;
+  onReloadSnapshot?: () => void;
   onSnapshotUpdated: (next: CommerceAndAccountingSnapshot) => void;
 }
 
@@ -49,6 +62,8 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
   authHeaders,
   studioNameEn,
   studioNameAr,
+  loadError,
+  onReloadSnapshot,
   onSnapshotUpdated,
 }) => {
   const isAr = uiLang === 'ar';
@@ -60,9 +75,9 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     }),
     [authHeaders, tenantSlug]
   );
-  const [tab, setTab] = useState<'invoices' | 'ledger' | 'trial_balance' | 'pnl' | 'expenses'>(
-    'invoices'
-  );
+  const [tab, setTab] = useState<
+    'invoices' | 'ledger' | 'trial_balance' | 'pnl' | 'cash_flow' | 'expenses' | 'ap_bank' | 'fx' | 'governance'
+  >('invoices');
   const [currency, setCurrency] = useState<'USD' | 'SAR' | 'AED' | 'YER'>('USD');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -94,6 +109,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
   const [jeDebitCode, setJeDebitCode] = useState('1010');
   const [jeCreditCode, setJeCreditCode] = useState('4020');
   const [jeAmount, setJeAmount] = useState(500);
+  const [jeRequireApproval, setJeRequireApproval] = useState(false);
   const [submittingJe, setSubmittingJe] = useState(false);
 
   const fmt = (usd: number) => {
@@ -282,6 +298,7 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
         body: JSON.stringify({
           tenantSlug,
           description: jeDesc.trim(),
+          requireApproval: jeRequireApproval,
           lines: [
             { accountCode: jeDebitCode, debitUsd: jeAmount, creditUsd: 0 },
             { accountCode: jeCreditCode, debitUsd: 0, creditUsd: jeAmount },
@@ -499,7 +516,11 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
               { id: 'ledger', icon: FileText, en: `General Ledger (${snapshot.journalEntries.length})`, ar: `دفتر الأستاذ (${snapshot.journalEntries.length})` },
               { id: 'trial_balance', icon: Scale, en: 'Chart & Trial Balance', ar: 'دليل الحسابات وميزان المراجعة' },
               { id: 'pnl', icon: TrendingUp, en: 'Profit & Loss (P&L)', ar: 'قائمة الدخل والأرباح' },
+              { id: 'cash_flow', icon: Download, en: 'Balance Sheet & Cash Flow', ar: 'الميزانية والتدفقات (IAS 7)' },
               { id: 'expenses', icon: Landmark, en: `Expenses (${snapshot.expenses.length})`, ar: `المصروفات (${snapshot.expenses.length})` },
+              { id: 'ap_bank', icon: ShieldCheck, en: 'AP & Bank Rec', ar: 'الموردون والمطابقة البنكية' },
+              { id: 'fx', icon: Globe, en: 'Multi-Currency FX', ar: 'أسعار الصرف (IAS 21)' },
+              { id: 'governance', icon: Lock, en: 'Periods & Governance', ar: 'الفترات والإقفال والرقابة' },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -519,6 +540,24 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
             );
           })}
         </div>
+
+        {loadError && (
+          <div className="px-3.5 py-2.5 rounded-lg text-xs border bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 flex items-center justify-between gap-3 flex-wrap">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              {isAr ? `تعذر تحميل بيانات المحاسبة: ${loadError}` : `Unable to load accounting snapshot: ${loadError}`}
+            </span>
+            {onReloadSnapshot && (
+              <button
+                type="button"
+                onClick={onReloadSnapshot}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-700 text-white font-semibold text-[11px]"
+              >
+                <RefreshCw className="w-3 h-3" /> {isAr ? 'إعادة المحاولة' : 'Retry'}
+              </button>
+            )}
+          </div>
+        )}
 
         {snapshot.invoices.length === 0 &&
           snapshot.journalEntries.length === 0 &&
@@ -798,13 +837,23 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
                 className="w-full px-3 py-2 text-xs font-mono-tabular bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
               />
             </div>
-            <button
-              type="submit"
-              disabled={submittingJe || jeDebitCode === jeCreditCode}
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
-            >
-              {submittingJe ? '...' : isAr ? 'ترحيل القيد' : 'Post Entry'}
-            </button>
+            <div className="flex flex-col gap-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={jeRequireApproval}
+                  onChange={(e) => setJeRequireApproval(e.target.checked)}
+                />
+                <span>{isAr ? 'يتطلب اعتماد Maker-Checker' : 'Maker-Checker approval'}</span>
+              </label>
+              <button
+                type="submit"
+                disabled={submittingJe || jeDebitCode === jeCreditCode}
+                className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+              >
+                {submittingJe ? '...' : jeRequireApproval ? (isAr ? 'إرسال للاعتماد' : 'Submit for Approval') : isAr ? 'ترحيل القيد' : 'Post Entry'}
+              </button>
+            </div>
           </form>
 
           <div className="space-y-3">
@@ -1098,6 +1147,58 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {tab === 'cash_flow' && (
+        <BalanceSheetCashFlowPanel
+          isAr={isAr}
+          tenantSlug={tenantSlug || 'eemp'}
+          reqHeaders={reqHeaders}
+          snapshot={snapshot}
+          fmt={fmt}
+          makeIdemKey={makeIdempotencyKey}
+          onSnapshotUpdated={onSnapshotUpdated}
+          onStatus={setStatusMsg}
+        />
+      )}
+
+      {tab === 'ap_bank' && (
+        <ApBankReconciliationPanel
+          isAr={isAr}
+          tenantSlug={tenantSlug || 'eemp'}
+          reqHeaders={reqHeaders}
+          snapshot={snapshot}
+          fmt={fmt}
+          makeIdemKey={makeIdempotencyKey}
+          onSnapshotUpdated={onSnapshotUpdated}
+          onStatus={setStatusMsg}
+        />
+      )}
+
+      {tab === 'fx' && (
+        <MultiCurrencyFxPanel
+          isAr={isAr}
+          tenantSlug={tenantSlug || 'eemp'}
+          reqHeaders={reqHeaders}
+          snapshot={snapshot}
+          fmt={fmt}
+          makeIdemKey={makeIdempotencyKey}
+          onSnapshotUpdated={onSnapshotUpdated}
+          onStatus={setStatusMsg}
+        />
+      )}
+
+      {tab === 'governance' && (
+        <GovernancePeriodsPanel
+          isAr={isAr}
+          tenantSlug={tenantSlug || 'eemp'}
+          reqHeaders={reqHeaders}
+          snapshot={snapshot}
+          fmt={fmt}
+          makeIdemKey={makeIdempotencyKey}
+          onSnapshotUpdated={onSnapshotUpdated}
+          onStatus={setStatusMsg}
+        />
       )}
     </div>
   );
