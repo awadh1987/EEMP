@@ -20,6 +20,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import urllib.error
@@ -42,6 +43,27 @@ if "/srv/eemp/app" not in sys.path:
     sys.path.insert(0, "/srv/eemp/app")
 
 import eemp_api  # noqa: E402
+
+
+def _resolve_db_url() -> str:
+    url = (os.environ.get("DATABASE_URL") or os.environ.get("EEMP_DB_URL") or "").strip()
+    if not url:
+        fn = getattr(eemp_api, "get_db_url", None)
+        if callable(fn):
+            url = str(fn() or "").strip()
+    if not url:
+        url = str(getattr(eemp_api, "DATABASE_URL", "") or "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL / EEMP_DB_URL is not configured")
+    return url
+
+
+def _resolve_tenant_db_name(slug: str) -> str:
+    fn = getattr(eemp_api, "tenant_db_name", None)
+    if callable(fn):
+        return str(fn(slug))
+    norm = re.sub(r"[^a-z0-9]+", "_", slug.strip().lower()).strip("_")
+    return f"eemp_tenant_{norm}"
 
 
 def http_req(
@@ -76,13 +98,13 @@ def bill_env():
     """Provision a synthetic tenant + ephemeral super-admin session and guarantee zero leftovers."""
     rand_hex = secrets.token_hex(4)
     synth_slug = f"qa-bill-{rand_hex}"
-    synth_db = eemp_api.tenant_db_name(synth_slug)
+    synth_db = _resolve_tenant_db_name(synth_slug)
     synth_email = f"owner+{rand_hex}@qa-bill.example"
     raw_admin_tok = "eemp_a_" + secrets.token_urlsafe(32)
     raw_refresh_tok = "eemp_r_" + secrets.token_urlsafe(32)
     admin_sess_id = f"pytest_bill_{rand_hex}"
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute(
                 "SELECT id FROM eemp.auth_users WHERE status = 'active' ORDER BY created_at ASC LIMIT 1;"
@@ -170,7 +192,7 @@ def bill_env():
 
         # 2. Clean up control-plane rows & ephemeral super-admin session in eemp_db
         try:
-            with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+            with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
                 with mconn.cursor() as cur:
                     cur.execute("DELETE FROM eemp.auth_sessions WHERE id = %s;", (admin_sess_id,))
                     cur.execute("DELETE FROM eemp.ai_usage_ledger WHERE agency_slug = %s;", (synth_slug,))
@@ -189,7 +211,7 @@ def bill_env():
 
         # 3. Drop synthetic tenant database cleanly
         try:
-            with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5, autocommit=True) as aconn:
+            with psycopg.connect(_resolve_db_url(), connect_timeout=5, autocommit=True) as aconn:
                 with aconn.cursor() as cur:
                     cur.execute(
                         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid();",
@@ -205,7 +227,7 @@ def test_billing_policy_defaults_and_backfill(bill_env):
     synth_slug = bill_env["synth_slug"]
     synth_hdrs = bill_env["synth_headers"]
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             for slug in (synth_slug, "eemp", "auslob"):
                 cur.execute(

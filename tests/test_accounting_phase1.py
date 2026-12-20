@@ -44,6 +44,19 @@ if "/srv/eemp/app" not in sys.path:
 import eemp_api  # noqa: E402
 
 
+def _resolve_db_url() -> str:
+    url = (os.environ.get("DATABASE_URL") or os.environ.get("EEMP_DB_URL") or "").strip()
+    if not url:
+        fn = getattr(eemp_api, "get_db_url", None)
+        if callable(fn):
+            url = str(fn() or "").strip()
+    if not url:
+        url = str(getattr(eemp_api, "DATABASE_URL", "") or "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL / EEMP_DB_URL is not configured")
+    return url
+
+
 def http_req(
     method: str,
     path: str,
@@ -80,7 +93,7 @@ def qa_env():
     admin_sess_id = "pytest_p1_" + secrets.token_hex(8)
     portal_hash = None
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute(
                 "SELECT id FROM eemp.auth_users WHERE status = 'active' ORDER BY created_at ASC LIMIT 1;"
@@ -152,7 +165,7 @@ def qa_env():
                 if portal_hash:
                     cur.execute("DELETE FROM eemp.portal_sessions WHERE token_hash = %s;", (portal_hash,))
             conn.commit()
-        with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+        with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
             with mconn.cursor() as cur:
                 cur.execute("DELETE FROM eemp.auth_sessions WHERE id = %s;", (admin_sess_id,))
             mconn.commit()

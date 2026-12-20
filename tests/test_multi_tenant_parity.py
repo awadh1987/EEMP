@@ -24,6 +24,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import urllib.error
@@ -47,6 +48,27 @@ if "/srv/eemp/app" not in sys.path:
     sys.path.insert(0, "/srv/eemp/app")
 
 import eemp_api  # noqa: E402
+
+
+def _resolve_db_url() -> str:
+    url = (os.environ.get("DATABASE_URL") or os.environ.get("EEMP_DB_URL") or "").strip()
+    if not url:
+        fn = getattr(eemp_api, "get_db_url", None)
+        if callable(fn):
+            url = str(fn() or "").strip()
+    if not url:
+        url = str(getattr(eemp_api, "DATABASE_URL", "") or "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL / EEMP_DB_URL is not configured")
+    return url
+
+
+def _resolve_tenant_db_name(slug: str) -> str:
+    fn = getattr(eemp_api, "tenant_db_name", None)
+    if callable(fn):
+        return str(fn(slug))
+    norm = re.sub(r"[^a-z0-9]+", "_", slug.strip().lower()).strip("_")
+    return f"eemp_tenant_{norm}"
 
 REQUIRED_PARITY_TABLES = {
     "accounting_accounts",
@@ -100,7 +122,7 @@ def http_req(
 
 
 def _inspect_tenant_db_schema(db_name: str) -> tuple[set[str], set[str], list[str]]:
-    parsed = urllib.parse.urlparse(eemp_api.get_db_url())
+    parsed = urllib.parse.urlparse(_resolve_db_url())
     t_url = parsed._replace(path="/" + db_name).geturl()
     with psycopg.connect(t_url, connect_timeout=5) as conn:
         with conn.cursor() as cur:
@@ -123,14 +145,14 @@ def parity_env():
     """Provision a synthetic tenant + ephemeral super-admin session and guarantee full cleanup."""
     rand_hex = secrets.token_hex(4)
     synth_slug = f"qa-parity-{rand_hex}"
-    synth_db = eemp_api.tenant_db_name(synth_slug)
+    synth_db = _resolve_tenant_db_name(synth_slug)
     synth_email = f"owner+{rand_hex}@qa-parity.example"
     raw_admin_tok = "eemp_a_" + secrets.token_urlsafe(32)
     raw_refresh_tok = "eemp_r_" + secrets.token_urlsafe(32)
     admin_sess_id = f"pytest_mtp_{rand_hex}"
 
     # Create ephemeral super-admin session
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute(
                 "SELECT id FROM eemp.auth_users WHERE status = 'active' ORDER BY created_at ASC LIMIT 1;"
@@ -222,7 +244,7 @@ def parity_env():
 
         # 2. Clean up control-plane rows & ephemeral super-admin session in `eemp_db`
         try:
-            with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+            with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
                 with mconn.cursor() as cur:
                     cur.execute("DELETE FROM eemp.auth_sessions WHERE id = %s;", (admin_sess_id,))
                     cur.execute("DELETE FROM eemp.ai_usage_ledger WHERE agency_slug = %s;", (synth_slug,))
@@ -241,7 +263,7 @@ def parity_env():
 
         # 3. Drop synthetic isolated tenant database cleanly
         try:
-            with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5, autocommit=True) as aconn:
+            with psycopg.connect(_resolve_db_url(), connect_timeout=5, autocommit=True) as aconn:
                 with aconn.cursor() as cur:
                     cur.execute(
                         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid();",
@@ -267,7 +289,7 @@ def test_dynamic_tenant_provisioning_and_existing_parity(parity_env):
             assert required_code in coa_codes, f"{db_name} missing CoA code {required_code}"
 
     # Verify synthetic tenant immediately has initial ai_credit_balance row (0 credits, locked)
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute(
                 "SELECT credits_balance, reserved_credits, is_unlocked FROM eemp.ai_credit_balance WHERE agency_slug = %s;",
@@ -537,7 +559,7 @@ def test_billing_credits_gl_sync_and_audit_parity(parity_env):
     )
     assert st_v1 == 200, f"First subscription payment verify failed: {st_v1} {v1}"
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute("SELECT payg_credits_balance FROM eemp.tenants WHERE slug = %s;", (synth_slug,))
             payg_after_first = int(cur.fetchone()[0] or 0)
@@ -553,7 +575,7 @@ def test_billing_credits_gl_sync_and_audit_parity(parity_env):
     assert st_v2 == 200
     assert v2.get("idempotent") is True
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute("SELECT payg_credits_balance FROM eemp.tenants WHERE slug = %s;", (synth_slug,))
             payg_after_second = int(cur.fetchone()[0] or 0)

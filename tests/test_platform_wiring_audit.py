@@ -37,6 +37,19 @@ if "/srv/eemp/app" not in sys.path:
 import eemp_api  # noqa: E402
 
 
+def _resolve_db_url() -> str:
+    url = (os.environ.get("DATABASE_URL") or os.environ.get("EEMP_DB_URL") or "").strip()
+    if not url:
+        fn = getattr(eemp_api, "get_db_url", None)
+        if callable(fn):
+            url = str(fn() or "").strip()
+    if not url:
+        url = str(getattr(eemp_api, "DATABASE_URL", "") or "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL / EEMP_DB_URL is not configured")
+    return url
+
+
 def http_req(method: str, path: str, headers: dict[str, str] | None = None, body: dict | None = None):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(BASE_URL + path, data=data, method=method)
@@ -65,7 +78,7 @@ def wiring_env():
     admin_sess_id = "pytest_wire_" + secrets.token_hex(8)
     portal_hash = None
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute("SELECT id FROM eemp.auth_users WHERE status = 'active' ORDER BY created_at ASC LIMIT 1;")
             admin_uid = cur.fetchone()[0]
@@ -97,19 +110,66 @@ def wiring_env():
                 with conn.cursor() as cur:
                     cur.execute("DELETE FROM eemp.portal_sessions WHERE token_hash = %s;", (portal_hash,))
                 conn.commit()
-        with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+        with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
             with mconn.cursor() as cur:
                 cur.execute("DELETE FROM eemp.auth_sessions WHERE id = %s;", (admin_sess_id,))
             mconn.commit()
 
 
+def _normalize_backend_api_path(path: str) -> str:
+    clean = path.split("?")[0].rstrip("/") or "/"
+    return re.sub(r"\{[^}]+\}", "{param}", clean)
+
+
+def _normalize_frontend_api_path(url: str) -> str:
+    clean = url.split("?")[0].rstrip("/") or "/"
+    # Replace JS template interpolations `${...}` (handling nested braces cleanly)
+    out: list[str] = []
+    i = 0
+    n = len(clean)
+    while i < n:
+        if clean[i : i + 2] == "${":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if clean[j] == "{":
+                    depth += 1
+                elif clean[j] == "}":
+                    depth -= 1
+                j += 1
+            out.append("{param}")
+            i = j
+        else:
+            out.append(clean[i])
+            i += 1
+    return re.sub(r"\{[^}]+\}", "{param}", "".join(out))
+
+
 def test_zero_dead_frontend_api_routes():
     """Every fetch('/api/...') across audited frontend modules must match a live route in eemp_api.py."""
     api_src = Path("/srv/eemp/app/eemp_api.py").read_text()
-    backend_routes = {
-        re.sub(r"\{[^}]+\}", "{param}", r)
-        for r in re.findall(r'@app\.(?:get|post|put|patch|delete)\("(/api/[^"]+)"', api_src)
-    }
+    raw_backend_paths: set[str] = set()
+    # 1. Parse single- and double-quoted FastAPI route decorators (including multiline & api_route)
+    for _quote, route_path in re.findall(
+        r'@(?:app|router)\.(?:get|post|put|patch|delete|api_route)\(\s*([\'"])(/api/[^\'"]+)\1',
+        api_src,
+    ):
+        raw_backend_paths.add(route_path)
+    # 2. Union with live registered FastAPI routes on eemp_api.app
+    fastapi_app = getattr(eemp_api, "app", None)
+    for rt in getattr(fastapi_app, "routes", []) or []:
+        rt_path = getattr(rt, "path", "")
+        if isinstance(rt_path, str) and rt_path.startswith("/api/"):
+            raw_backend_paths.add(rt_path)
+
+    backend_routes: set[str] = set()
+    backend_prefix_routes: list[str] = []
+    for r in raw_backend_paths:
+        if ":path}" in r:
+            prefix = _normalize_backend_api_path(re.sub(r"\{[^}]*:path\}", "", r))
+            backend_prefix_routes.append(prefix)
+        backend_routes.add(_normalize_backend_api_path(r))
+
     audited_files = [
         "src/components/AccountingSystemHub.tsx",
         "src/components/AccountingPhase23Panels.tsx",
@@ -125,10 +185,13 @@ def test_zero_dead_frontend_api_routes():
     dead: list[tuple[str, str]] = []
     for rel in audited_files:
         txt = (Path("/srv/eemp/app") / rel).read_text()
-        for url in re.findall(r"fetch\(\s*[`'\"](/api/[^`'\"]+)[`'\"]", txt):
-            norm = re.sub(r"\$\{[^}]+\}", "{param}", url.split("?")[0])
-            if norm not in backend_routes:
-                dead.append((rel, url))
+        for _quote, url in re.findall(r"fetch\(\s*([`'\"])(/api/[^`'\"]+)\1", txt):
+            norm = _normalize_frontend_api_path(url)
+            if norm in backend_routes:
+                continue
+            if any(norm.startswith(pref + "/") or norm == pref for pref in backend_prefix_routes):
+                continue
+            dead.append((rel, url))
     assert dead == [], f"Dead frontend API routes found: {dead}"
 
 

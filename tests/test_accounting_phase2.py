@@ -43,6 +43,19 @@ if "/srv/eemp/app" not in sys.path:
 import eemp_api  # noqa: E402
 
 
+def _resolve_db_url() -> str:
+    url = (os.environ.get("DATABASE_URL") or os.environ.get("EEMP_DB_URL") or "").strip()
+    if not url:
+        fn = getattr(eemp_api, "get_db_url", None)
+        if callable(fn):
+            url = str(fn() or "").strip()
+    if not url:
+        url = str(getattr(eemp_api, "DATABASE_URL", "") or "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL / EEMP_DB_URL is not configured")
+    return url
+
+
 def http_req(
     method: str,
     path: str,
@@ -84,7 +97,7 @@ def p2_env():
     temp_client_payment_ids: list[int] = []
     temp_sub_payment_ids: list[int] = []
 
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute(
                 "SELECT id, email FROM eemp.auth_users WHERE status = 'active' ORDER BY created_at ASC LIMIT 1;"
@@ -206,7 +219,7 @@ def p2_env():
                 for uid in temp_portal_user_ids:
                     cur.execute("DELETE FROM eemp.portal_users WHERE id = %s;", (uid,))
             conn.commit()
-        with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+        with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
             with mconn.cursor() as cur:
                 for spid in temp_sub_payment_ids:
                     cur.execute("DELETE FROM eemp.subscription_payments WHERE id = %s;", (spid,))
@@ -556,7 +569,7 @@ def test_idempotent_client_and_subscription_payments_gl_sync(p2_env):
     assert st_cp2 == 200 and r_cp2["glSync"]["jeId"] == r_cp1["glSync"]["jeId"]
 
     # 2. Annual subscription payment approval posts to 2200 Deferred Revenue idempotently
-    with psycopg.connect(eemp_api.get_db_url(), connect_timeout=5) as mconn:
+    with psycopg.connect(_resolve_db_url(), connect_timeout=5) as mconn:
         with mconn.cursor() as cur:
             cur.execute(
                 """
