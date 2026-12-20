@@ -29,9 +29,12 @@ import {
   buildBrandLogoSvg,
   buildEmailSignatureHtml,
   buildVCardContent,
+  cleanBrandWordmark,
+  deriveSmartMonogram,
   downloadFullBrandKitZip,
   getBrandPaletteColors,
   triggerTextDownload,
+  type BrandLogoMarkStyle,
 } from '../utils/brandDocExport';
 import {
   BRAND_BOARD_THEMES,
@@ -39,6 +42,7 @@ import {
   downloadBrandKitPdf,
   downloadTransparentMonogramPng,
   renderBrandBoardCanvas,
+  resolveDefaultBoardTheme,
   type BrandBoardThemeId,
 } from '../utils/brandBoardExport';
 
@@ -109,7 +113,16 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
   const [isGeneratingMockup, setIsGeneratingMockup] = useState<'stationery' | 'hero' | null>(null);
   const [isZipping, setIsZipping] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [boardTheme, setBoardTheme] = useState<BrandBoardThemeId>('editorial');
+  const industryHint = useMemo(
+    () => `${production.sectorEn || ''} ${production.nameEn || ''} ${clientDirection || ''}`,
+    [production.sectorEn, production.nameEn, clientDirection]
+  );
+  const [logoStyle, setLogoStyle] = useState<BrandLogoMarkStyle>(
+    brandIdentity?.logoStyle || 'architectural'
+  );
+  const [boardTheme, setBoardTheme] = useState<BrandBoardThemeId>(() =>
+    resolveDefaultBoardTheme(clientDirection, `${production.sectorEn || ''} ${production.nameEn || ''}`)
+  );
   const [boardPage, setBoardPage] = useState<1 | 2>(1);
   const [isExportingBoard, setIsExportingBoard] = useState<'png' | 'monogram' | 'pdf' | null>(null);
   const boardCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -118,6 +131,18 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
     [production.targetMarkets]
   );
 
+  // Sync logo style when loading saved brand identity
+  useEffect(() => {
+    setLogoStyle(brandIdentity?.logoStyle || 'architectural');
+  }, [brandIdentity?.logoStyle, production.slug, production.nameEn]);
+
+  // Auto-select appropriate default presentation theme when client context / direction changes
+  useEffect(() => {
+    setBoardTheme(
+      resolveDefaultBoardTheme(clientDirection, `${production.sectorEn || ''} ${production.nameEn || ''}`)
+    );
+  }, [clientDirection, production.sectorEn, production.nameEn, production.slug]);
+
   useEffect(() => {
     if (activeTab !== 'visuals' || !brandIdentity || !boardCanvasRef.current) return;
     renderBrandBoardCanvas(boardCanvasRef.current, brandIdentity, {
@@ -125,8 +150,21 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
       page: boardPage,
       isAr,
       marketsLabel,
+      logoStyle,
+      industryHint,
     });
-  }, [activeTab, brandIdentity, boardTheme, boardPage, isAr, marketsLabel]);
+  }, [activeTab, brandIdentity, boardTheme, boardPage, isAr, marketsLabel, logoStyle, industryHint]);
+
+  const handleSelectLogoStyle = (nextStyle: BrandLogoMarkStyle) => {
+    setLogoStyle(nextStyle);
+    if (brandIdentity) {
+      onUpdateBrand({
+        ...brandIdentity,
+        logoStyle: nextStyle,
+        monogram: deriveSmartMonogram(brandIdentity.tenantNameEn, brandIdentity.tenantNameAr),
+      });
+    }
+  };
 
   // Editable letterhead overrides
   const [letterRecipient, setLetterRecipient] = useState('');
@@ -262,6 +300,8 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
         themeId: boardTheme,
         isAr,
         marketsLabel,
+        logoStyle,
+        industryHint,
       });
       onAuditEvent(
         'brand_kit.exported',
@@ -283,14 +323,42 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
     setIsExportingBoard(kind);
     try {
       if (kind === 'png') {
-        await downloadBrandBoardPng(brandIdentity, boardTheme, boardPage, isAr, marketsLabel);
-        onNotify('success', isAr ? `تم تصدير لوحة الهوية (صفحة ${boardPage}) بصيغة PNG.` : `Exported Brand Board Sheet ${boardPage} PNG (1600×900).`);
+        await downloadBrandBoardPng(
+          brandIdentity,
+          boardTheme,
+          boardPage,
+          isAr,
+          marketsLabel,
+          logoStyle,
+          industryHint
+        );
+        onNotify(
+          'success',
+          isAr
+            ? `تم تصدير لوحة الهوية (صفحة ${boardPage}) بصيغة PNG.`
+            : `Exported Brand Board Sheet ${boardPage} PNG (1600×900).`
+        );
       } else if (kind === 'monogram') {
-        await downloadTransparentMonogramPng(brandIdentity);
-        onNotify('success', isAr ? 'تم تصدير رمز العلامة الشفاف (1024×1024 PNG).' : 'Exported 1024×1024 transparent monogram PNG.');
+        await downloadTransparentMonogramPng(brandIdentity, logoStyle, industryHint);
+        onNotify(
+          'success',
+          isAr
+            ? 'تم تصدير رمز العلامة الشفاف (1024×1024 PNG).'
+            : 'Exported 1024×1024 transparent monogram PNG.'
+        );
       } else {
-        await downloadBrandKitPdf(brandIdentity, boardTheme, isAr, marketsLabel);
-        onNotify('success', isAr ? 'تم تصدير ملف PDF للوحة الهوية من صفحتين.' : 'Exported 2-page landscape Brand Kit PDF.');
+        await downloadBrandKitPdf(
+          brandIdentity,
+          boardTheme,
+          isAr,
+          marketsLabel,
+          logoStyle,
+          industryHint
+        );
+        onNotify(
+          'success',
+          isAr ? 'تم تصدير ملف PDF للوحة الهوية من صفحتين.' : 'Exported 2-page landscape Brand Kit PDF.'
+        );
       }
       onAuditEvent('brand_board.exported', `Exported ${kind} brand board for ${brandIdentity.tenantNameEn}`);
     } catch (err) {
@@ -655,28 +723,59 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
                 {/* Vector Logo Suite */}
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {isAr ? 'نظام الشعارات المتجهة (SVG)' : 'Vector Logo Lockups (SVG)'}
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        triggerTextDownload(
-                          `${brandIdentity.tenantSlug}-logo-primary.svg`,
-                          buildBrandLogoSvg(brandIdentity, 'primary'),
-                          'image/svg+xml'
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{isAr ? 'تحميل الشعار الأساسي SVG' : 'Download Primary SVG'}</span>
-                    </button>
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {isAr ? 'نظام الشعارات المتجهة (SVG)' : 'Vector Logo Lockups (SVG)'}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isAr
+                          ? `الاسم المعتمد: ${cleanBrandWordmark(brandIdentity.tenantNameAr)} · الرمز المختصر: ${deriveSmartMonogram(brandIdentity.tenantNameEn, brandIdentity.tenantNameAr)}`
+                          : `Clean Wordmark: ${cleanBrandWordmark(brandIdentity.tenantNameEn)} · Smart Monogram: ${deriveSmartMonogram(brandIdentity.tenantNameEn, brandIdentity.tenantNameAr)}`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+                        {(
+                          [
+                            { id: 'architectural', en: 'Architectural', ar: 'مونوغرام معماري' },
+                            { id: 'emblem', en: 'Emblem / Seal', ar: 'شعار ختم' },
+                            { id: 'symbol', en: 'Abstract Symbol', ar: 'رمز تجريدي' },
+                          ] as { id: BrandLogoMarkStyle; en: string; ar: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSelectLogoStyle(opt.id)}
+                            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                              logoStyle === opt.id
+                                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {isAr ? opt.ar : opt.en}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerTextDownload(
+                            `${cleanBrandWordmark(brandIdentity.tenantNameEn).toLowerCase().replace(/[^a-z0-9]+/g, '-') || brandIdentity.tenantSlug}-logo-primary.svg`,
+                            buildBrandLogoSvg(brandIdentity, 'primary', logoStyle, industryHint),
+                            'image/svg+xml'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'تحميل SVG' : 'Download Primary SVG'}</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white flex flex-col items-center justify-between gap-3">
                       <img
-                        src={svgToDataUri(buildBrandLogoSvg(brandIdentity, 'primary'))}
+                        src={svgToDataUri(buildBrandLogoSvg(brandIdentity, 'primary', logoStyle, industryHint))}
                         alt="Primary logo"
                         className="h-20 w-auto object-contain"
                         referrerPolicy="no-referrer"
@@ -690,7 +789,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
                       style={{ backgroundColor: colors.surfaceDark }}
                     >
                       <img
-                        src={svgToDataUri(buildBrandLogoSvg(brandIdentity, 'dark'))}
+                        src={svgToDataUri(buildBrandLogoSvg(brandIdentity, 'dark', logoStyle, industryHint))}
                         alt="Dark logo"
                         className="h-20 w-auto object-contain"
                         referrerPolicy="no-referrer"
@@ -701,7 +800,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
                     </div>
                     <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-between gap-3">
                       <img
-                        src={svgToDataUri(buildBrandLogoSvg(brandIdentity, 'mark'))}
+                        src={svgToDataUri(buildBrandLogoSvg(brandIdentity, 'mark', logoStyle, industryHint))}
                         alt="Square emblem"
                         className="h-20 w-20 object-contain rounded-xl"
                         referrerPolicy="no-referrer"

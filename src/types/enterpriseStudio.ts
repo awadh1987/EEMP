@@ -78,6 +78,8 @@ export interface BrandedDocumentTemplates {
   }>;
 }
 
+export type BrandLogoMarkStyle = 'architectural' | 'emblem' | 'symbol';
+
 export interface TenantBrandIdentity {
   tenantSlug: string;
   tenantNameEn: string;
@@ -96,6 +98,7 @@ export interface TenantBrandIdentity {
   usageDos: BilingualText[];
   usageDonts: BilingualText[];
   monogram: string;
+  logoStyle?: BrandLogoMarkStyle;
   svgInnerElements: string;
   palette: BrandColorSwatch[];
   typography: BrandTypographyPair;

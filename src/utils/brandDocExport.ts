@@ -1,6 +1,59 @@
 import JSZip from 'jszip';
-import type { ClientInvoiceRecord, PortalClientAccount, TenantBrandIdentity } from '../types/enterpriseStudio';
+import type {
+  BrandLogoMarkStyle,
+  ClientInvoiceRecord,
+  PortalClientAccount,
+  TenantBrandIdentity,
+} from '../types/enterpriseStudio';
 import { buildBrandBoardZipAssets, type BrandBoardThemeId } from './brandBoardExport';
+
+export type { BrandLogoMarkStyle };
+
+/**
+ * Strips parenthetical/bracketed qualifiers such as "(Events YE)" or "[KSA]"
+ * so primary wordmarks and monograms reflect the clean brand name.
+ */
+export function cleanBrandWordmark(raw: string | undefined | null): string {
+  const base = String(raw ?? '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s*\[[^\]]*\]\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return base || String(raw ?? '').trim();
+}
+
+/**
+ * Derives a crisp 2-letter monogram from the cleaned brand name.
+ * Handles CamelCase compound names (e.g. "EventLedger (Events YE)" -> "EL")
+ * as well as multi-word Latin and Arabic brand names.
+ */
+export function deriveSmartMonogram(nameEn?: string, nameAr?: string): string {
+  const cleanedEn = cleanBrandWordmark(nameEn);
+  const cleanedAr = cleanBrandWordmark(nameAr);
+  const primary = cleanedEn || cleanedAr || 'BR';
+
+  // Split CamelCase boundaries first (e.g. EventLedger -> Event Ledger)
+  const splitCamel = primary.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const latinTokens = splitCamel
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (latinTokens.length >= 2) {
+    return `${latinTokens[0][0]}${latinTokens[1][0]}`.toUpperCase();
+  }
+  if (latinTokens.length === 1) {
+    return latinTokens[0].slice(0, 2).toUpperCase();
+  }
+
+  // Arabic or non-Latin fallback
+  const words = primary.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`;
+  }
+  return primary.replace(/\s+/g, '').slice(0, 2) || 'BR';
+}
 
 function escHtml(raw: string): string {
   return String(raw ?? '')
@@ -33,30 +86,112 @@ export function getBrandPaletteColors(brand: TenantBrandIdentity) {
   };
 }
 
+export function buildVectorMarkInnerSvg(
+  style: BrandLogoMarkStyle,
+  monogram: string,
+  colors: ReturnType<typeof getBrandPaletteColors>,
+  industryHint = ''
+): string {
+  const safeMono = escHtml((monogram || 'BR').slice(0, 3));
+  const hint = industryHint.toLowerCase();
+
+  if (style === 'emblem') {
+    // Chamfered octagonal double-ring crest with cardinal accent diamonds & crisp monogram
+    return `
+    <polygon points="36,12 84,12 108,36 108,84 84,108 36,108 12,84 12,36" fill="none" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="2.6"/>
+    <polygon points="40,19 80,19 101,40 101,80 80,101 40,101 19,80 19,40" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1.2" stroke-dasharray="3 3"/>
+    <polygon points="60,8 64,12 60,16 56,12" fill="${colors.accent}"/>
+    <polygon points="60,104 64,108 60,112 56,108" fill="${colors.accent}"/>
+    <polygon points="8,60 12,56 16,60 12,64" fill="${colors.accent}"/>
+    <polygon points="104,60 108,56 112,60 108,64" fill="${colors.accent}"/>
+    <text x="60" y="69" text-anchor="middle" font-family="Georgia, 'Plus Jakarta Sans', serif" font-size="34" font-weight="700" letter-spacing="2" fill="#FFFFFF">${safeMono}</text>
+    <line x1="42" y1="81" x2="78" y2="81" stroke="${colors.accent}" stroke-width="2.2" stroke-linecap="round"/>`;
+  }
+
+  if (style === 'symbol') {
+    // Minimal Abstract Symbol — industry-aware precision vector paths (no dot-in-square)
+    if (/(event|ledger|calendar|book|finance|account|ticket|audit|erp|invoice)/.test(hint)) {
+      // Interlocking ledger columns + precision calendar header bar & accent bookmark ribbon
+      return `
+      <rect x="24" y="26" width="72" height="68" rx="10" fill="none" stroke="#FFFFFF" stroke-width="3.2"/>
+      <line x1="24" y1="46" x2="96" y2="46" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="2.4"/>
+      <line x1="42" y1="18" x2="42" y2="33" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+      <line x1="78" y1="18" x2="78" y2="33" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+      <path d="M38 61 H66 M38 74 H56" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
+      <path d="M72 56 L84 56 L84 84 L78 78 L72 84 Z" fill="${colors.accent}"/>`;
+    }
+    if (/(tech|ai|cloud|saas|data|soft|digital|cyber|platform|system)/.test(hint)) {
+      // Paired geometric prism rings & central precision diamond node
+      return `
+      <path d="M30 78 L60 24 L90 78" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M40 88 L60 52 L80 88" fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <polygon points="60,64 70,74 60,84 50,74" fill="${colors.accent}"/>
+      <line x1="26" y1="92" x2="94" y2="92" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round"/>`;
+    }
+    if (/(hotel|hospitality|luxury|estate|arch|build|design|interior|property)/.test(hint)) {
+      // Architectural twin-arch portal with accent keystone
+      return `
+      <path d="M28 94 V54 C28 36 42 24 60 24 C78 24 92 36 92 54 V94" fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+      <path d="M42 94 V58 C42 47 50 39 60 39 C70 39 78 47 78 58 V94" fill="none" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="2.6" stroke-linecap="round"/>
+      <polygon points="60,16 66,26 60,34 54,26" fill="${colors.accent}"/>
+      <line x1="22" y1="94" x2="98" y2="94" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>`;
+    }
+    // Default: Paired interlocking ribbon pillars with accent bevel
+    return `
+    <path d="M28 86 L46 28 H64 L46 86 Z" fill="#FFFFFF" fill-opacity="0.94"/>
+    <path d="M56 92 L74 34 H92 L74 92 Z" fill="#FFFFFF" fill-opacity="0.45"/>
+    <path d="M68 28 H92 L84 48 H60 Z" fill="${colors.accent}"/>`;
+  }
+
+  // Default ('architectural'): Architectural / Geometric Monogram with precision corner framing & split diagonal
+  return `
+  <path d="M16 34 V16 H34 M86 16 H104 V34 M104 86 V104 H86 M34 104 H16 V86" fill="none" stroke="#FFFFFF" stroke-opacity="0.48" stroke-width="2.4" stroke-linecap="square"/>
+  <line x1="24" y1="94" x2="96" y2="26" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+  <text x="60" y="71" text-anchor="middle" font-family="'Plus Jakarta Sans', 'Helvetica Neue', sans-serif" font-size="42" font-weight="800" letter-spacing="3" fill="#FFFFFF">${safeMono}</text>
+  <rect x="40" y="84" width="40" height="4" rx="2" fill="${colors.accent}"/>`;
+}
+
 export function buildBrandLogoSvg(
   brand: TenantBrandIdentity,
-  variant: 'primary' | 'dark' | 'monochrome' | 'mark' = 'primary'
+  variant: 'primary' | 'dark' | 'monochrome' | 'mark' = 'primary',
+  styleOverride?: BrandLogoMarkStyle,
+  industryHint?: string
 ): string {
   const c = getBrandPaletteColors(brand);
   const bg = variant === 'dark' ? c.surfaceDark : variant === 'monochrome' ? '#0F172A' : c.primary;
+  const markFill = variant === 'dark' ? c.primary : variant === 'monochrome' ? '#0F172A' : c.primary;
   const textCol = variant === 'dark' ? '#FFFFFF' : '#0F172A';
   const subCol = variant === 'dark' ? '#CBD5E1' : '#64748B';
+  const cleanEn = cleanBrandWordmark(brand.tenantNameEn);
+  const cleanAr = cleanBrandWordmark(brand.tenantNameAr);
+  const sameName = cleanEn.toLowerCase() === cleanAr.toLowerCase();
+  const smartMono = deriveSmartMonogram(brand.tenantNameEn, brand.tenantNameAr);
+  const style: BrandLogoMarkStyle = styleOverride || brand.logoStyle || 'architectural';
+  const hint = industryHint || `${brand.archetype?.en || ''} ${brand.tenantNameEn || ''}`;
+  const markInner = buildVectorMarkInnerSvg(style, smartMono, c, hint);
 
   if (variant === 'mark') {
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="240" height="240">
-  <rect width="120" height="120" rx="24" fill="${bg}"/>
-  <g>${brand.svgInnerElements}</g>
+  <rect width="120" height="120" rx="22" fill="${bg}"/>
+  <g>${markInner}</g>
 </svg>`;
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 120" width="460" height="120">
-  ${variant === 'dark' ? `<rect width="460" height="120" rx="16" fill="${c.surfaceDark}"/>` : ''}
+  const subtitle = escHtml((brand.archetype?.en || 'BRAND IDENTITY').toUpperCase().slice(0, 34));
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 120" width="480" height="120">
+  ${variant === 'dark' ? `<rect width="480" height="120" rx="16" fill="${c.surfaceDark}"/>` : ''}
   <g transform="translate(16, 16) scale(0.733)">
-    <rect width="120" height="120" rx="24" fill="${variant === 'dark' ? c.primary : bg}"/>
-    <g>${brand.svgInnerElements}</g>
+    <rect width="120" height="120" rx="22" fill="${markFill}"/>
+    <g>${markInner}</g>
   </g>
-  <text x="122" y="58" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="28" font-weight="700" fill="${textCol}">${escHtml(brand.tenantNameEn)}</text>
-  <text x="122" y="86" font-family="IBM Plex Sans Arabic, system-ui, sans-serif" font-size="18" font-weight="500" fill="${subCol}">${escHtml(brand.tenantNameAr)}</text>
+  ${
+    sameName
+      ? `<text x="124" y="60" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="30" font-weight="800" letter-spacing="-0.4" fill="${textCol}">${escHtml(cleanEn)}</text>
+  <text x="124" y="84" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11.5" font-weight="600" letter-spacing="2.2" fill="${subCol}">${subtitle}</text>`
+      : `<text x="124" y="56" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="28" font-weight="800" letter-spacing="-0.3" fill="${textCol}">${escHtml(cleanEn)}</text>
+  <text x="124" y="86" font-family="'IBM Plex Sans Arabic', system-ui, sans-serif" font-size="18" font-weight="600" fill="${subCol}">${escHtml(cleanAr)}</text>`
+  }
 </svg>`;
 }
 
@@ -527,27 +662,37 @@ export function triggerTextDownload(filename: string, content: string, mimeType 
 
 export async function downloadFullBrandKitZip(
   brand: TenantBrandIdentity,
-  opts?: { themeId?: BrandBoardThemeId; isAr?: boolean; marketsLabel?: string }
+  opts?: {
+    themeId?: BrandBoardThemeId;
+    isAr?: boolean;
+    marketsLabel?: string;
+    logoStyle?: BrandLogoMarkStyle;
+    industryHint?: string;
+  }
 ): Promise<void> {
   const zip = new JSZip();
+  const cleanName = cleanBrandWordmark(brand.tenantNameEn || brand.tenantSlug || 'brand');
   const slug =
-    (brand.tenantNameEn || brand.tenantSlug || 'brand')
+    cleanName
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 42) || 'brand';
+  const style = opts?.logoStyle || brand.logoStyle || 'architectural';
 
-  zip.file('logos/logo-primary.svg', buildBrandLogoSvg(brand, 'primary'));
-  zip.file('logos/logo-dark-surface.svg', buildBrandLogoSvg(brand, 'dark'));
-  zip.file('logos/logo-monochrome.svg', buildBrandLogoSvg(brand, 'monochrome'));
-  zip.file('logos/logo-mark-square.svg', buildBrandLogoSvg(brand, 'mark'));
+  zip.file('logos/logo-primary.svg', buildBrandLogoSvg(brand, 'primary', style, opts?.industryHint));
+  zip.file('logos/logo-dark-surface.svg', buildBrandLogoSvg(brand, 'dark', style, opts?.industryHint));
+  zip.file('logos/logo-monochrome.svg', buildBrandLogoSvg(brand, 'monochrome', style, opts?.industryHint));
+  zip.file('logos/logo-mark-square.svg', buildBrandLogoSvg(brand, 'mark', style, opts?.industryHint));
 
   try {
     const boardAssets = buildBrandBoardZipAssets(
       brand,
       opts?.themeId || 'editorial',
       Boolean(opts?.isAr),
-      opts?.marketsLabel
+      opts?.marketsLabel,
+      style,
+      opts?.industryHint
     );
     zip.file('boards/01-brand-board-cover.png', boardAssets.coverPngBase64, { base64: true });
     zip.file('boards/02-brand-board-system.png', boardAssets.systemPngBase64, { base64: true });

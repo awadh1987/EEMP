@@ -12505,12 +12505,17 @@ def _resolve_generator_tenant(request: Request, body: dict[str, Any] | None = No
 
 def _gen_monogram(name_en: str, name_ar: str = "") -> str:
     raw = (name_en or name_ar or "BR").strip()
-    latin = re.findall(r"[A-Za-z0-9]+", raw)
+    # Strip parenthetical/bracketed qualifiers like "(Events YE)" before deriving monogram
+    cleaned = re.sub(r"\s*\([^)]*\)\s*", " ", raw)
+    cleaned = re.sub(r"\s*\[[^\]]*\]\s*", " ", cleaned).strip() or raw
+    # Split CamelCase compounds (e.g. EventLedger -> Event Ledger -> EL)
+    split_camel = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", cleaned)
+    latin = re.findall(r"[A-Za-z0-9]+", split_camel)
     if len(latin) >= 2:
-        return "".join(w[0] for w in latin[:3]).upper()
+        return (latin[0][0] + latin[1][0]).upper()
     if len(latin) == 1:
-        return latin[0][:3].upper()
-    compact = re.sub(r"\s+", "", raw)
+        return latin[0][:2].upper()
+    compact = re.sub(r"\s+", "", cleaned)
     return (compact[:2] or "BR").upper()
 
 
