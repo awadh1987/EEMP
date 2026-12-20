@@ -48,6 +48,8 @@ export interface GeneratedGraphicAsset {
   model: string;
   resolution: 'standard' | '1K' | '2K';
   overlay: GraphicOverlayConfig;
+  /** Saved client this asset was produced for (absent = agency itself / ad-hoc). */
+  clientId?: string;
   createdAtMs: number;
 }
 

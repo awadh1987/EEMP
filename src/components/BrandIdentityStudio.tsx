@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -33,6 +33,14 @@ import {
   getBrandPaletteColors,
   triggerTextDownload,
 } from '../utils/brandDocExport';
+import {
+  BRAND_BOARD_THEMES,
+  downloadBrandBoardPng,
+  downloadBrandKitPdf,
+  downloadTransparentMonogramPng,
+  renderBrandBoardCanvas,
+  type BrandBoardThemeId,
+} from '../utils/brandBoardExport';
 
 interface BrandIdentityStudioProps {
   production: ProductionProfile;
@@ -41,6 +49,10 @@ interface BrandIdentityStudioProps {
   brandsBySlug: Record<string, TenantBrandIdentity>;
   viewMode: ViewLanguageMode;
   uiLang: UiLanguage;
+  /** Hides the fixed workspace preset chips (generator binds to the active client context instead). */
+  hideProductionStrip?: boolean;
+  /** Free-form brand direction from the active client's brief (tone, notes, colour hint). */
+  clientDirection?: string;
   onSelectProduction: (prod: ProductionProfile) => void;
   onUpdateBrand: (brand: TenantBrandIdentity) => void;
   onApplyAccentTheme: (accent: StudioAccentTheme) => void;
@@ -78,6 +90,8 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
   brandsBySlug,
   viewMode,
   uiLang,
+  hideProductionStrip = false,
+  clientDirection = '',
   onSelectProduction,
   onUpdateBrand,
   onApplyAccentTheme,
@@ -86,11 +100,33 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
 }) => {
   const isAr = uiLang === 'ar';
   const [activeTab, setActiveTab] = useState<BrandTab>('identity');
-  const [personalityNotes, setPersonalityNotes] = useState('');
+  const [personalityNotes, setPersonalityNotes] = useState(clientDirection);
+  // Bind the free-form direction to the active client (tone / notes / colour hint); remains fully editable.
+  useEffect(() => {
+    setPersonalityNotes(clientDirection);
+  }, [clientDirection, production.slug]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isGeneratingMockup, setIsGeneratingMockup] = useState<'stationery' | 'hero' | null>(null);
   const [isZipping, setIsZipping] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [boardTheme, setBoardTheme] = useState<BrandBoardThemeId>('editorial');
+  const [boardPage, setBoardPage] = useState<1 | 2>(1);
+  const [isExportingBoard, setIsExportingBoard] = useState<'png' | 'monogram' | 'pdf' | null>(null);
+  const boardCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const marketsLabel = useMemo(
+    () => (production.targetMarkets || []).slice(0, 4).join(' · '),
+    [production.targetMarkets]
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'visuals' || !brandIdentity || !boardCanvasRef.current) return;
+    renderBrandBoardCanvas(boardCanvasRef.current, brandIdentity, {
+      themeId: boardTheme,
+      page: boardPage,
+      isAr,
+      marketsLabel,
+    });
+  }, [activeTab, brandIdentity, boardTheme, boardPage, isAr, marketsLabel]);
 
   // Editable letterhead overrides
   const [letterRecipient, setLetterRecipient] = useState('');
@@ -129,9 +165,10 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
     try {
       const res = await fetch('/api/generate-brand-identity', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
           tenantSlug: production.slug,
+          clientId: (production as { clientId?: string }).clientId,
           tenantNameEn: production.nameEn,
           tenantNameAr: production.nameAr,
           tenantUrl: production.url,
@@ -175,8 +212,10 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
 
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: (production as { clientId?: string }).clientId,
           prompt,
           aspectRatio: '16:9',
           quality: 'pro',
@@ -219,7 +258,11 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
     if (!brandIdentity) return;
     setIsZipping(true);
     try {
-      await downloadFullBrandKitZip(brandIdentity);
+      await downloadFullBrandKitZip(brandIdentity, {
+        themeId: boardTheme,
+        isAr,
+        marketsLabel,
+      });
       onAuditEvent(
         'brand_kit.exported',
         `Exported full brand identity & documents ZIP for ${brandIdentity.tenantNameEn}`
@@ -232,6 +275,28 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
       onNotify('error', err instanceof Error ? err.message : 'ZIP export failed.');
     } finally {
       setIsZipping(false);
+    }
+  };
+
+  const handleBoardExport = async (kind: 'png' | 'monogram' | 'pdf') => {
+    if (!brandIdentity) return;
+    setIsExportingBoard(kind);
+    try {
+      if (kind === 'png') {
+        await downloadBrandBoardPng(brandIdentity, boardTheme, boardPage, isAr, marketsLabel);
+        onNotify('success', isAr ? `تم تصدير لوحة الهوية (صفحة ${boardPage}) بصيغة PNG.` : `Exported Brand Board Sheet ${boardPage} PNG (1600×900).`);
+      } else if (kind === 'monogram') {
+        await downloadTransparentMonogramPng(brandIdentity);
+        onNotify('success', isAr ? 'تم تصدير رمز العلامة الشفاف (1024×1024 PNG).' : 'Exported 1024×1024 transparent monogram PNG.');
+      } else {
+        await downloadBrandKitPdf(brandIdentity, boardTheme, isAr, marketsLabel);
+        onNotify('success', isAr ? 'تم تصدير ملف PDF للوحة الهوية من صفحتين.' : 'Exported 2-page landscape Brand Kit PDF.');
+      }
+      onAuditEvent('brand_board.exported', `Exported ${kind} brand board for ${brandIdentity.tenantNameEn}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Board export failed.');
+    } finally {
+      setIsExportingBoard(null);
     }
   };
 
@@ -301,6 +366,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
         </div>
 
         {/* Multi-Tenant Strip */}
+        {!hideProductionStrip && (
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
           {allProductions.map((prod) => {
             const active = prod.slug === production.slug;
@@ -331,6 +397,7 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
             );
           })}
         </div>
+        )}
 
         {/* Generator Brief Row */}
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 pt-2">
@@ -734,6 +801,110 @@ export const BrandIdentityStudio: React.FC<BrandIdentityStudioProps> = ({
                     viewMode={viewMode}
                     className="text-xs text-slate-600 dark:text-slate-400"
                   />
+                </div>
+
+                {/* Brand Presentation Board (2-Page 1600x900 Canvas + 5 Editorial Themes + PNG / Transparent Monogram / PDF) */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-4 bg-slate-50/40 dark:bg-slate-950/30">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {isAr
+                          ? 'لوحة عرض الهوية البصرية (1600×900) وتصدير PNG / PDF'
+                          : 'Brand Presentation Board (1600×900) — PNG, Monogram & PDF Export'}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {isAr
+                          ? 'اختر قالب اللوحة البصرية وصدّر صفحتي العرض بدقة 1600×900 أو ملف PDF من صفحتين أو رمز العلامة الشفاف (1024px).'
+                          : 'Choose a board theme to preview both presentation sheets and export crisp 1600×900 PNGs, a 1024px transparent monogram, or a 2-page landscape PDF.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setBoardPage(1)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                          boardPage === 1
+                            ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {isAr ? 'اللوحة 1: الغلاف والألوان' : 'Sheet 1: Cover & Palette'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBoardPage(2)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                          boardPage === 2
+                            ? 'bg-slate-900 dark:bg-teal-700 text-white'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {isAr ? 'اللوحة 2: الخطوط والرسائل' : 'Sheet 2: Type & Pillars'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 5 Presentation Board Theme Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {BRAND_BOARD_THEMES.map((th) => {
+                      const active = boardTheme === th.id;
+                      return (
+                        <button
+                          key={th.id}
+                          type="button"
+                          onClick={() => setBoardTheme(th.id)}
+                          className={`inline-flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                            active
+                              ? 'border-teal-700 bg-teal-50 dark:bg-teal-950/50 text-teal-900 dark:text-teal-100'
+                              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
+                            style={{ backgroundColor: th.bg }}
+                            aria-hidden="true"
+                          />
+                          <span>{isAr ? th.labelAr : th.labelEn}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Live 16:9 Canvas Preview */}
+                  <div className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
+                    <canvas ref={boardCanvasRef} className="w-full h-auto block" />
+                  </div>
+
+                  {/* Export Actions */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleBoardExport('png')}
+                      disabled={isExportingBoard !== null}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-60"
+                    >
+                      {isExportingBoard === 'png' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>{isAr ? `تصدير اللوحة ${boardPage} (PNG)` : `Export Sheet ${boardPage} PNG`}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBoardExport('monogram')}
+                      disabled={isExportingBoard !== null}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors disabled:opacity-60"
+                    >
+                      {isExportingBoard === 'monogram' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImageIcon className="w-3.5 h-3.5" />}
+                      <span>{isAr ? 'رمز شفاف (1024px PNG)' : 'Transparent Monogram PNG'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBoardExport('pdf')}
+                      disabled={isExportingBoard !== null}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 rounded-lg transition-colors disabled:opacity-60"
+                    >
+                      {isExportingBoard === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                      <span>{isAr ? 'تصدير PDF (صفحتان)' : 'Export 2-Page Brand PDF'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* AI Brand Photography & Stationery Mockups */}

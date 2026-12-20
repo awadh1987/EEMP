@@ -128,6 +128,7 @@ export async function createMarketingPlan(params: {
   liveAudit: LiveSiteAudit;
   planContent: MarketingPlanContent;
   notes?: string;
+  clientId?: string;
 }): Promise<SavedMarketingPlan> {
   const plan = {
     productionSlug: sanitizeSlug(params.production.slug),
@@ -144,6 +145,7 @@ export async function createMarketingPlan(params: {
     notes: clampString(params.notes || '', 4000),
     liveAudit: sanitizeAudit(params.liveAudit),
     planContent: params.planContent,
+    ...(params.clientId ? { clientId: params.clientId } : {}),
   };
   const data = await studioFetch<{ plan: SavedMarketingPlan }>('/plans', {
     method: 'POST',
@@ -183,7 +185,7 @@ export async function loadCustomProductions(_userId: string): Promise<Production
 
 export async function saveCustomProduction(
   _ownerId: string,
-  prod: Omit<ProductionProfile, 'isCustom' | 'recordId' | 'firestoreId'>
+  prod: Omit<ProductionProfile, 'isCustom' | 'recordId'>
 ): Promise<ProductionProfile> {
   const production = {
     slug: sanitizeSlug(prod.slug || prod.nameEn),

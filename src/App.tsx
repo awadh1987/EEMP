@@ -20,6 +20,16 @@ import {
   type PlatformUser,
 } from './platformAuth';
 import { PlatformLoginModal } from './components/PlatformLoginModal';
+import {
+  ADHOC_ID,
+  AGENCY_CONTEXT,
+  buildWorkProduction,
+  ClientSwitcherBar,
+  saveClientDeliverable,
+  useWorkspaceClients,
+  type WorkProduction,
+  type WorkspaceClient,
+} from './components/ClientSwitcherBar';
 import { DEFAULT_PRODUCTIONS } from './data/productions';
 import {
   createMarketingPlan,
@@ -897,7 +907,7 @@ interface ActiveDraftPlan {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<PlatformUser | null>(null);
-  const [firebaseIdToken, setFirebaseIdToken] = useState<string | null>(null);
+  const [platformSessionToken, setPlatformSessionToken] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
   const isSuperAdmin = isPlatformSuperAdminUser(user);
@@ -1314,11 +1324,11 @@ export default function App() {
   }, [registeredTenants, customProductions, isSuperAdmin, hostWorkspaceSlug, liveAgencyBrand?.nameEn, liveAgencyBrand?.nameAr]);
 
   // Strict authentication & tenant-to-account binding
-  const isFirebaseVerifiedUser = Boolean(user && !user.isAnonymous && user.email);
+  const isPlatformVerifiedUser = Boolean(user && !user.isAnonymous && user.email);
   const isClientAuthenticated = Boolean(clientUser && clientToken);
 
-  const firebaseBoundTenantSlug = useMemo<string | null>(() => {
-    if (!isFirebaseVerifiedUser || isSuperAdmin || !user?.email) return null;
+  const platformBoundTenantSlug = useMemo<string | null>(() => {
+    if (!isPlatformVerifiedUser || isSuperAdmin || !user?.email) return null;
     const emailLower = user.email.trim().toLowerCase();
     const matchedClient = portalState.clients.find(
       (c) => c.email.trim().toLowerCase() === emailLower && c.status !== 'paused'
@@ -1336,20 +1346,20 @@ export default function App() {
       }
     }
     return null;
-  }, [isFirebaseVerifiedUser, isSuperAdmin, user?.email, portalState.clients, adminSettings.teamMembers]);
+  }, [isPlatformVerifiedUser, isSuperAdmin, user?.email, portalState.clients, adminSettings.teamMembers]);
 
   const lockedTenantSlug = useMemo<string | null>(() => {
     if (isSuperAdmin) return null;
     if (isClientAuthenticated && clientUser?.tenantSlug) {
       return clientUser.tenantSlug.trim().toLowerCase();
     }
-    return firebaseBoundTenantSlug;
-  }, [isSuperAdmin, isClientAuthenticated, clientUser?.tenantSlug, firebaseBoundTenantSlug]);
+    return platformBoundTenantSlug;
+  }, [isSuperAdmin, isClientAuthenticated, clientUser?.tenantSlug, platformBoundTenantSlug]);
 
   const isWorkspaceAuthenticated =
-    isSuperAdmin || isClientAuthenticated || Boolean(firebaseBoundTenantSlug);
-  const isUnauthorizedFirebaseUser =
-    isFirebaseVerifiedUser && !isSuperAdmin && !isClientAuthenticated && !firebaseBoundTenantSlug;
+    isSuperAdmin || isClientAuthenticated || Boolean(platformBoundTenantSlug);
+  const isUnauthorizedPlatformUser =
+    isPlatformVerifiedUser && !isSuperAdmin && !isClientAuthenticated && !platformBoundTenantSlug;
   const isSessionActive = isWorkspaceAuthenticated;
   const canSwitchTenants = false;
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
@@ -1607,20 +1617,20 @@ export default function App() {
     void platformMe().then((u) => {
       if (cancelled) return;
       setUser(u);
-      setFirebaseIdToken(u ? 'cookie-session' : null);
+      setPlatformSessionToken(u ? 'cookie-session' : null);
       setAuthReady(true);
     });
     const onAuthChanged = (e: Event) => {
       const u = ((e as CustomEvent).detail as PlatformUser | null) || null;
       setUser(u);
-      setFirebaseIdToken(u ? 'cookie-session' : null);
+      setPlatformSessionToken(u ? 'cookie-session' : null);
       setAuthReady(true);
       setAuthLoading(false);
       if (u) {
         setGoogleAuthError(null);
         showBanner(
           'success',
-          uiLang === 'ar' ? `تم تسجيل الدخول بحساب ${u.displayName || u.email}.` : `Signed in as ${u.displayName || u.email}.`
+          uiLang === 'ar' ? 'تم تسجيل الدخول بنجاح' : 'Signed in successfully'
         );
       }
     };
@@ -1649,7 +1659,7 @@ export default function App() {
           setCustomProductions(customProds);
         } catch (err) {
           if (!cancelled) {
-            let friendlyMsg = 'Unable to load saved plans from Firestore.';
+            let friendlyMsg = 'Unable to load saved plans from PostgreSQL workspace.';
             if (err instanceof Error) {
               try {
                 const parsed = JSON.parse(err.message) as { error?: string };
@@ -1822,6 +1832,18 @@ export default function App() {
         'commerce',
         'idControlHub',
         'historyHub',
+        // internal operator tools (audit / plan / brand / media / campaign builders) never open for portal clients
+        'studio',
+        'brand',
+        'graphics',
+        'media',
+        'campaigns',
+        'funnel',
+        'templatesHub',
+        'e2ePlatform',
+        'directAgency',
+        'proposalsHub',
+        'analyticsHub',
       ]);
       if (isDirectCustomerSession && AGENCY_ONLY_VIEWS.has(targetView)) {
         showBanner(
@@ -2071,7 +2093,7 @@ export default function App() {
       await platformLogout();
     }
     setLocalGuestActive(false);
-    setFirebaseIdToken(null);
+    setPlatformSessionToken(null);
     setClientUser(null);
     setClientToken(null);
     setAdminToken(null);
@@ -2103,8 +2125,8 @@ export default function App() {
     try {
       const inspectHeaders = buildWorkspaceAuthHeaders({
         tenantSlug: prod.slug,
-        firebaseUser: user,
-        firebaseIdToken,
+        platformUser: user,
+        platformSessionToken,
         clientUser,
         clientToken,
         isSuperAdmin,
@@ -2120,7 +2142,18 @@ export default function App() {
         throw new Error(data.error || data.detail || 'Site inspection failed.');
       }
       const audit: LiveSiteAudit = data.audit;
-      setAuditBySlug((prev) => ({ ...prev, [prod.slug]: audit }));
+      setAuditBySlug((prev) => ({ ...prev, [(prod as WorkProduction).auditKey || prod.slug]: audit }));
+      const auditClientId = (prod as WorkProduction).clientId;
+      if (auditClientId) {
+        void saveClientDeliverable({
+          headers: inspectHeaders,
+          tenantSlug: prod.slug,
+          clientId: auditClientId,
+          kind: 'audit',
+          title: `Live site audit · ${prod.nameEn}`,
+          payload: { url: prod.url, audit },
+        });
+      }
       if (!silent) {
         showBanner(
           'success',
@@ -2139,10 +2172,19 @@ export default function App() {
   };
 
   const handleInspectSite = async (): Promise<LiveSiteAudit | null> => {
+    if (activeClient && !workProduction.url) {
+      showBanner(
+        'error',
+        uiLang === 'ar'
+          ? 'لا يوجد موقع إلكتروني محفوظ لهذا العميل. أضف رابط الموقع أولاً.'
+          : 'This client has no website URL saved. Add one first.'
+      );
+      return null;
+    }
     setIsAuditing(true);
     setBannerMessage(null);
     try {
-      return await handleInspectProduction(selectedProduction, false);
+      return await handleInspectProduction(workProduction, false);
     } finally {
       setIsAuditing(false);
     }
@@ -2192,8 +2234,8 @@ export default function App() {
       setBrandedFeedback({
         visible: true,
         phase: 'processing',
-        titleEn: `Generating Bilingual Marketing Plan for ${selectedProduction.nameEn}`,
-        titleAr: `جاري توليد الخطة التسويقية الثنائية لمنصة ${selectedProduction.nameAr}`,
+        titleEn: `Generating Bilingual Marketing Plan for ${workProduction.nameEn}`,
+        titleAr: `جاري توليد الخطة التسويقية الثنائية لمنصة ${workProduction.nameAr}`,
         detailEn: 'Running live site audit, regional strategy, paid ad copy, and 30-day calendar.',
         detailAr: 'فحص الموقع المباشر وبناء الاستراتيجية الإقليمية ونصوص الإعلانات وخطة 30 يوماً.',
         progress: 64,
@@ -2205,27 +2247,27 @@ export default function App() {
       .filter(Boolean)
       .slice(0, 10);
     const effectiveMarkets =
-      parsedMarkets.length > 0 ? parsedMarkets : selectedProduction.targetMarkets;
+      parsedMarkets.length > 0 ? parsedMarkets : workProduction.targetMarkets;
 
     try {
       const res = await fetch('/api/generate-plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...workspaceAuthHeaders },
         body: JSON.stringify({
-          productionSlug: selectedProduction.slug,
-          productionNameEn: selectedProduction.nameEn,
-          productionNameAr: selectedProduction.nameAr,
-          productionUrl: selectedProduction.url,
-          sectorEn: selectedProduction.sectorEn,
-          sectorAr: selectedProduction.sectorAr,
-          summaryEn: selectedProduction.summaryEn,
-          summaryAr: selectedProduction.summaryAr,
+          productionSlug: workProduction.slug,
+          productionNameEn: workProduction.nameEn,
+          productionNameAr: workProduction.nameAr,
+          productionUrl: workProduction.url,
+          sectorEn: workProduction.sectorEn,
+          sectorAr: workProduction.sectorAr,
+          summaryEn: workProduction.summaryEn,
+          summaryAr: workProduction.summaryAr,
           campaignGoal,
           monthlyBudgetUsd,
           timeframeDays,
           targetMarkets: effectiveMarkets,
           strategistContext,
-          liveAudit: auditBySlug[selectedProduction.slug] || null,
+          liveAudit: auditBySlug[(workProduction.auditKey || workProduction.slug)] || null,
         }),
       });
 
@@ -2259,14 +2301,14 @@ export default function App() {
       }
 
       const freshAudit: LiveSiteAudit = data.liveAudit;
-      setAuditBySlug((prev) => ({ ...prev, [selectedProduction.slug]: freshAudit }));
+      setAuditBySlug((prev) => ({ ...prev, [(workProduction.auditKey || workProduction.slug)]: freshAudit }));
 
       const draft: ActiveDraftPlan = {
         id: null,
-        productionSlug: selectedProduction.slug,
-        productionNameEn: selectedProduction.nameEn,
-        productionNameAr: selectedProduction.nameAr,
-        productionUrl: selectedProduction.url,
+        productionSlug: workProduction.slug,
+        productionNameEn: workProduction.nameEn,
+        productionNameAr: workProduction.nameAr,
+        productionUrl: workProduction.url,
         titleEn: data.titleEn,
         titleAr: data.titleAr,
         campaignGoal,
@@ -2279,13 +2321,25 @@ export default function App() {
         planContent: data.planContent,
       };
 
+      // Persist under the client (tenant DB, client_id-scoped) so the client can later see it once approved
+      if (workProduction.clientId) {
+        void saveClientDeliverable({
+          headers: workspaceAuthHeaders,
+          tenantSlug: workProduction.slug,
+          clientId: workProduction.clientId,
+          kind: 'plan',
+          title: draft.titleEn || `Marketing plan · ${workProduction.nameEn}`,
+          payload: draft,
+        });
+      }
+
       // Auto-save when signed in with an authenticated account
       if (user && !user.isAnonymous) {
         setIsSaving(true);
         try {
           const saved = await createMarketingPlan({
             ownerId: user.uid,
-            production: selectedProduction,
+            production: workProduction,
             titleEn: draft.titleEn,
             titleAr: draft.titleAr,
             campaignGoal: draft.campaignGoal,
@@ -2295,19 +2349,20 @@ export default function App() {
             liveAudit: draft.liveAudit,
             planContent: draft.planContent,
             notes: draft.notes,
+            clientId: workProduction.clientId,
           });
           setSavedPlans((prev) => [saved, ...prev]);
           setActivePlan({ ...draft, id: saved.id });
           showBanner(
             'success',
-            `Bilingual plan generated and saved to Firestore for ${selectedProduction.nameEn}.`
+            `Bilingual plan generated and saved to PostgreSQL deliverables for ${workProduction.nameEn}.`
           );
         } finally {
           setIsSaving(false);
         }
       } else if (isClientAuthenticated) {
         const saved = createLocalPlan({
-          production: selectedProduction,
+          production: workProduction,
           titleEn: draft.titleEn,
           titleAr: draft.titleAr,
           campaignGoal: draft.campaignGoal,
@@ -2322,13 +2377,13 @@ export default function App() {
         setActivePlan({ ...draft, id: saved.id });
         showBanner(
           'success',
-          `Bilingual plan generated and saved in your agency workspace for ${selectedProduction.nameEn}.`
+          `Bilingual plan generated and saved in your agency workspace for ${workProduction.nameEn}.`
         );
       } else {
         setActivePlan(draft);
         showBanner(
           'success',
-          `Bilingual plan generated for ${selectedProduction.nameEn}.`
+          `Bilingual plan generated for ${workProduction.nameEn}.`
         );
       }
     } catch (err) {
@@ -2366,7 +2421,7 @@ export default function App() {
         });
         setSavedPlans((prev) => [saved, ...prev]);
         setActivePlan({ ...activePlan, id: saved.id });
-        showBanner('success', 'Marketing plan saved to Firestore.');
+        showBanner('success', 'Marketing plan saved to PostgreSQL deliverables.');
       } else {
         const saved = createLocalPlan({
           production: selectedProduction,
@@ -2485,7 +2540,7 @@ export default function App() {
   };
 
   const handleAddProduction = async (
-    prod: Omit<ProductionProfile, 'isCustom' | 'recordId' | 'firestoreId'>
+    prod: Omit<ProductionProfile, 'isCustom' | 'recordId'>
   ) => {
     setIsSaving(true);
     try {
@@ -2493,7 +2548,7 @@ export default function App() {
         const saved = await saveCustomProduction(user.uid, prod);
         setCustomProductions((prev) => [...prev, saved]);
         handleSelectProduction(saved);
-        showBanner('success', `${saved.nameEn} added and synced to Firestore.`);
+        showBanner('success', `${saved.nameEn} added and synced to PostgreSQL workspace.`);
       } else {
         const savedLocal = saveLocalCustomProduction(prod);
         setCustomProductions((prev) => [...prev, savedLocal]);
@@ -2506,8 +2561,8 @@ export default function App() {
   };
 
   const handleRemoveCustomProduction = async (prod: ProductionProfile) => {
-    if ((prod.recordId || prod.firestoreId) && user) {
-      await deleteCustomProduction((prod.recordId || prod.firestoreId) as string);
+    if (prod.recordId && user) {
+      await deleteCustomProduction(prod.recordId);
     } else {
       deleteLocalCustomProduction(prod.slug);
     }
@@ -2643,8 +2698,8 @@ export default function App() {
     () =>
       buildWorkspaceAuthHeaders({
         tenantSlug: activeTenantSlug,
-        firebaseUser: user,
-        firebaseIdToken,
+        platformUser: user,
+        platformSessionToken,
         clientUser,
         clientToken,
         isSuperAdmin,
@@ -2653,13 +2708,164 @@ export default function App() {
     [
       activeTenantSlug,
       user,
-      firebaseIdToken,
+      platformSessionToken,
       clientUser,
       clientToken,
       isSuperAdmin,
       lockedTenantSlug,
     ]
   );
+
+  // ---- Client context: workspace tools serve a tenant's CLIENTS (activeClientId), not the agency itself ----
+  const isOperatorSession = !isDirectCustomerSession && isWorkspaceAuthenticated;
+  const clientsEnabled =
+    isOperatorSession && Object.keys(workspaceAuthHeaders).length > 0 && (!isSuperAdmin || selectedProduction.slug === 'eemp');
+  const { clients: workspaceClients, loaded: workspaceClientsLoaded, reload: reloadWorkspaceClients } = useWorkspaceClients(
+    selectedProduction.slug,
+    workspaceAuthHeaders,
+    clientsEnabled
+  );
+  const [activeClientId, setActiveClientIdState] = useState<string>('');
+  useEffect(() => {
+    if (!workspaceClientsLoaded) return;
+    let stored = '';
+    try {
+      stored = localStorage.getItem(`eemp_active_client_${selectedProduction.slug}`) || '';
+    } catch {
+      /* ignore */
+    }
+    setActiveClientIdState((prev) => {
+      if (prev === ADHOC_ID) return prev;
+      if (stored === AGENCY_CONTEXT) return AGENCY_CONTEXT;
+      if (stored && workspaceClients.some((c) => c.customerId === stored)) return stored;
+      return workspaceClients[0]?.customerId || '';
+    });
+  }, [workspaceClientsLoaded, workspaceClients, selectedProduction.slug]);
+  const setActiveClientId = useCallback(
+    (id: string) => {
+      setActiveClientIdState(id);
+      if (id === ADHOC_ID) return;
+      try {
+        localStorage.setItem(`eemp_active_client_${selectedProduction.slug}`, id);
+      } catch {
+        /* ignore */
+      }
+    },
+    [selectedProduction.slug]
+  );
+  const [adHocClient, setAdHocClient] = useState<WorkspaceClient | null>(null);
+  const activeClient = useMemo(
+    () =>
+      activeClientId === ADHOC_ID
+        ? adHocClient
+        : activeClientId && activeClientId !== AGENCY_CONTEXT
+          ? workspaceClients.find((c) => c.customerId === activeClientId) || null
+          : null,
+    [activeClientId, workspaceClients, adHocClient]
+  );
+  const workProduction: WorkProduction = useMemo(
+    () => buildWorkProduction(selectedProduction, activeClient),
+    [selectedProduction, activeClient]
+  );
+  // Per-client generator outputs (brand / media / ads / funnel / campaign) so clients never share state
+  type ClientArtifacts = {
+    brand?: TenantBrandIdentity;
+    media?: MediaMarketingPackage;
+    ads?: GeneratedPaidAdsKit;
+    funnel?: GeneratedFunnelKit;
+    campaign?: GeneratedMultiCampaignPlan;
+  };
+  const [clientArtifacts, setClientArtifacts] = useState<Record<string, ClientArtifacts>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('eemp_client_artifacts_v1') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const clientKey = activeClient ? workProduction.auditKey || '' : '';
+  const updateClientArtifact = useCallback(
+    <K extends keyof ClientArtifacts>(
+      key: string,
+      field: K,
+      value: NonNullable<ClientArtifacts[K]>,
+      kind: 'brand_kit' | 'media' | 'campaign' | 'other',
+      title: string
+    ) => {
+      setClientArtifacts((prev) => {
+        const next = { ...prev, [key]: { ...(prev[key] || {}), [field]: value } };
+        try {
+          localStorage.setItem('eemp_client_artifacts_v1', JSON.stringify(next));
+        } catch {
+          // quota: keep in-memory copy only
+        }
+        return next;
+      });
+      if (workProduction.clientId) {
+        void saveClientDeliverable({
+          headers: workspaceAuthHeaders,
+          tenantSlug: workProduction.slug,
+          clientId: workProduction.clientId,
+          kind,
+          title,
+          payload: value,
+          slot: `latest_${String(field)}`,
+        });
+      }
+    },
+    [workProduction.clientId, workProduction.slug, workspaceAuthHeaders]
+  );
+
+  // Default the brief (budget / markets / goal / horizon / notes) from the selected client, not the agency profile
+  useEffect(() => {
+    if (!workspaceClientsLoaded) return;
+    const brief = activeClient?.brief;
+    setCampaignGoal(brief?.goal || 'lead_gen');
+    setTimeframeDays(90);
+    setMonthlyBudgetUsd(workProduction.defaultBudgetUsd);
+    setTargetMarketsText((Array.isArray(workProduction.targetMarkets) ? workProduction.targetMarkets : []).join(', '));
+    setStrategistContext(
+      activeClient
+        ? [
+            `Client: ${activeClient.companyName}${activeClient.industry ? ` (${activeClient.industry})` : ''}`,
+            brief?.tone ? `Tone/brand direction: ${brief.tone}` : '',
+            brief?.notes || '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : ''
+    );
+    if (activeClient?.brief?.audit) {
+      const key = workProduction.auditKey || workProduction.slug;
+      setAuditBySlug((prev) => ({ ...prev, [key]: activeClient.brief!.audit as LiveSiteAudit }));
+    }
+    const existing = activeClient ? savedPlans.find((p) => p.clientId === activeClient.customerId) : undefined;
+    if (existing) {
+      setActivePlan({
+        id: existing.id,
+        productionSlug: existing.productionSlug,
+        productionNameEn: existing.productionNameEn,
+        productionNameAr: existing.productionNameAr,
+        productionUrl: existing.productionUrl,
+        titleEn: existing.titleEn,
+        titleAr: existing.titleAr,
+        campaignGoal: existing.campaignGoal,
+        monthlyBudgetUsd: existing.monthlyBudgetUsd,
+        timeframeDays: existing.timeframeDays,
+        targetMarkets: existing.targetMarkets,
+        status: existing.status,
+        notes: existing.notes,
+        liveAudit: existing.liveAudit,
+        planContent: existing.planContent,
+      });
+      setCampaignGoal(existing.campaignGoal);
+      setMonthlyBudgetUsd(existing.monthlyBudgetUsd);
+      setTimeframeDays(existing.timeframeDays);
+      setTargetMarketsText(existing.targetMarkets.join(', '));
+    } else {
+      setActivePlan(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClientId, workspaceClientsLoaded, selectedProduction.slug, adHocClient]);
 
   const recordAuditEvent = useCallback(
     (action: string, details: string, severity: 'info' | 'warning' | 'critical' = 'info') => {
@@ -3004,14 +3210,14 @@ export default function App() {
     setClientUser(null);
     setClientToken(null);
     resetTransientWorkspaceState();
-    if (!isSuperAdmin && !firebaseBoundTenantSlug) {
+    if (!isSuperAdmin && !platformBoundTenantSlug) {
       setIsTenantPortalScoped(false);
       setWorkspaceView('home');
       if (typeof window !== 'undefined' && window.location.pathname !== '/') {
         window.history.replaceState(null, '', '/');
       }
     }
-  }, [isSuperAdmin, firebaseBoundTenantSlug, resetTransientWorkspaceState]);
+  }, [isSuperAdmin, platformBoundTenantSlug, resetTransientWorkspaceState]);
 
   const handleTenantRegistered = useCallback(
     (newTenant: ProductionProfile, adminUser: PortalRegisteredUser, token: string) => {
@@ -3056,7 +3262,7 @@ export default function App() {
     });
   }, []);
 
-  const activeAudit = auditBySlug[selectedProduction.slug] || activePlan?.liveAudit || null;
+  const activeAudit = auditBySlug[workProduction.auditKey || workProduction.slug] || activePlan?.liveAudit || null;
 
   const refreshOpsSnapshot = useCallback(
     async (tenantSlug?: string, rangeDays = 30) => {
@@ -3907,8 +4113,8 @@ export default function App() {
         selectedProduction={selectedProduction}
         activeAdminProfile={activeAdminProfile}
         clientUser={clientUser}
-        firebaseUserLabel={user?.displayName || user?.email || null}
-        firebaseUserEmail={user?.email || null}
+        platformUserLabel={user?.displayName || user?.email || null}
+        platformUserEmail={user?.email || null}
         authHeaders={workspaceAuthHeaders}
         surfaceTheme={surfaceTheme}
         accentTheme={accentTheme}
@@ -3981,8 +4187,8 @@ export default function App() {
         selectedProduction={selectedProduction}
         activeAdminProfile={activeAdminProfile}
         clientUser={clientUser}
-        firebaseUserLabel={user?.displayName || user?.email || null}
-        firebaseUserEmail={user?.email || null}
+        platformUserLabel={user?.displayName || user?.email || null}
+        platformUserEmail={user?.email || null}
         authHeaders={workspaceAuthHeaders}
         surfaceTheme={surfaceTheme}
         accentTheme={accentTheme}
@@ -4035,7 +4241,7 @@ export default function App() {
     const requestedTenantProfile = pendingAuthTarget?.tenantSlug
       ? allProductions.find((p) => p.slug === pendingAuthTarget.tenantSlug)
       : null;
-    const authGateNotice = isUnauthorizedFirebaseUser
+    const authGateNotice = isUnauthorizedPlatformUser
       ? {
           unauthorizedEmail: user?.email || '',
         }
@@ -4142,7 +4348,7 @@ export default function App() {
         isGenerating={isGenerating}
         activeAdminProfile={activeAdminProfile}
         clientUser={clientUser}
-        firebaseUserLabel={user?.displayName || user?.email || null}
+        platformUserLabel={user?.displayName || user?.email || null}
         onSelectView={(nextView) => requestWorkspaceNavigation(nextView)}
         onSelectProduction={handleSelectProduction}
         onAddProduction={() => {
@@ -4295,6 +4501,30 @@ export default function App() {
             </div>
           )}
 
+          {/* Client context switcher: operator tools serve the tenant's clients (or the agency itself, explicitly) */}
+          {clientsEnabled &&
+            ['studio', 'brand', 'graphics', 'media', 'campaigns', 'funnel', 'templatesHub'].includes(workspaceView) && (
+              <ClientSwitcherBar
+                lang={uiLang === 'ar' ? 'ar' : 'en'}
+                tenantSlug={selectedProduction.slug}
+                headers={workspaceAuthHeaders}
+                clients={workspaceClients}
+                loaded={workspaceClientsLoaded}
+                activeClientId={activeClientId}
+                adHocClient={adHocClient}
+                defaultMarkets={selectedProduction.targetMarkets}
+                defaultBudget={selectedProduction.defaultBudgetUsd}
+                onSelect={setActiveClientId}
+                onClientsChanged={reloadWorkspaceClients}
+                onRunAdHoc={(c) => {
+                  setAdHocClient(c);
+                  setActiveClientId(ADHOC_ID);
+                }}
+                onSavedClient={(c) => setActiveClientId(c.customerId)}
+                onNotify={(t, m) => showBanner(t, m)}
+              />
+            )}
+
           {/* Status Notification Banner */}
           {bannerMessage && (
             <div
@@ -4363,15 +4593,32 @@ export default function App() {
             />
           ) : workspaceView === 'graphics' ? (
             <GraphicGeneratorStudio
-              production={selectedProduction}
-              allProductions={accessibleProductions}
-              brandIdentity={brandsBySlug[selectedProduction.slug] || null}
+              production={workProduction}
+              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
               eempBrand={effectiveBrandSettings}
-              savedGraphics={savedGraphics.filter((g) => g.tenantSlug === selectedProduction.slug)}
+              savedGraphics={savedGraphics.filter(
+                (g) => g.tenantSlug === selectedProduction.slug && (g.clientId || '') === (workProduction.clientId || (clientKey ? clientKey : ''))
+              )}
               initialSeed={pendingGraphicSeed}
               uiLang={uiLang}
+              hideProductionStrip={clientsEnabled}
               onSelectProduction={handleSelectProduction}
-              onSaveGraphic={handleSaveGraphicAsset}
+              onSaveGraphic={(asset) => {
+                const tagged = clientKey ? { ...asset, clientId: workProduction.clientId || clientKey } : asset;
+                handleSaveGraphicAsset(tagged);
+                if (workProduction.clientId) {
+                  void saveClientDeliverable({
+                    headers: workspaceAuthHeaders,
+                    tenantSlug: workProduction.slug,
+                    clientId: workProduction.clientId,
+                    kind: 'media',
+                    title: `Graphic · ${asset.title}`,
+                    payload: tagged,
+                    slot: `graphic_${asset.id}`,
+                  });
+                }
+              }}
               onDeleteGraphic={handleDeleteGraphicAsset}
               onConsumeSeed={() => setPendingGraphicSeed(null)}
               onAuditEvent={recordAuditEvent}
@@ -4379,14 +4626,20 @@ export default function App() {
             />
           ) : workspaceView === 'brand' ? (
             <BrandIdentityStudio
-              production={selectedProduction}
-              allProductions={accessibleProductions}
-              brandIdentity={brandsBySlug[selectedProduction.slug] || null}
+              production={workProduction}
+              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
               brandsBySlug={brandsBySlug}
               viewMode={viewMode}
               uiLang={uiLang}
+              hideProductionStrip={clientsEnabled}
+              clientDirection={[workProduction.tone, workProduction.notes, workProduction.themeColor ? `Brand colour hint: ${workProduction.themeColor}` : ''].filter(Boolean).join(' · ')}
               onSelectProduction={handleSelectProduction}
-              onUpdateBrand={handleUpdateBrand}
+              onUpdateBrand={(b) =>
+                clientKey
+                  ? updateClientArtifact(clientKey, 'brand', b, 'brand_kit', `Brand kit · ${workProduction.nameEn}`)
+                  : handleUpdateBrand(b)
+              }
               onApplyAccentTheme={setAccentTheme}
               onAuditEvent={recordAuditEvent}
               onNotify={showBanner}
@@ -4491,9 +4744,23 @@ export default function App() {
           ) : workspaceView === 'templatesHub' ? (
             <AiTemplatesHub
               templates={opsSnapshot.templates}
-              productions={accessibleProductions}
-              selectedProduction={selectedProduction}
+              productions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+              selectedProduction={workProduction}
               uiLang={uiLang}
+              hideProductionStrip={clientsEnabled}
+              onSaveClientTemplate={(title, payload, slot) => {
+                if (workProduction.clientId) {
+                  void saveClientDeliverable({
+                    headers: workspaceAuthHeaders,
+                    tenantSlug: workProduction.slug,
+                    clientId: workProduction.clientId,
+                    kind: 'other',
+                    title,
+                    payload,
+                    slot,
+                  });
+                }
+              }}
               onLaunchTemplate={handleLaunchAiTemplate}
               onRefresh={() => refreshOpsSnapshot(selectedProduction.slug, 30)}
               onFeedback={setBrandedFeedback}
@@ -4612,7 +4879,7 @@ export default function App() {
               productions={accessibleProductions}
               viewMode={viewMode}
               isSignedIn={isSessionActive}
-              storageLabel={user ? 'Firestore cloud sync' : 'Local workspace'}
+              storageLabel={user ? 'PostgreSQL cloud sync' : 'Local workspace'}
               isLoading={loadingCloudData}
               onSignIn={handleSignIn}
               onOpenPlan={handleOpenSavedPlan}
@@ -4621,35 +4888,59 @@ export default function App() {
             />
           ) : workspaceView === 'campaigns' ? (
             <MultiCampaignAdsStudio
-              production={selectedProduction}
-              allProductions={accessibleProductions}
-              multiCampaignPlan={multiCampaignPlan}
-              adsKit={adsKitsBySlug[selectedProduction.slug] || null}
+              production={workProduction}
+              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+              multiCampaignPlan={clientKey ? clientArtifacts[clientKey]?.campaign || null : multiCampaignPlan}
+              adsKit={(clientKey ? clientArtifacts[clientKey]?.ads : adsKitsBySlug[selectedProduction.slug]) || null}
               viewMode={viewMode}
+              hideProductionStrip={clientsEnabled}
+              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+              uiLang={uiLang}
               onChangeViewMode={handleChangeViewMode}
-              onUpdateMultiCampaign={handleUpdateMultiCampaign}
-              onUpdateAdsKit={handleUpdateAdsKit}
+              onUpdateMultiCampaign={(plan) =>
+                clientKey
+                  ? updateClientArtifact(clientKey, 'campaign', plan, 'campaign', `Campaigns · ${workProduction.nameEn}`)
+                  : handleUpdateMultiCampaign(plan)
+              }
+              onUpdateAdsKit={(kit) =>
+                clientKey
+                  ? updateClientArtifact(clientKey, 'ads', kit, 'campaign', `Paid ads kit · ${workProduction.nameEn}`)
+                  : handleUpdateAdsKit(kit)
+              }
               onNotify={showBanner}
             />
           ) : workspaceView === 'media' ? (
             <MediaPackageStudio
-              production={selectedProduction}
+              production={workProduction}
+              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+              uiLang={uiLang}
               viewMode={viewMode}
               campaignGoal={campaignGoal}
-              positioningHint={activePlan?.planContent?.positioningStatement?.en}
-              mediaPackage={mediaPackagesBySlug[selectedProduction.slug] || null}
+              positioningHint={activePlan?.planContent?.positioningStatement?.en || workProduction.tone}
+              mediaPackage={(clientKey ? clientArtifacts[clientKey]?.media : mediaPackagesBySlug[selectedProduction.slug]) || null}
               onChangeViewMode={handleChangeViewMode}
-              onUpdatePackage={handleUpdateMediaPackage}
+              onUpdatePackage={(pkg) =>
+                clientKey
+                  ? updateClientArtifact(clientKey, 'media', pkg, 'media', `Media package · ${workProduction.nameEn}`)
+                  : handleUpdateMediaPackage(pkg)
+              }
               onNotify={showBanner}
             />
           ) : workspaceView === 'funnel' ? (
             <EndToEndGrowthHub
-              production={selectedProduction}
-              allProductions={accessibleProductions}
-              funnelKit={funnelKitsBySlug[selectedProduction.slug] || null}
+              production={workProduction}
+              allProductions={clientsEnabled && activeClient ? [workProduction] : accessibleProductions}
+              funnelKit={(clientKey ? clientArtifacts[clientKey]?.funnel : funnelKitsBySlug[selectedProduction.slug]) || null}
               leads={crmLeads}
               viewMode={viewMode}
-              onUpdateFunnelKit={handleUpdateFunnelKit}
+              hideProductionStrip={clientsEnabled}
+              brandIdentity={(clientKey ? clientArtifacts[clientKey]?.brand : brandsBySlug[selectedProduction.slug]) || null}
+              uiLang={uiLang}
+              onUpdateFunnelKit={(kit) =>
+                clientKey
+                  ? updateClientArtifact(clientKey, 'funnel', kit, 'campaign', `Funnel kit · ${workProduction.nameEn}`)
+                  : handleUpdateFunnelKit(kit)
+              }
               onSaveLeads={handleSaveLeads}
               onNotify={showBanner}
             />
@@ -4717,6 +5008,8 @@ export default function App() {
             <AccountingSystemHub
               uiLang={uiLang}
               snapshot={commerceSnapshot}
+              tenantSlug={selectedProduction.slug}
+              authHeaders={workspaceAuthHeaders}
               studioNameEn={effectiveBrandSettings.brandNameEn || selectedProduction.nameEn}
               studioNameAr={effectiveBrandSettings.brandNameAr || selectedProduction.nameAr}
               onSnapshotUpdated={setCommerceSnapshot}
@@ -4755,7 +5048,7 @@ export default function App() {
           ) : (
             <>
               <CampaignBriefPanel
-                production={selectedProduction}
+                production={workProduction}
                 viewMode={viewMode}
                 liveAudit={activeAudit}
                 isAuditing={isAuditing}
@@ -4779,8 +5072,11 @@ export default function App() {
                 <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 space-y-5">
                   <div className="space-y-1.5">
                     <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      {t.common.buildingPlan}{' '}
-                      {uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
+                      {activeClient
+                        ? uiLang === 'ar'
+                          ? `جاري بناء خطة تسويقية ثنائية اللغة للعميل ${workProduction.nameAr}`
+                          : `Building bilingual marketing plan for ${workProduction.nameEn}`
+                        : `${t.common.buildingPlan} ${uiLang === 'ar' ? workProduction.nameAr : workProduction.nameEn}`}
                     </h2>
                     <p className="text-sm text-slate-600 dark:text-slate-400">
                       {t.common.buildingPlanDesc}
@@ -4803,8 +5099,8 @@ export default function App() {
                   productionNameEn={activePlan.productionNameEn}
                   productionNameAr={activePlan.productionNameAr}
                   productionUrl={activePlan.productionUrl}
-                  sectorEn={selectedProduction.sectorEn}
-                  summaryEn={selectedProduction.summaryEn}
+                  sectorEn={workProduction.sectorEn}
+                  summaryEn={workProduction.summaryEn}
                   titleEn={activePlan.titleEn}
                   titleAr={activePlan.titleAr}
                   campaignGoal={activePlan.campaignGoal}
@@ -4827,21 +5123,39 @@ export default function App() {
                     requestWorkspaceNavigation(nextView, { tenantSlug: selectedProduction.slug })
                   }
                 />
-              ) : (
-                <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    {t.common.readyTitle}{' '}
-                    {uiLang === 'ar' ? selectedProduction.nameAr : selectedProduction.nameEn}
-                  </h2>
-                  <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
-                    {t.common.readyDescPrefix}{' '}
-                    <span dir="ltr" className="font-mono-tabular text-teal-800 dark:text-teal-300">
-                      {selectedProduction.url}
-                    </span>{' '}
-                    {t.common.readyDescSuffix}
-                  </p>
-                </section>
-              )}
+              ) : (() => {
+                const targetUrl = (activeAudit?.url || workProduction.url || '').trim();
+                const targetName = uiLang === 'ar' ? workProduction.nameAr : workProduction.nameEn;
+                return (
+                  <section
+                    dir={uiLang === 'ar' ? 'rtl' : 'ltr'}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4"
+                  >
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                      {activeClient
+                        ? uiLang === 'ar'
+                          ? `جاهز لإعداد خطة تسويقية ثنائية اللغة للعميل ${targetName}`
+                          : `Ready to build a bilingual marketing plan for ${targetName}`
+                        : `${t.common.readyTitle} ${targetName}`}
+                    </h2>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
+                      {targetUrl ? (
+                        <>
+                          {t.common.readyDescPrefix}{' '}
+                          <span dir="ltr" className="font-mono-tabular text-teal-800 dark:text-teal-300 inline-block">
+                            {targetUrl}
+                          </span>{' '}
+                          {t.common.readyDescSuffix}
+                        </>
+                      ) : uiLang === 'ar' ? (
+                        'اضغط على توليد الخطة في الأعلى لإعداد استراتيجية تنفيذية شاملة بالعربية والإنجليزية تتضمن جدول 30 يوماً، ونصوص واتساب، والإعلانات، ومؤشرات الأداء.'
+                      ) : (
+                        'Click Generate Bilingual Plan above to build an executive Arabic & English marketing strategy including a 30-day execution calendar, WhatsApp scripts, ad angles, and KPIs.'
+                      )}
+                    </p>
+                  </section>
+                );
+              })()}
             </>
           )}
         </main>
@@ -4951,8 +5265,8 @@ export default function App() {
         selectedProduction={selectedProduction}
         activeAdminProfile={activeAdminProfile}
         clientUser={clientUser}
-        firebaseUserLabel={user?.displayName || user?.email || null}
-        firebaseUserEmail={user?.email || null}
+        platformUserLabel={user?.displayName || user?.email || null}
+        platformUserEmail={user?.email || null}
         authHeaders={workspaceAuthHeaders}
         surfaceTheme={surfaceTheme}
         accentTheme={accentTheme}

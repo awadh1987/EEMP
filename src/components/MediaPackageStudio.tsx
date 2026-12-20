@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Loader2,
   Package,
   Palette,
+  Save,
   Send,
   Share2,
   Sparkles,
@@ -18,7 +19,10 @@ import {
   Wand2,
   Webhook,
 } from 'lucide-react';
-import type { CampaignGoal, ProductionProfile, ViewLanguageMode } from '../types/marketing';
+import type { CampaignGoal, ViewLanguageMode } from '../types/marketing';
+import type { WorkProduction } from './ClientSwitcherBar';
+import type { TenantBrandIdentity } from '../types/enterpriseStudio';
+import type { UiLanguage } from '../i18n/uiStrings';
 import type {
   MediaMarketingPackage,
   RenderedBrandAssets,
@@ -28,6 +32,7 @@ import type {
   SocialPostSpec,
   VideoAspectRatio,
 } from '../types/mediaPackage';
+import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import { renderBrandAndFaviconKit, renderMarketingImages } from '../utils/mediaRenderer';
 import { synthesizePromoVideo } from '../utils/videoSynthesizer';
 import {
@@ -38,8 +43,23 @@ import {
 
 type MediaTab = 'brand' | 'images' | 'video' | 'publish';
 
+function deriveMonogram(nameEn?: string, nameAr?: string): string {
+  const raw = (nameEn || nameAr || '').trim();
+  if (!raw) return 'BR';
+  const latin = raw
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (latin.length >= 2) return latin.slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  if (latin.length === 1) return latin[0].slice(0, 2).toUpperCase();
+  return raw.replace(/\s+/g, '').slice(0, 2);
+}
+
 interface MediaPackageStudioProps {
-  production: ProductionProfile;
+  production: WorkProduction;
+  brandIdentity?: TenantBrandIdentity | null;
+  uiLang?: UiLanguage;
   viewMode: ViewLanguageMode;
   campaignGoal: CampaignGoal;
   positioningHint?: string;
@@ -64,6 +84,8 @@ async function dataUrlToFile(dataUrl: string, filename: string): Promise<File> {
 
 export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
   production,
+  brandIdentity = null,
+  uiLang,
   viewMode,
   campaignGoal,
   positioningHint,
@@ -72,6 +94,16 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
   onUpdatePackage,
   onNotify,
 }) => {
+  const isAr = uiLang ? uiLang === 'ar' : viewMode === 'ar';
+  const clientBrandVisual = useMemo(() => {
+    const palette = brandIdentity ? getBrandPaletteColors(brandIdentity) : null;
+    const primary = palette?.primary || production.themeColor || '#0f766e';
+    const monogram = brandIdentity?.monogram?.trim() || deriveMonogram(production.nameEn, production.nameAr);
+    const logoUrl = brandIdentity?.svgInnerElements
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildBrandLogoSvg(brandIdentity))}`
+      : undefined;
+    return { primary, monogram, logoUrl };
+  }, [brandIdentity, production.themeColor, production.nameEn, production.nameAr]);
   const [activeTab, setActiveTab] = useState<MediaTab>('brand');
   const [isGeneratingSpec, setIsGeneratingSpec] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
@@ -138,7 +170,8 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     };
   }, [mediaPackage, viewMode, onNotify]);
 
-  // Clear session-rendered media blobs when switching productions
+  // Clear session-rendered media blobs when switching active client or production
+  const clientContextKey = production.auditKey || production.slug;
   useEffect(() => {
     setRenderedVideos((prev) => {
       prev.forEach((v) => URL.revokeObjectURL(v.blobUrl));
@@ -147,7 +180,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     setAiImagesByKind({});
     setAiVideos([]);
     setAiVoices([]);
-  }, [production.slug]);
+  }, [clientContextKey]);
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -162,10 +195,21 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
   const handleGenerateMediaPackage = async () => {
     setIsGeneratingSpec(true);
     try {
+      const enrichedPositioning = [
+        positioningHint || '',
+        production.tone ? `Tone: ${production.tone}` : '',
+        production.notes ? `Notes: ${production.notes}` : '',
+        clientBrandVisual.primary ? `Brand primary color: ${clientBrandVisual.primary}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       const res = await fetch('/api/generate-media-pack', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           productionSlug: production.slug,
           productionNameEn: production.nameEn,
           productionNameAr: production.nameAr,
@@ -176,7 +220,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
           summaryAr: production.summaryAr,
           targetMarkets: production.targetMarkets,
           campaignGoal,
-          positioningHint: positioningHint || '',
+          positioningHint: enrichedPositioning,
         }),
       });
       const data = await res.json();
@@ -251,8 +295,8 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, aspectRatio, quality: aiImageQuality }),
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        body: JSON.stringify({ tenantSlug: production.slug, clientId: production.clientId, prompt, aspectRatio, quality: aiImageQuality }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'AI image generation failed.');
@@ -520,7 +564,7 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
         body: JSON.stringify({
           webhookUrl: webhookUrl.trim(),
           payload: {
-            source: 'End-to-End Marketing Platform (EEMP)',
+            source: `${production.nameEn} Media Studio`,
             production: {
               slug: mediaPackage.productionSlug,
               nameEn: mediaPackage.productionNameEn,
@@ -553,19 +597,39 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
       {/* Studio Header */}
       <div className="p-6 border-b border-slate-200 dark:border-slate-800 space-y-5">
         <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>Media Marketing Package</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-arabic">حزمة الهوية والمحتوى المرئي والنشر</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono-tabular text-teal-700 dark:text-teal-300">
-                {production.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+          <div className="flex items-start gap-3">
+            {clientBrandVisual.logoUrl ? (
+              <img
+                src={clientBrandVisual.logoUrl}
+                alt={production.nameEn}
+                className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : (
+              <span
+                className="w-10 h-10 rounded-lg text-white font-mono-tabular text-xs font-bold inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: clientBrandVisual.primary }}
+              >
+                {clientBrandVisual.monogram}
               </span>
+            )}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span>Media Marketing Package</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-arabic">حزمة الهوية والمحتوى المرئي والنشر</span>
+                {production.url && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-tabular text-teal-700 dark:text-teal-300">
+                      {production.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+                    </span>
+                  </>
+                )}
+              </div>
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+                {production.nameEn} — Media Kit &amp; Social Publisher
+              </h2>
             </div>
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
-              {production.nameEn} — Media Kit &amp; Social Publisher
-            </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -615,6 +679,25 @@ export const MediaPackageStudio: React.FC<MediaPackageStudioProps> = ({
                   : 'Generate Media Package'}
               </span>
             </button>
+
+            {mediaPackage && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdatePackage(mediaPackage);
+                  onNotify(
+                    'success',
+                    isAr
+                      ? `تم حفظ حزمة الميديا للعميل ${production.nameAr}.`
+                      : `Media package saved to client ${production.nameEn}.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isAr ? 'حفظ للعميل' : 'Save to Client'}</span>
+              </button>
+            )}
 
             {mediaPackage && brandAssets && (
               <button

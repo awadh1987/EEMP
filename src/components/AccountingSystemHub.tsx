@@ -23,6 +23,8 @@ import type { UiLanguage } from '../i18n/uiStrings';
 interface AccountingSystemHubProps {
   uiLang: UiLanguage;
   snapshot: CommerceAndAccountingSnapshot;
+  tenantSlug?: string;
+  authHeaders?: Record<string, string>;
   studioNameEn: string;
   studioNameAr: string;
   onSnapshotUpdated: (next: CommerceAndAccountingSnapshot) => void;
@@ -35,11 +37,21 @@ function round2(n: number): number {
 export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
   uiLang,
   snapshot,
+  tenantSlug,
+  authHeaders,
   studioNameEn,
   studioNameAr,
   onSnapshotUpdated,
 }) => {
   const isAr = uiLang === 'ar';
+  const reqHeaders = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(authHeaders || {}),
+      ...(tenantSlug ? { 'X-Tenant-Slug': tenantSlug } : {}),
+    }),
+    [authHeaders, tenantSlug]
+  );
   const [tab, setTab] = useState<'invoices' | 'ledger' | 'trial_balance' | 'pnl' | 'expenses'>(
     'invoices'
   );
@@ -144,8 +156,9 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch('/api/commerce/invoices', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({
+          tenantSlug,
           companyName: invCompany.trim(),
           clientName: invCompany.trim(),
           email: invEmail.trim(),
@@ -181,8 +194,9 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch(`/api/commerce/invoices/${invoice.id}/record-payment`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({
+          tenantSlug,
           amountUsd: round2(invoice.totalUsd - invoice.paidUsd),
           paymentMethod: invoice.paymentMethod || 'bank_transfer',
           paymentReference: `SET-${Date.now().toString().slice(-6)}`,
@@ -212,8 +226,9 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch('/api/commerce/expenses', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({
+          tenantSlug,
           vendor: expVendor.trim(),
           category: expCategory,
           amountUsd: expAmount,
@@ -247,8 +262,9 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
     try {
       const res = await fetch('/api/commerce/journal-entries', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({
+          tenantSlug,
           description: jeDesc.trim(),
           lines: [
             { accountCode: jeDebitCode, debitUsd: jeAmount, creditUsd: 0 },
@@ -421,11 +437,10 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
           <div>
             <p className="text-[11px] text-slate-500">{isAr ? 'صافي الربح' : 'Net Operating Profit'}</p>
             <p
-              className={`text-lg font-bold font-mono-tabular ${
-                netProfitUsd >= 0
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : 'text-red-600 dark:text-red-400'
-              }`}
+              className={`text-lg font-bold font-mono-tabular ${netProfitUsd >= 0
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+                }`}
             >
               {fmt(netProfitUsd)}
             </p>
@@ -477,11 +492,10 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  tab === t.id
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${tab === t.id
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{isAr ? t.ar : t.en}</span>
@@ -492,11 +506,10 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
 
         {statusMsg && (
           <div
-            className={`px-3.5 py-2.5 rounded-lg text-xs border ${
-              statusMsg.type === 'ok'
-                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
-                : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
-            }`}
+            className={`px-3.5 py-2.5 rounded-lg text-xs border ${statusMsg.type === 'ok'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+              }`}
           >
             {statusMsg.text}
           </div>
@@ -643,11 +656,10 @@ export const AccountingSystemHub: React.FC<AccountingSystemHubProps> = ({
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className={`font-semibold ${
-                            inv.status === 'paid'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                          }`}
+                          className={`font-semibold ${inv.status === 'paid'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                            }`}
                         >
                           {inv.status.toUpperCase()}
                         </span>

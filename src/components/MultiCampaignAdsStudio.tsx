@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -8,25 +8,46 @@ import {
   Layers,
   Loader2,
   Megaphone,
+  Save,
   Sparkles,
   Volume2,
 } from 'lucide-react';
 import { BilingualBlock } from './BilingualBlock';
 import { triggerDownload } from '../utils/manualExport';
 import { triggerDataUrlDownload } from '../utils/packageZip';
+import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
+import type { WorkProduction } from './ClientSwitcherBar';
+import type { TenantBrandIdentity } from '../types/enterpriseStudio';
+import type { UiLanguage } from '../i18n/uiStrings';
 import type {
   GeneratedMultiCampaignPlan,
   GeneratedPaidAdsKit,
   PaidAdPlatformId,
 } from '../types/campaignsAndLearning';
 
+function deriveMonogram(nameEn?: string, nameAr?: string): string {
+  const raw = (nameEn || nameAr || '').trim();
+  if (!raw) return 'BR';
+  const latin = raw
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (latin.length >= 2) return latin.slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  if (latin.length === 1) return latin[0].slice(0, 2).toUpperCase();
+  return raw.replace(/\s+/g, '').slice(0, 2);
+}
+
 interface MultiCampaignAdsStudioProps {
-  production: ProductionProfile;
+  production: WorkProduction;
   allProductions: ProductionProfile[];
   multiCampaignPlan: GeneratedMultiCampaignPlan | null;
   adsKit: GeneratedPaidAdsKit | null;
   viewMode: ViewLanguageMode;
+  hideProductionStrip?: boolean;
+  brandIdentity?: TenantBrandIdentity | null;
+  uiLang?: UiLanguage;
   onChangeViewMode: (mode: ViewLanguageMode) => void;
   onUpdateMultiCampaign: (plan: GeneratedMultiCampaignPlan) => void;
   onUpdateAdsKit: (kit: GeneratedPaidAdsKit) => void;
@@ -62,27 +83,55 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   multiCampaignPlan,
   adsKit,
   viewMode,
+  hideProductionStrip = false,
+  brandIdentity = null,
+  uiLang,
   onChangeViewMode,
   onUpdateMultiCampaign,
   onUpdateAdsKit,
   onNotify,
 }) => {
+  const isAr = uiLang ? uiLang === 'ar' : viewMode === 'ar';
   const [activeTab, setActiveTab] = useState<'multi' | 'ads'>('multi');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const clientBrandVisual = useMemo(() => {
+    const palette = brandIdentity ? getBrandPaletteColors(brandIdentity) : null;
+    const primary = palette?.primary || production.themeColor || '#0f766e';
+    const monogram = brandIdentity?.monogram?.trim() || deriveMonogram(production.nameEn, production.nameAr);
+    const logoUrl = brandIdentity?.svgInnerElements
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildBrandLogoSvg(brandIdentity))}`
+      : undefined;
+    return { primary, monogram, logoUrl };
+  }, [brandIdentity, production.themeColor, production.nameEn, production.nameAr]);
+
+  const defaultMarketsString = (
+    production.targetMarkets && production.targetMarkets.length > 0
+      ? production.targetMarkets
+      : ["Sana'a", 'Aden', 'Riyadh', 'Jeddah']
+  ).join(', ');
+
+  const defaultBriefNotes = [
+    production.tone ? `Tone: ${production.tone}` : '',
+    production.notes || '',
+    clientBrandVisual.primary ? `Brand color: ${clientBrandVisual.primary}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   // Multi-Campaign controls
   const [selectedSlugs, setSelectedSlugs] = useState<string[]>(() =>
-    allProductions.map((p) => p.slug)
+    hideProductionStrip ? [production.slug] : allProductions.map((p) => p.slug)
   );
-  const [totalBudgetUsd, setTotalBudgetUsd] = useState<number>(6000);
+  const [totalBudgetUsd, setTotalBudgetUsd] = useState<number>(() =>
+    Math.max(500, (production.defaultBudgetUsd || 1500) * (hideProductionStrip ? 2 : 4))
+  );
   const [durationDays, setDurationDays] = useState<number>(60);
   const [primaryObjective, setPrimaryObjective] = useState<string>(
     'Synchronized B2B lead generation, brand awareness, and cross-platform upselling'
   );
-  const [targetMarkets, setTargetMarkets] = useState<string>(
-    "Sana'a, Aden, Taiz, Mukalla, Riyadh, Jeddah"
-  );
-  const [briefNotes, setBriefNotes] = useState<string>('');
+  const [targetMarkets, setTargetMarkets] = useState<string>(defaultMarketsString);
+  const [briefNotes, setBriefNotes] = useState<string>(defaultBriefNotes);
   const [isGeneratingMulti, setIsGeneratingMulti] = useState<boolean>(false);
 
   // Paid Ads controls
@@ -106,9 +155,25 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
   const [aiVoices, setAiVoices] = useState<Record<string, string>>({});
   const [loadingAssetKey, setLoadingAssetKey] = useState<string | null>(null);
 
+  const clientContextKey = production.auditKey || production.slug;
+  useEffect(() => {
+    setSelectedSlugs(hideProductionStrip ? [production.slug] : allProductions.map((p) => p.slug));
+    setTargetMarkets(defaultMarketsString);
+    setBriefNotes(defaultBriefNotes);
+    setAdsMonthlyBudget(production.defaultBudgetUsd || 1500);
+    setTotalBudgetUsd(Math.max(500, (production.defaultBudgetUsd || 1500) * (hideProductionStrip ? 2 : 4)));
+    setAiImages({});
+    setAiVideos({});
+    setAiVoices({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientContextKey, hideProductionStrip, defaultMarketsString, defaultBriefNotes, production.defaultBudgetUsd]);
+
   const selectedProductionObjects = useMemo(
-    () => allProductions.filter((p) => selectedSlugs.includes(p.slug)),
-    [allProductions, selectedSlugs]
+    () =>
+      hideProductionStrip
+        ? [production]
+        : allProductions.filter((p) => selectedSlugs.includes(p.slug)),
+    [hideProductionStrip, production, allProductions, selectedSlugs]
   );
 
   const handleCopy = async (key: string, text: string) => {
@@ -142,8 +207,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/generate-multi-campaign', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           productions: selectedProductionObjects,
           totalBudgetUsd,
           durationDays,
@@ -178,8 +245,10 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/generate-ads-kit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           productionSlug: production.slug,
           productionNameEn: production.nameEn,
           productionNameAr: production.nameAr,
@@ -211,8 +280,8 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, aspectRatio, quality: 'standard' }),
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
+        body: JSON.stringify({ tenantSlug: production.slug, clientId: production.clientId, prompt, aspectRatio, quality: 'standard' }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'AI image generation failed.');
@@ -298,8 +367,13 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
         '',
       ]),
     ];
+    const safeSlug = (production.nameEn || production.slug)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 42);
     triggerDownload(
-      `eemp-multi-campaign-program.md`,
+      `${safeSlug || 'client'}-multi-campaign-program.md`,
       lines.join('\n'),
       'text/markdown;charset=utf-8'
     );
@@ -353,37 +427,80 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
       {/* Header */}
       <div className="p-6 border-b border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-          <div className="space-y-1">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Multi-Campaigns &amp; Paid Ads Studio
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Orchestrate synchronized multi-platform marketing campaigns and generate A/B paid ads with on-demand AI images, 6s promo videos, and bilingual voiceovers.
-            </p>
+          <div className="flex items-start gap-3">
+            {clientBrandVisual.logoUrl ? (
+              <img
+                src={clientBrandVisual.logoUrl}
+                alt={production.nameEn}
+                className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : (
+              <span
+                className="w-10 h-10 rounded-lg text-white font-mono-tabular text-xs font-bold inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: clientBrandVisual.primary }}
+              >
+                {clientBrandVisual.monogram}
+              </span>
+            )}
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                Multi-Campaigns &amp; Paid Ads Studio — {production.nameEn}
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Orchestrate synchronized multi-platform marketing campaigns and generate A/B paid ads with on-demand AI images, 6s promo videos, and bilingual voiceovers.
+              </p>
+            </div>
           </div>
 
-          {/* Language Mode Switch */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start shrink-0">
-            {(
-              [
-                { id: 'bilingual', label: 'AR + EN' },
-                { id: 'ar', label: 'العربية' },
-                { id: 'en', label: 'English' },
-              ] as const
-            ).map((opt) => (
+          <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
+            {(multiCampaignPlan || adsKit) && (
               <button
-                key={opt.id}
                 type="button"
-                onClick={() => onChangeViewMode(opt.id)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  viewMode === opt.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
+                onClick={() => {
+                  if (activeTab === 'multi' && multiCampaignPlan) {
+                    onUpdateMultiCampaign(multiCampaignPlan);
+                  } else if (adsKit) {
+                    onUpdateAdsKit(adsKit);
+                  } else if (multiCampaignPlan) {
+                    onUpdateMultiCampaign(multiCampaignPlan);
+                  }
+                  onNotify(
+                    'success',
+                    isAr
+                      ? `تم حفظ مخرجات الحملات والإعلانات للعميل ${production.nameAr}.`
+                      : `Campaigns & ads saved to client ${production.nameEn}.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
               >
-                {opt.label}
+                <Save className="w-3.5 h-3.5" />
+                <span>{isAr ? 'حفظ للعميل' : 'Save to Client'}</span>
               </button>
-            ))}
+            )}
+
+            {/* Language Mode Switch */}
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              {(
+                [
+                  { id: 'bilingual', label: 'AR + EN' },
+                  { id: 'ar', label: 'العربية' },
+                  { id: 'en', label: 'English' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeViewMode(opt.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === opt.id
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -428,49 +545,51 @@ export const MultiCampaignAdsStudio: React.FC<MultiCampaignAdsStudioProps> = ({
         <div className="p-6 space-y-6">
           {/* Configuration Form */}
           <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  1. Select Live Productions to Coordinate ({selectedSlugs.length} of {allProductions.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSelectedSlugs(
-                      selectedSlugs.length === allProductions.length
-                        ? [production.slug]
-                        : allProductions.map((p) => p.slug)
-                    )
-                  }
-                  className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline"
-                >
-                  {selectedSlugs.length === allProductions.length ? 'Only Active Platform' : 'Select All'}
-                </button>
+            {!hideProductionStrip && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    1. Select Live Productions to Coordinate ({selectedSlugs.length} of {allProductions.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedSlugs(
+                        selectedSlugs.length === allProductions.length
+                          ? [production.slug]
+                          : allProductions.map((p) => p.slug)
+                      )
+                    }
+                    className="text-xs font-medium text-teal-700 dark:text-teal-300 hover:underline"
+                  >
+                    {selectedSlugs.length === allProductions.length ? 'Only Active Platform' : 'Select All'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {allProductions.map((prod) => {
+                    const checked = selectedSlugs.includes(prod.slug);
+                    return (
+                      <label
+                        key={prod.slug}
+                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-teal-50/80 dark:bg-teal-950/50 border-teal-300 dark:border-teal-800 text-teal-950 dark:text-teal-100 font-medium'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleProductionSlug(prod.slug)}
+                          className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                        />
+                        <span className="truncate">{prod.nameEn}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {allProductions.map((prod) => {
-                  const checked = selectedSlugs.includes(prod.slug);
-                  return (
-                    <label
-                      key={prod.slug}
-                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
-                        checked
-                          ? 'bg-teal-50/80 dark:bg-teal-950/50 border-teal-300 dark:border-teal-800 text-teal-950 dark:text-teal-100 font-medium'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleProductionSlug(prod.slug)}
-                        className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
-                      />
-                      <span className="truncate">{prod.nameEn}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="space-y-1">

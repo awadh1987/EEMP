@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import type { ClientInvoiceRecord, PortalClientAccount, TenantBrandIdentity } from '../types/enterpriseStudio';
+import { buildBrandBoardZipAssets, type BrandBoardThemeId } from './brandBoardExport';
 
 function escHtml(raw: string): string {
   return String(raw ?? '')
@@ -524,14 +525,36 @@ export function triggerTextDownload(filename: string, content: string, mimeType 
   URL.revokeObjectURL(url);
 }
 
-export async function downloadFullBrandKitZip(brand: TenantBrandIdentity): Promise<void> {
+export async function downloadFullBrandKitZip(
+  brand: TenantBrandIdentity,
+  opts?: { themeId?: BrandBoardThemeId; isAr?: boolean; marketsLabel?: string }
+): Promise<void> {
   const zip = new JSZip();
-  const slug = brand.tenantSlug || 'brand';
+  const slug =
+    (brand.tenantNameEn || brand.tenantSlug || 'brand')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 42) || 'brand';
 
   zip.file('logos/logo-primary.svg', buildBrandLogoSvg(brand, 'primary'));
   zip.file('logos/logo-dark-surface.svg', buildBrandLogoSvg(brand, 'dark'));
   zip.file('logos/logo-monochrome.svg', buildBrandLogoSvg(brand, 'monochrome'));
   zip.file('logos/logo-mark-square.svg', buildBrandLogoSvg(brand, 'mark'));
+
+  try {
+    const boardAssets = buildBrandBoardZipAssets(
+      brand,
+      opts?.themeId || 'editorial',
+      Boolean(opts?.isAr),
+      opts?.marketsLabel
+    );
+    zip.file('boards/01-brand-board-cover.png', boardAssets.coverPngBase64, { base64: true });
+    zip.file('boards/02-brand-board-system.png', boardAssets.systemPngBase64, { base64: true });
+    zip.file('logos/logo-monogram-transparent-1024.png', boardAssets.monogramPngBase64, { base64: true });
+  } catch {
+    // non-fatal if browser canvas is unavailable
+  }
 
   zip.file('tokens/brand-tokens.css', buildBrandDesignTokensCss(brand));
   zip.file(

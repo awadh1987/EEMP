@@ -60,14 +60,29 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
 }) => {
   const [configOpen, setConfigOpen] = useState(!compact);
 
-  const safeHref = /^https?:\/\//i.test(production.url) ? production.url : '#';
+  const rawUrl = (production.url || '').trim();
+  const hasUrl = Boolean(rawUrl);
+  const safeHref = /^https?:\/\//i.test(rawUrl) ? rawUrl : hasUrl ? `https://${rawUrl}` : '#';
   const hostname = (() => {
+    if (!hasUrl) return '';
     try {
-      return new URL(production.url).hostname;
+      return new URL(safeHref).hostname;
     } catch {
-      return production.url;
+      return rawUrl;
     }
   })();
+
+  const sectorEn = (production.sectorEn || '').trim();
+  const sectorAr = (production.sectorAr || '').trim();
+  const sameSector = Boolean(sectorEn && sectorAr && sectorEn.toLowerCase() === sectorAr.toLowerCase());
+
+  const nameEn = (production.nameEn || '').trim();
+  const nameAr = (production.nameAr || '').trim();
+  const sameName = Boolean(nameEn && nameAr && nameEn.toLowerCase() === nameAr.toLowerCase());
+
+  const summaryEn = (production.summaryEn || '').trim();
+  const summaryAr = (production.summaryAr || '').trim();
+  const sameSummary = Boolean(summaryEn && summaryAr && summaryEn === summaryAr);
 
   return (
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl no-print">
@@ -76,39 +91,64 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>{production.sectorEn}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-arabic">{production.sectorAr}</span>
-              <span aria-hidden="true">·</span>
-              <a
-                href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 hover:text-teal-800 font-mono-tabular underline-offset-2 hover:underline"
-              >
-                <span>{hostname}</span>
-                <ExternalLink className="w-3 h-3 shrink-0" />
-              </a>
+              {sectorEn && <span dir="auto">{sectorEn}</span>}
+              {sectorAr && !sameSector && (
+                <>
+                  {sectorEn && <span aria-hidden="true">·</span>}
+                  <span dir="rtl" className="font-arabic">
+                    {sectorAr}
+                  </span>
+                </>
+              )}
+              {hasUrl && (
+                <>
+                  {(sectorEn || sectorAr) && <span aria-hidden="true">·</span>}
+                  <a
+                    href={safeHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 hover:text-teal-800 font-mono-tabular underline-offset-2 hover:underline"
+                  >
+                    <span>{hostname}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                </>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-3">
-              {viewMode !== 'ar' && (
-                <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight text-balance">
-                  {production.nameEn}
-                </h1>
-              )}
-              {viewMode === 'bilingual' && (
-                <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
-                  /
-                </span>
-              )}
-              {viewMode !== 'en' && (
-                <h2
-                  dir="rtl"
-                  className="font-arabic text-lg sm:text-xl font-semibold text-slate-800 dark:text-slate-200"
+              {sameName ? (
+                <h1
+                  dir="auto"
+                  className="text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight text-balance"
                 >
-                  {production.nameAr}
-                </h2>
+                  {nameEn}
+                </h1>
+              ) : (
+                <>
+                  {viewMode !== 'ar' && nameEn && (
+                    <h1
+                      dir="ltr"
+                      className="text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight text-balance"
+                    >
+                      {nameEn}
+                    </h1>
+                  )}
+                  {viewMode === 'bilingual' && nameEn && nameAr && (
+                    <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
+                      /
+                    </span>
+                  )}
+                  {viewMode !== 'en' && nameAr && (
+                    <h2
+                      dir="rtl"
+                      className="font-arabic text-lg sm:text-xl font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      {nameAr}
+                    </h2>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -142,23 +182,33 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
         {/* Product Summary */}
         <div
           className={
-            viewMode === 'bilingual'
+            viewMode === 'bilingual' && !sameSummary
               ? 'grid grid-cols-1 lg:grid-cols-2 gap-4 lg:gap-6 pt-1'
               : 'pt-1'
           }
         >
-          {viewMode !== 'ar' && (
-            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{production.summaryEn}</p>
-          )}
-          {viewMode !== 'en' && (
-            <p
-              dir="rtl"
-              className={`font-arabic text-sm text-slate-600 dark:text-slate-400 leading-relaxed ${
-                viewMode === 'bilingual' ? 'lg:border-s lg:border-slate-200 dark:lg:border-slate-800 lg:ps-6' : ''
-              }`}
-            >
-              {production.summaryAr}
+          {sameSummary ? (
+            <p dir="auto" className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              {summaryEn}
             </p>
+          ) : (
+            <>
+              {viewMode !== 'ar' && summaryEn && (
+                <p dir="ltr" className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {summaryEn}
+                </p>
+              )}
+              {viewMode !== 'en' && summaryAr && (
+                <p
+                  dir="rtl"
+                  className={`font-arabic text-sm text-slate-600 dark:text-slate-400 leading-relaxed ${
+                    viewMode === 'bilingual' ? 'lg:border-s lg:border-slate-200 dark:lg:border-slate-800 lg:ps-6' : ''
+                  }`}
+                >
+                  {summaryAr}
+                </p>
+              )}
+            </>
           )}
         </div>
 
@@ -214,8 +264,18 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
           ) : (
             <div className="flex items-center gap-2 text-slate-500">
               <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>
-                Run a live inspection or generate a plan to automatically audit {hostname}.
+              <span dir="auto">
+                {hostname ? (
+                  <>
+                    Run a live inspection or generate a plan to automatically audit{' '}
+                    <span dir="ltr" className="font-mono-tabular">
+                      {hostname}
+                    </span>
+                    .
+                  </>
+                ) : (
+                  'Run a live inspection or generate a plan to audit the client site.'
+                )}
               </span>
             </div>
           )}
@@ -229,9 +289,11 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
             <div className="space-y-1.5">
               <label
                 htmlFor="campaign-goal"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Campaign Goal · هدف الحملة
+                <span dir="ltr">Campaign Goal</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span dir="rtl" className="font-arabic">هدف الحملة</span>
               </label>
               <select
                 id="campaign-goal"
@@ -250,9 +312,11 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
             <div className="space-y-1.5">
               <label
                 htmlFor="monthly-budget"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Monthly Budget (USD) · الميزانية الشهرية
+                <span dir="ltr">Monthly Budget (USD)</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span dir="rtl" className="font-arabic">الميزانية الشهرية</span>
               </label>
               <input
                 id="monthly-budget"
@@ -269,9 +333,11 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
             <div className="space-y-1.5">
               <label
                 htmlFor="plan-horizon"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Horizon (Days) · المدة الزمنية
+                <span dir="ltr">Horizon (Days)</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span dir="rtl" className="font-arabic">المدة الزمنية</span>
               </label>
               <select
                 id="plan-horizon"
@@ -289,9 +355,11 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
             <div className="space-y-1.5">
               <label
                 htmlFor="target-markets"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Target Markets · الأسواق المستهدفة
+                <span dir="ltr">Target Markets</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span dir="rtl" className="font-arabic">الأسواق المستهدفة</span>
               </label>
               <input
                 id="target-markets"
@@ -308,9 +376,11 @@ export const CampaignBriefPanel: React.FC<CampaignBriefPanelProps> = ({
             <div className="flex-1 space-y-1.5">
               <label
                 htmlFor="strategist-context"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                className="flex flex-wrap items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                Additional Offer, Pricing or Focus Notes (Optional) · ملاحظات إضافية أو عروض خاصة
+                <span dir="ltr">Additional Offer, Pricing or Focus Notes (Optional)</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span dir="rtl" className="font-arabic">ملاحظات إضافية أو عروض خاصة</span>
               </label>
               <input
                 id="strategist-context"

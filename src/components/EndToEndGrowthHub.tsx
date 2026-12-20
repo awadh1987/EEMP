@@ -8,6 +8,7 @@ import {
   Mail,
   MessageCircle,
   Plus,
+  Save,
   Search,
   Sparkles,
   Trash2,
@@ -15,19 +16,39 @@ import {
 } from 'lucide-react';
 import { BilingualBlock } from './BilingualBlock';
 import { buildLandingPageHtml, buildLeadsCsv, triggerDownload } from '../utils/manualExport';
+import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
 import type { ProductionProfile, ViewLanguageMode } from '../types/marketing';
+import type { WorkProduction } from './ClientSwitcherBar';
+import type { TenantBrandIdentity } from '../types/enterpriseStudio';
+import type { UiLanguage } from '../i18n/uiStrings';
 import type {
   GeneratedFunnelKit,
   LeadStage,
   MarketingLead,
 } from '../types/endToEnd';
 
+function deriveMonogram(nameEn?: string, nameAr?: string): string {
+  const raw = (nameEn || nameAr || '').trim();
+  if (!raw) return 'BR';
+  const latin = raw
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (latin.length >= 2) return latin.slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  if (latin.length === 1) return latin[0].slice(0, 2).toUpperCase();
+  return raw.replace(/\s+/g, '').slice(0, 2);
+}
+
 interface EndToEndGrowthHubProps {
-  production: ProductionProfile;
+  production: WorkProduction;
   allProductions: ProductionProfile[];
   funnelKit: GeneratedFunnelKit | null;
   leads: MarketingLead[];
   viewMode: ViewLanguageMode;
+  hideProductionStrip?: boolean;
+  brandIdentity?: TenantBrandIdentity | null;
+  uiLang?: UiLanguage;
   onUpdateFunnelKit: (kit: GeneratedFunnelKit) => void;
   onSaveLeads: (leads: MarketingLead[]) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -50,10 +71,14 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
   funnelKit,
   leads,
   viewMode,
+  hideProductionStrip = false,
+  brandIdentity = null,
+  uiLang,
   onUpdateFunnelKit,
   onSaveLeads,
   onNotify,
 }) => {
+  const isAr = uiLang ? uiLang === 'ar' : viewMode === 'ar';
   const [hubTab, setHubTab] = useState<'funnel' | 'crm'>('funnel');
   const [campaignOffer, setCampaignOffer] = useState(
     'Free 15-minute live Arabic/English demo + assisted onboarding'
@@ -61,22 +86,37 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
   const [isGeneratingFunnel, setIsGeneratingFunnel] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const clientBrandVisual = useMemo(() => {
+    const palette = brandIdentity ? getBrandPaletteColors(brandIdentity) : null;
+    const primary = palette?.primary || production.themeColor || '#0f766e';
+    const monogram = brandIdentity?.monogram?.trim() || deriveMonogram(production.nameEn, production.nameAr);
+    const logoUrl = brandIdentity?.svgInnerElements
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildBrandLogoSvg(brandIdentity))}`
+      : undefined;
+    return { primary, monogram, logoUrl };
+  }, [brandIdentity, production.themeColor, production.nameEn, production.nameAr]);
+
   // CRM State
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStage, setFilterStage] = useState<string>('all');
-  const [filterProd, setFilterProd] = useState<string>('all');
+  const [filterProd, setFilterProd] = useState<string>(hideProductionStrip ? production.slug : 'all');
   const [leadName, setLeadName] = useState('');
   const [leadCompany, setLeadCompany] = useState('');
-  const [leadCity, setLeadCity] = useState("Sana'a");
+  const [leadCity, setLeadCity] = useState(production.targetMarkets?.[0] || "Sana'a");
   const [leadWhatsapp, setLeadWhatsapp] = useState('');
   const [leadChannel, setLeadChannel] = useState('WhatsApp');
   const [leadDealUsd, setLeadDealUsd] = useState('500');
   const [leadProdSlug, setLeadProdSlug] = useState(production.slug);
   const [leadNotes, setLeadNotes] = useState('');
 
+  const clientContextKey = production.auditKey || production.slug;
   React.useEffect(() => {
     setLeadProdSlug(production.slug);
-  }, [production.slug]);
+    setFilterProd(hideProductionStrip ? production.slug : 'all');
+    if (production.targetMarkets?.[0]) {
+      setLeadCity(production.targetMarkets[0]);
+    }
+  }, [clientContextKey, production.slug, hideProductionStrip, production.targetMarkets]);
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -91,16 +131,28 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
   const handleGenerateFunnelKit = async () => {
     setIsGeneratingFunnel(true);
     try {
+      const enrichedSummary = [
+        production.summaryEn,
+        production.tone ? `Tone: ${production.tone}` : '',
+        production.notes ? `Notes: ${production.notes}` : '',
+        clientBrandVisual.primary ? `Brand primary color: ${clientBrandVisual.primary}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 1200);
+
       const res = await fetch('/api/generate-funnel-kit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           productionSlug: production.slug,
           productionNameEn: production.nameEn,
           productionNameAr: production.nameAr,
           productionUrl: production.url,
           sectorEn: production.sectorEn,
-          summaryEn: production.summaryEn,
+          summaryEn: enrichedSummary,
           targetMarkets: production.targetMarkets,
           campaignOffer,
         }),
@@ -199,20 +251,55 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
       {/* Header & Lifecycle Mode Switch */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              End-to-End Conversion &amp; Lifecycle Operations ·{' '}
-              <span className="font-arabic">صفحات الهبوط والتسلسل التلقائي وإدارة العملاء</span>
+          <div className="flex items-start gap-3">
+            {clientBrandVisual.logoUrl ? (
+              <img
+                src={clientBrandVisual.logoUrl}
+                alt={production.nameEn}
+                className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : (
+              <span
+                className="w-10 h-10 rounded-lg text-white font-mono-tabular text-xs font-bold inline-flex items-center justify-center shrink-0"
+                style={{ backgroundColor: clientBrandVisual.primary }}
+              >
+                {clientBrandVisual.monogram}
+              </span>
+            )}
+            <div className="space-y-1">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                End-to-End Conversion &amp; Lifecycle Operations ·{' '}
+                <span className="font-arabic">صفحات الهبوط والتسلسل التلقائي وإدارة العملاء</span>
+              </div>
+              <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+                Funnels, Drip Automation &amp; Lead CRM — {production.nameEn}
+              </h1>
             </div>
-            <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
-              Funnels, Drip Automation &amp; Lead CRM — {production.nameEn}
-            </h1>
           </div>
 
-          <div
-            role="tablist"
-            className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0"
-          >
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {funnelKit && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateFunnelKit(funnelKit);
+                  onNotify(
+                    'success',
+                    isAr
+                      ? `تم حفظ مسار المبيعات للعميل ${production.nameAr}.`
+                      : `Funnel kit saved to client ${production.nameEn}.`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isAr ? 'حفظ للعميل' : 'Save to Client'}</span>
+              </button>
+            )}
+            <div
+              role="tablist"
+              className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0"
+            >
             <button
               type="button"
               role="tab"
@@ -240,6 +327,7 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
               <span>Lead &amp; Deal CRM</span>
               <span className="font-mono-tabular opacity-75">({leads.length})</span>
             </button>
+            </div>
           </div>
         </div>
       </section>
@@ -349,7 +437,34 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
                 </div>
 
                 {/* Hero Copy Preview */}
-                <div className="p-5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
+                <div
+                  className="p-5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3"
+                  style={{ borderTopWidth: 3, borderTopColor: clientBrandVisual.primary }}
+                >
+                  <div className="flex items-center gap-2 pb-1">
+                    {clientBrandVisual.logoUrl ? (
+                      <img
+                        src={clientBrandVisual.logoUrl}
+                        alt={production.nameEn}
+                        className="w-6 h-6 rounded object-cover shrink-0"
+                      />
+                    ) : (
+                      <span
+                        className="w-6 h-6 rounded text-white font-mono-tabular text-[10px] font-bold inline-flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: clientBrandVisual.primary }}
+                      >
+                        {clientBrandVisual.monogram}
+                      </span>
+                    )}
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      {production.nameEn}
+                    </span>
+                    {production.url && (
+                      <span className="text-[11px] font-mono-tabular text-slate-400">
+                        · {production.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+                      </span>
+                    )}
+                  </div>
                   <BilingualBlock
                     text={funnelKit.landingPage.heroEyebrow}
                     viewMode={viewMode}
@@ -520,13 +635,18 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
               {leads.length > 0 && (
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    const safeSlug = (production.nameEn || production.slug)
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/g, '-')
+                      .replace(/^-|-$/g, '')
+                      .slice(0, 42);
                     triggerDownload(
-                      `eemp-crm-leads-${new Date().toISOString().slice(0, 10)}.csv`,
+                      `${safeSlug || 'client'}-crm-leads-${new Date().toISOString().slice(0, 10)}.csv`,
                       buildLeadsCsv(leads),
                       'text/csv;charset=utf-8'
-                    )
-                  }
+                    );
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -565,17 +685,19 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
                 placeholder="City (Sana'a, Aden, Riyadh...)"
                 className="px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
               />
-              <select
-                value={leadProdSlug}
-                onChange={(e) => setLeadProdSlug(e.target.value)}
-                className="px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-              >
-                {allProductions.map((p) => (
-                  <option key={p.slug} value={p.slug}>
-                    {p.nameEn}
-                  </option>
-                ))}
-              </select>
+              {!hideProductionStrip && (
+                <select
+                  value={leadProdSlug}
+                  onChange={(e) => setLeadProdSlug(e.target.value)}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                >
+                  {allProductions.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {p.nameEn}
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 value={leadChannel}
                 onChange={(e) => setLeadChannel(e.target.value)}
@@ -626,18 +748,20 @@ export const EndToEndGrowthHub: React.FC<EndToEndGrowthHubProps> = ({
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                 />
               </div>
-              <select
-                value={filterProd}
-                onChange={(e) => setFilterProd(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300"
-              >
-                <option value="all">All Productions</option>
-                {allProductions.map((p) => (
-                  <option key={p.slug} value={p.slug}>
-                    {p.nameEn}
-                  </option>
-                ))}
-              </select>
+              {!hideProductionStrip && (
+                <select
+                  value={filterProd}
+                  onChange={(e) => setFilterProd(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300"
+                >
+                  <option value="all">All Productions</option>
+                  {allProductions.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {p.nameEn}
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 value={filterStage}
                 onChange={(e) => setFilterStage(e.target.value)}

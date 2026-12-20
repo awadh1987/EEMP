@@ -149,7 +149,7 @@ export function loadLocalCustomProductions(): ProductionProfile[] {
 }
 
 export function saveLocalCustomProduction(
-  prod: Omit<ProductionProfile, 'isCustom' | 'recordId' | 'firestoreId'>
+  prod: Omit<ProductionProfile, 'isCustom' | 'recordId'>
 ): ProductionProfile {
   const created: ProductionProfile = { ...prod, isCustom: true };
   const existing = loadLocalCustomProductions();

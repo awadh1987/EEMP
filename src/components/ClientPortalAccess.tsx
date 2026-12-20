@@ -41,6 +41,61 @@ import { isSafeImageDataUrl, processUploadedImageFile } from '../utils/imageUplo
 import { EempBrandMark } from './EempBrandMark';
 import { CommsChatPanel, NotificationBell, ShareMenu } from './CommsKit';
 
+interface ApprovedDeliverable {
+  id: string;
+  kind: string;
+  title: string;
+  approvedAt: string | null;
+  payload?: { titleEn?: string; titleAr?: string; audit?: { pageTitle?: string; httpStatus?: number | null } } | null;
+}
+
+/** Approved, client_id-scoped studio deliverables (audits / plans / brand kits ...) - server derives the client from the session. */
+const ApprovedStudioDeliverables: React.FC<{ tenantSlug: string; token: string; isAr: boolean }> = ({ tenantSlug, token, isAr }) => {
+  const [items, setItems] = useState<ApprovedDeliverable[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/client-portal/deliverables?tenantSlug=${encodeURIComponent(tenantSlug)}`, {
+      headers: { Authorization: `Bearer ${token}`, 'X-Tenant-Slug': tenantSlug, 'X-Tenant-Auth-Slug': tenantSlug },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d && Array.isArray(d.deliverables)) setItems(d.deliverables);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantSlug, token]);
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3 mt-6">
+      <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+        {isAr ? 'مخرجات معتمدة من الوكالة لحسابك' : 'Agency-approved deliverables for your account'}
+      </h2>
+      {items.length === 0 ? (
+        <p className="text-xs text-slate-500">
+          {isAr ? 'لا توجد مخرجات معتمدة بعد.' : 'No approved deliverables yet.'}
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {items.map((d) => (
+            <div key={d.id} className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs">
+              <div className="min-w-0">
+                <div dir="auto" className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {d.title || d.payload?.titleEn || d.kind}
+                </div>
+                <div className="text-[11px] text-slate-500 uppercase">{d.kind}</div>
+              </div>
+              <span className="text-[11px] text-slate-500 shrink-0">
+                {d.approvedAt ? new Date(d.approvedAt).toLocaleDateString() : ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 // Capture deep links (?tab=rfp&thread=..) before the app rewrites the URL to /client/portal.
 const PORTAL_DEEPLINK_KEY = 'eemp_portal_deeplink';
 if (typeof window !== 'undefined') {
@@ -783,7 +838,7 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
   };
 
   const handleAdminAssistedReset = async () => {
-    // Email reset links were Firebase-only. Portal accounts now reset via the security question above,
+    // Portal accounts reset via the security question above,
     // or a workspace admin / platform operator rotates the password (scripts/auth_bootstrap.py).
     setAuthError(null);
     setAuthInfo(
@@ -1831,6 +1886,10 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {profileTab === 'deliverables' && isPortalClientOnly && clientToken && (
+          <ApprovedStudioDeliverables tenantSlug={clientUser.tenantSlug} token={clientToken} isAr={isAr} />
         )}
 
         {/* CLIENT SELF-SERVICE INVOICES & RECEIPTS TAB */}

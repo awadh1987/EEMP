@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Copy,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { UiLanguage } from '../i18n/uiStrings';
 import type { ProductionProfile } from '../types/marketing';
+import type { WorkProduction } from './ClientSwitcherBar';
 import type { BrandedFeedbackState } from '../types/platformOps';
 import type { AiTemplateGeneratorType, AiTemplateItem } from '../types/opsSuite';
 import { useActionGuard } from '../hooks/useActionGuard';
@@ -23,8 +24,11 @@ import { useActionGuard } from '../hooks/useActionGuard';
 interface AiTemplatesHubProps {
   templates: AiTemplateItem[];
   productions: ProductionProfile[];
-  selectedProduction: ProductionProfile;
+  selectedProduction: WorkProduction;
   uiLang: UiLanguage;
+  /** Hides the inner scope/tenant dropdown so the top Active Client switcher is the single source of truth. */
+  hideProductionStrip?: boolean;
+  onSaveClientTemplate?: (title: string, payload: unknown, slot: string) => void;
   onLaunchTemplate: (template: AiTemplateItem) => void;
   onRefresh: () => Promise<void>;
   onFeedback: (state: BrandedFeedbackState | null) => void;
@@ -51,6 +55,8 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
   productions,
   selectedProduction,
   uiLang,
+  hideProductionStrip = false,
+  onSaveClientTemplate,
   onLaunchTemplate,
   onRefresh,
   onFeedback,
@@ -73,8 +79,15 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
   const [newDescEn, setNewDescEn] = useState('');
   const [newPromptEn, setNewPromptEn] = useState('');
   const [newPromptAr, setNewPromptAr] = useState('');
-  const [newBudget, setNewBudget] = useState<number>(2000);
-  const [newTags, setNewTags] = useState('Custom, Tenant, Bilingual');
+  const [newBudget, setNewBudget] = useState<number>(selectedProduction.defaultBudgetUsd || 2000);
+  const [newTags, setNewTags] = useState('Custom, Client, Bilingual');
+
+  const clientContextKey = selectedProduction.auditKey || selectedProduction.slug;
+  useEffect(() => {
+    setNewScope(selectedProduction.slug);
+    setNewSector(selectedProduction.sectorEn || 'B2B Growth');
+    setNewBudget(selectedProduction.defaultBudgetUsd || 2000);
+  }, [clientContextKey, selectedProduction.slug, selectedProduction.sectorEn, selectedProduction.defaultBudgetUsd]);
 
   const countsByGen = useMemo(() => {
     const map: Record<string, number> = { all: templates.length };
@@ -116,7 +129,9 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
         titleEn: `Tailoring Template for ${selectedProduction.nameEn}`,
         titleAr: `جاري تخصيص القالب لـ ${selectedProduction.nameAr}`,
         detailEn: 'Adapting bilingual prompt, industry terminology, and positioning via Gemini...',
-        detailAr: 'جاري مواءمة النص والمصطلحات والتموضع التسويقي للمنشأة عبر الذكاء الاصطناعي...',
+        detailAr: hideProductionStrip
+          ? 'جاري مواءمة النص والمصطلحات والتموضع التسويقي للعميل عبر الذكاء الاصطناعي...'
+          : 'جاري مواءمة النص والمصطلحات والتموضع التسويقي للمنشأة عبر الذكاء الاصطناعي...',
       });
       try {
         const res = await fetch(`/api/ops/templates/${tpl.id}/ai-adapt`, {
@@ -131,12 +146,21 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'AI adaptation failed.');
+        if (onSaveClientTemplate && selectedProduction.clientId) {
+          onSaveClientTemplate(
+            `AI Template · ${data.template?.titleEn || tpl.titleEn}`,
+            data.template || tpl,
+            `template_${data.template?.id || tpl.id}`
+          );
+        }
         await onRefresh();
         setScope('active_tenant');
         onNotify(
           'success',
           isAr
-            ? `تم إنشاء نسخة مخصصة بالذكاء الاصطناعي من القالب لمنشأة ${selectedProduction.nameAr}.`
+            ? hideProductionStrip
+              ? `تم إنشاء نسخة مخصصة بالذكاء الاصطناعي من القالب للعميل ${selectedProduction.nameAr}.`
+              : `تم إنشاء نسخة مخصصة بالذكاء الاصطناعي من القالب لمنشأة ${selectedProduction.nameAr}.`
             : `AI-tailored template saved for ${selectedProduction.nameEn}.`
         );
       } catch (err) {
@@ -155,32 +179,40 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
     }
     await runGuarded('tpl_create', async () => {
       try {
+        const payload = {
+          tenantSlug: hideProductionStrip ? selectedProduction.slug : newScope,
+          generatorType: newGen,
+          sector: newSector.trim() || 'Custom',
+          titleEn: newTitleEn.trim(),
+          titleAr: newTitleAr.trim() || newTitleEn.trim(),
+          descriptionEn: newDescEn.trim() || newTitleEn.trim(),
+          descriptionAr: newDescEn.trim() || newTitleAr.trim() || newTitleEn.trim(),
+          promptPresetEn: newPromptEn.trim(),
+          promptPresetAr: newPromptAr.trim() || newPromptEn.trim(),
+          config: {
+            budgetUsd: Math.max(100, Number(newBudget) || 1500),
+            timeframeDays: 90,
+          },
+          tags: newTags
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          isFeatured: true,
+        };
         const res = await fetch('/api/ops/templates', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tenantSlug: newScope,
-            generatorType: newGen,
-            sector: newSector.trim() || 'Custom',
-            titleEn: newTitleEn.trim(),
-            titleAr: newTitleAr.trim() || newTitleEn.trim(),
-            descriptionEn: newDescEn.trim() || newTitleEn.trim(),
-            descriptionAr: newDescEn.trim() || newTitleAr.trim() || newTitleEn.trim(),
-            promptPresetEn: newPromptEn.trim(),
-            promptPresetAr: newPromptAr.trim() || newPromptEn.trim(),
-            config: {
-              budgetUsd: Math.max(100, Number(newBudget) || 1500),
-              timeframeDays: 90,
-            },
-            tags: newTags
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean),
-            isFeatured: true,
-          }),
+          body: JSON.stringify(payload),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to save template.');
+        if (onSaveClientTemplate && selectedProduction.clientId) {
+          onSaveClientTemplate(
+            `Custom Template · ${payload.titleEn}`,
+            data.template || payload,
+            `template_${data.template?.id || Date.now()}`
+          );
+        }
         setNewTitleEn('');
         setNewTitleAr('');
         setNewDescEn('');
@@ -188,7 +220,16 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
         setNewPromptAr('');
         setShowComposer(false);
         await onRefresh();
-        onNotify('success', isAr ? 'تم حفظ القالب الذكي الجديد بنجاح.' : 'Custom AI template saved.');
+        onNotify(
+          'success',
+          isAr
+            ? hideProductionStrip
+              ? `تم حفظ القالب للعميل ${selectedProduction.nameAr} بنجاح.`
+              : 'تم حفظ القالب الذكي الجديد بنجاح.'
+            : hideProductionStrip
+            ? `Custom AI template saved to client ${selectedProduction.nameEn}.`
+            : 'Custom AI template saved.'
+        );
       } catch (err) {
         onNotify('error', err instanceof Error ? err.message : 'Unable to save template.');
       }
@@ -224,7 +265,13 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              {isAr ? 'مكتبة قوالب الذكاء الاصطناعي الجاهزة لـ EEMP والمنشآت' : 'Curated & Per-Tenant AI Generator Templates'}
+              {isAr
+                ? hideProductionStrip
+                  ? `مكتبة قوالب الذكاء الاصطناعي · ${selectedProduction.nameAr}`
+                  : 'مكتبة قوالب الذكاء الاصطناعي الجاهزة والمنشآت'
+                : hideProductionStrip
+                ? `Curated & Client AI Generator Templates · ${selectedProduction.nameEn}`
+                : 'Curated & Per-Tenant AI Generator Templates'}
               <span className="mx-1.5" aria-hidden="true">·</span>
               <span className="font-mono-tabular">
                 {templates.length} {isAr ? 'قالب جاهز' : 'ready templates'}
@@ -235,7 +282,11 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {isAr
-                ? 'ابدأ بنقرة واحدة من قوالب احترافية ثنائية اللغة لمولد الهوية، خطط التسويق، حزم الميديا، الجرافيك، الإعلانات، والعروض والعقود — أو خصّص أي قالب للمنشأة النشطة بالذكاء الاصطناعي.'
+                ? hideProductionStrip
+                  ? 'ابدأ بنقرة واحدة من قوالب احترافية ثنائية اللغة لمولد الهوية، خطط التسويق، حزم الميديا، الجرافيك، الإعلانات، والعروض والعقود — أو خصّص أي قالب للعميل النشط بالذكاء الاصطناعي.'
+                  : 'ابدأ بنقرة واحدة من قوالب احترافية ثنائية اللغة لمولد الهوية، خطط التسويق، حزم الميديا، الجرافيك، الإعلانات، والعروض والعقود — أو خصّص أي قالب للمنشأة النشطة بالذكاء الاصطناعي.'
+                : hideProductionStrip
+                ? 'Launch any generator in one click with battle-tested bilingual presets for Brand Identity, Marketing Plans, Media Packages, Graphics, Paid Ads, and Proposals — or AI-tailor any template for the active client.'
                 : 'Launch any generator in one click with battle-tested bilingual presets for Brand Identity, Marketing Plans, Media Packages, Graphics, Paid Ads, and Proposals — or AI-tailor any template for the active tenant.'}
             </p>
           </div>
@@ -257,19 +308,27 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
             className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs"
           >
             <div className="md:col-span-3">
-              <label className="block text-slate-500 mb-1">{isAr ? 'النطاق' : 'Scope'}</label>
-              <select
-                value={newScope}
-                onChange={(e) => setNewScope(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="_platform">{isAr ? 'منصة EEMP (عام لجميع المنشآت)' : 'EEMP Global (All Tenants)'}</option>
-                {productions.map((p) => (
-                  <option key={p.slug} value={p.slug}>
-                    {isAr ? p.nameAr : p.nameEn}
-                  </option>
-                ))}
-              </select>
+              <label className="block text-slate-500 mb-1">
+                {isAr ? (hideProductionStrip ? 'العميل النشط' : 'النطاق') : hideProductionStrip ? 'Active Client' : 'Scope'}
+              </label>
+              {hideProductionStrip ? (
+                <div className="w-full px-3 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-slate-800 dark:text-slate-100 truncate">
+                  {isAr ? selectedProduction.nameAr : selectedProduction.nameEn}
+                </div>
+              ) : (
+                <select
+                  value={newScope}
+                  onChange={(e) => setNewScope(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="_platform">{isAr ? 'قوالب عامة لجميع المنشآت' : 'Global (All Tenants)'}</option>
+                  {productions.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {isAr ? p.nameAr : p.nameEn}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
             <div className="md:col-span-3">
               <label className="block text-slate-500 mb-1">{isAr ? 'المولّد المستهدف' : 'Target Generator'}</label>
@@ -365,7 +424,13 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
                 disabled={isBusy('tpl_create')}
                 className="w-full px-4 py-2 font-semibold text-white bg-slate-900 dark:bg-teal-700 hover:opacity-90 rounded-lg disabled:opacity-60"
               >
-                {isAr ? 'حفظ القالب' : 'Save Template'}
+                {isAr
+                  ? hideProductionStrip
+                    ? 'حفظ للعميل'
+                    : 'حفظ القالب'
+                  : hideProductionStrip
+                  ? 'Save to Client'
+                  : 'Save Template'}
               </button>
             </div>
           </form>
@@ -415,7 +480,7 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
             {(
               [
                 { id: 'all', en: 'All Scopes', ar: 'الكل' },
-                { id: '_platform', en: 'EEMP Curated', ar: 'قوالب EEMP' },
+                { id: '_platform', en: 'Curated Library', ar: 'قوالب جاهزة' },
                 {
                   id: 'active_tenant',
                   en: `${selectedProduction.nameEn} Custom`,
@@ -457,7 +522,7 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
                     <span>{isAr ? genInfo?.ar : genInfo?.en}</span>
                   </span>
                   <span className="font-mono-tabular shrink-0">
-                    {tpl.tenantSlug === '_platform' ? 'EEMP' : tpl.tenantSlug} · {tpl.usageCount}x
+                    {tpl.tenantSlug === '_platform' ? (isAr ? 'عام' : 'Curated') : tpl.tenantSlug} · {tpl.usageCount}x
                   </span>
                 </div>
 
@@ -512,7 +577,9 @@ export const AiTemplatesHub: React.FC<AiTemplatesHubProps> = ({
                     disabled={isBusy(`tpl_adapt_${tpl.id}`)}
                     title={
                       isAr
-                        ? `تخصيص بالـ AI لمنشأة ${selectedProduction.nameAr}`
+                        ? hideProductionStrip
+                          ? `تخصيص بالـ AI للعميل ${selectedProduction.nameAr}`
+                          : `تخصيص بالـ AI لمنشأة ${selectedProduction.nameAr}`
                         : `AI Tailor for ${selectedProduction.nameEn}`
                     }
                     className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md whitespace-nowrap disabled:opacity-60"

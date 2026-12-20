@@ -344,8 +344,8 @@ export function parseWorkspaceUrlTarget(
 
 export interface WorkspaceAuthHeaderParams {
   tenantSlug: string;
-  firebaseUser: PlatformUser | null;
-  firebaseIdToken: string | null;
+  platformUser: PlatformUser | null;
+  platformSessionToken: string | null;
   clientUser: PortalRegisteredUser | null;
   clientToken: string | null;
   isSuperAdmin: boolean;
@@ -357,18 +357,18 @@ export function buildWorkspaceAuthHeaders(
 ): Record<string, string> {
   const {
     tenantSlug,
-    firebaseUser,
-    firebaseIdToken,
+    platformUser,
+    platformSessionToken,
     clientUser,
     clientToken,
     isSuperAdmin,
     lockedTenantSlug,
   } = params;
 
-  if (isSuperAdmin && firebaseUser?.email && firebaseIdToken) {
+  if (isSuperAdmin && platformUser?.email && platformSessionToken) {
     // Cookie session (HttpOnly) authenticates; no bearer token is exposed to JavaScript.
     return {
-      'X-Admin-Email': firebaseUser.email.trim().toLowerCase(),
+      'X-Admin-Email': platformUser.email.trim().toLowerCase(),
       'X-Eemp-Scope': 'super_admin',
       'X-Tenant-Slug': tenantSlug || '_platform',
     };

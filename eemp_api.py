@@ -2850,6 +2850,353 @@ async def create_ops_history(request: Request):
         raise HTTPException(status_code=500, detail=f"Failed to record history entry: {exc}") from exc
 
 
+DEFAULT_CHART_OF_ACCOUNTS: list[dict[str, str]] = [
+    {"code": "1010", "nameEn": "Cash & Operating Bank Accounts", "nameAr": "النقدية والحسابات البنكية", "type": "asset", "normalSide": "debit"},
+    {"code": "1020", "nameEn": "Payment Gateway Clearing (Card / Mada / USDT)", "nameAr": "حساب مقاصة بوابات الدفع الإلكتروني", "type": "asset", "normalSide": "debit"},
+    {"code": "1100", "nameEn": "Accounts Receivable (Client Invoices)", "nameAr": "الذمم المدينة (فواتير العملاء)", "type": "asset", "normalSide": "debit"},
+    {"code": "2100", "nameEn": "VAT / Sales Tax Payable", "nameAr": "ضريبة القيمة المضافة المستحقة", "type": "liability", "normalSide": "credit"},
+    {"code": "2200", "nameEn": "Deferred SaaS Subscription Revenue", "nameAr": "إيرادات اشتراكات SaaS المؤجلة", "type": "liability", "normalSide": "credit"},
+    {"code": "3010", "nameEn": "Owner Equity & Retained Earnings", "nameAr": "حقوق الملكية والأرباح المحتجزة", "type": "equity", "normalSide": "credit"},
+    {"code": "4010", "nameEn": "SaaS Recurring Subscription Revenue", "nameAr": "إيرادات اشتراكات SaaS المتكررة", "type": "revenue", "normalSide": "credit"},
+    {"code": "4020", "nameEn": "One-Time Client Project Revenue", "nameAr": "إيرادات مشاريع العملاء (المرة الواحدة)", "type": "revenue", "normalSide": "credit"},
+    {"code": "5010", "nameEn": "AI Compute, Models & Media API Costs", "nameAr": "تكاليف الحوسبة والذكاء الاصطناعي", "type": "expense", "normalSide": "debit"},
+    {"code": "5020", "nameEn": "Cloud Infrastructure, Domains & SSL", "nameAr": "البنية السحابية والنطاقات وشهادات SSL", "type": "expense", "normalSide": "debit"},
+    {"code": "5030", "nameEn": "Creative Contractors & Agency Delivery", "nameAr": "تكاليف الإنتاج والمتعاقدين الإبداعيين", "type": "expense", "normalSide": "debit"},
+    {"code": "5040", "nameEn": "Payment Gateway & Banking Fees", "nameAr": "رسوم بوابات الدفع والعمولات البنكية", "type": "expense", "normalSide": "debit"},
+    {"code": "5050", "nameEn": "Marketing, Operations & Support", "nameAr": "التسويق والتشغيل وخدمة العملاء", "type": "expense", "normalSide": "debit"},
+]
+
+DEFAULT_PAYMENT_METHODS: list[dict[str, Any]] = [
+    {
+        "id": "card_gateway",
+        "nameEn": "Credit / Debit Card (Hosted Checkout)",
+        "nameAr": "بطاقة ائتمان / خصم (دفع آمن)",
+        "subtitleEn": "Visa, Mastercard, Amex · Tokenized Checkout",
+        "subtitleAr": "فيزا، ماستركارد، أميكس · بوابة دفع مشفرة",
+        "settlementWindowEn": "Instant activation",
+        "settlementWindowAr": "تفعيل فوري",
+        "feePercent": 2.9,
+        "enabled": True,
+        "instructionsEn": "Tokenized hosted checkout intent (PCI-safe, no raw card numbers stored).",
+        "instructionsAr": "دفع إلكتروني مشفر وآمن بدون حفظ أرقام البطاقات.",
+    },
+    {
+        "id": "mada_apple_pay",
+        "nameEn": "Mada / Apple Pay / STC Pay (GCC)",
+        "nameAr": "مدى / Apple Pay / STC Pay (الخليج)",
+        "subtitleEn": "Instant KSA & GCC local rail settlement",
+        "subtitleAr": "تسوية فورية داخل السعودية والخليج",
+        "settlementWindowEn": "Instant activation",
+        "settlementWindowAr": "تفعيل فوري",
+        "feePercent": 1.75,
+        "enabled": True,
+        "instructionsEn": "Optimized for Saudi Arabia & GCC corporate cards with automatic VAT invoicing.",
+        "instructionsAr": "مخصص لبطاقات مدى ومدفوعات الخليج مع إصدار فواتير ضريبية فورية.",
+    },
+    {
+        "id": "bank_transfer",
+        "nameEn": "Bank Wire / Local GCC & Yemen Transfer",
+        "nameAr": "تحويل بنكي / الحوالات المحلية (الكريمي / الراجحي)",
+        "subtitleEn": "Al-Rajhi, Emirates NBD, Al-Kuraimi Islamic Bank",
+        "subtitleAr": "مصرف الراجحي، بنك الإمارات دبي، بنك الكريمي",
+        "settlementWindowEn": "Verified within 2–6 hours",
+        "settlementWindowAr": "توثيق خلال 2–6 ساعات",
+        "feePercent": 0,
+        "enabled": True,
+        "instructionsEn": "Zero gateway fees. Enter your wire / Al-Kuraimi transfer reference number.",
+        "instructionsAr": "بدون عمولة بوابة دفع. أدخل رقم مرجع الحوالة أو التحويل البنكي.",
+    },
+    {
+        "id": "usdt_trc20",
+        "nameEn": "USDT (TRC-20) Digital Settlement",
+        "nameAr": "تسوية رقمية USDT (TRC-20)",
+        "subtitleEn": "Borderless instant USD stablecoin settlement",
+        "subtitleAr": "تحويل دولي فوري بدون قيود بنكية",
+        "settlementWindowEn": "Instant (10–60 sec)",
+        "settlementWindowAr": "فوري (10–60 ثانية)",
+        "feePercent": 0.5,
+        "enabled": True,
+        "instructionsEn": "Provide the TRC-20 transaction hash (TXID) for automated accounting reconciliation.",
+        "instructionsAr": "أدخل رقم المعاملة (TXID) على شبكة TRC-20 للمطابقة المحاسبية الفورية.",
+    },
+    {
+        "id": "corporate_po",
+        "nameEn": "Corporate Purchase Order (Net-15 Invoice)",
+        "nameAr": "أمر شراء مؤسسي (فاتورة آجلة 15 يوماً)",
+        "subtitleEn": "For approved enterprises, agencies & holding groups",
+        "subtitleAr": "للشركات المعتمدة والمؤسسات والوكالات الكبرى",
+        "settlementWindowEn": "Net-15 invoice terms",
+        "settlementWindowAr": "سداد خلال 15 يوماً",
+        "feePercent": 0,
+        "enabled": True,
+        "instructionsEn": "Generates a formal Net-15 Accounts Receivable tax invoice.",
+        "instructionsAr": "يصدر فاتورة ضريبية رسمية مستحقة خلال 15 يوماً ضمن الذمم المدينة.",
+    },
+]
+
+_EXPENSE_CATEGORY_ACCOUNT_MAP: dict[str, str] = {
+    "ai_compute": "5010",
+    "cloud_domains": "5020",
+    "contractors": "5030",
+    "payment_fees": "5040",
+    "media_spend": "5050",
+    "operations": "5050",
+}
+
+_commerce_schema_done: set[str] = set()
+
+
+def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
+    key = f"{tenant_db_name(tenant)}::{tenant}"
+    if key in _commerce_schema_done:
+        return
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(88421011);")
+        cur.execute("CREATE SCHEMA IF NOT EXISTS eemp;")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_accounts (
+                id SERIAL PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                code TEXT NOT NULL,
+                name_en TEXT NOT NULL,
+                name_ar TEXT NOT NULL,
+                account_type TEXT NOT NULL,
+                normal_side TEXT NOT NULL,
+                UNIQUE (tenant_slug, code)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_invoices (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                invoice_number TEXT NOT NULL,
+                engagement_model TEXT NOT NULL DEFAULT 'one_time',
+                client_name TEXT NOT NULL,
+                company_name TEXT NOT NULL,
+                email TEXT NOT NULL DEFAULT '',
+                currency TEXT NOT NULL DEFAULT 'USD',
+                subtotal_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                tax_rate_percent NUMERIC(5, 2) NOT NULL DEFAULT 15,
+                tax_amount_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                total_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                paid_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'issued',
+                payment_method TEXT NOT NULL DEFAULT 'bank_transfer',
+                payment_reference TEXT NOT NULL DEFAULT '',
+                issued_date TEXT NOT NULL,
+                due_date TEXT NOT NULL,
+                paid_at_ms BIGINT,
+                line_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at_ms BIGINT NOT NULL
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_expenses (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                date TEXT NOT NULL,
+                vendor TEXT NOT NULL,
+                category TEXT NOT NULL,
+                account_code TEXT NOT NULL,
+                amount_usd NUMERIC(12, 2) NOT NULL,
+                payment_method TEXT NOT NULL DEFAULT 'bank_transfer',
+                reference TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at_ms BIGINT NOT NULL
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.accounting_journal_entries (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                entry_number TEXT NOT NULL,
+                date TEXT NOT NULL,
+                description TEXT NOT NULL,
+                source_type TEXT NOT NULL DEFAULT 'manual',
+                source_ref TEXT NOT NULL DEFAULT '',
+                lines JSONB NOT NULL DEFAULT '[]'::jsonb,
+                created_at_ms BIGINT NOT NULL
+            );
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_acc_inv_tenant ON eemp.accounting_invoices (tenant_slug, created_at_ms DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_acc_exp_tenant ON eemp.accounting_expenses (tenant_slug, created_at_ms DESC);"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_acc_je_tenant ON eemp.accounting_journal_entries (tenant_slug, created_at_ms DESC);"
+        )
+        for acc in DEFAULT_CHART_OF_ACCOUNTS:
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_accounts (tenant_slug, code, name_en, name_ar, account_type, normal_side)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (tenant_slug, code) DO NOTHING;
+                """,
+                (tenant, acc["code"], acc["nameEn"], acc["nameAr"], acc["type"], acc["normalSide"]),
+            )
+    conn.commit()
+    _commerce_schema_done.add(key)
+
+
+def _acc_name_lookup(conn: psycopg.Connection[Any], tenant: str) -> dict[str, str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT code, name_en FROM eemp.accounting_accounts WHERE tenant_slug = %s;",
+            (tenant,),
+        )
+        return {str(r[0]): str(r[1]) for r in cur.fetchall()}
+
+
+def _load_commerce_snapshot(conn: psycopg.Connection[Any], tenant: str) -> dict[str, Any]:
+    _ensure_commerce_accounting_schema(conn, tenant)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT code, name_en, name_ar, account_type, normal_side
+            FROM eemp.accounting_accounts
+            WHERE tenant_slug = %s
+            ORDER BY code ASC;
+            """,
+            (tenant,),
+        )
+        coa = [
+            {"code": r[0], "nameEn": r[1], "nameAr": r[2], "type": r[3], "normalSide": r[4]}
+            for r in cur.fetchall()
+        ]
+        cur.execute(
+            """
+            SELECT id, invoice_number, engagement_model, tenant_slug, client_name, company_name, email,
+                   currency, subtotal_usd, tax_rate_percent, tax_amount_usd, total_usd, paid_usd, status,
+                   payment_method, payment_reference, issued_date, due_date, paid_at_ms, line_items, notes,
+                   created_at_ms
+            FROM eemp.accounting_invoices
+            WHERE tenant_slug = %s
+            ORDER BY created_at_ms DESC LIMIT 200;
+            """,
+            (tenant,),
+        )
+        invoices = []
+        for r in cur.fetchall():
+            items = r[19] if isinstance(r[19], list) else []
+            invoices.append(
+                {
+                    "id": r[0],
+                    "invoiceNumber": r[1],
+                    "engagementModel": r[2],
+                    "tenantSlug": r[3],
+                    "clientName": r[4],
+                    "companyName": r[5],
+                    "email": r[6],
+                    "currency": r[7],
+                    "subtotalUsd": float(r[8] or 0),
+                    "taxRatePercent": float(r[9] or 0),
+                    "taxAmountUsd": float(r[10] or 0),
+                    "totalUsd": float(r[11] or 0),
+                    "paidUsd": float(r[12] or 0),
+                    "status": r[13],
+                    "paymentMethod": r[14],
+                    "paymentReference": r[15],
+                    "issuedDate": r[16],
+                    "dueDate": r[17],
+                    "paidAtMs": int(r[18]) if r[18] is not None else None,
+                    "lineItems": items,
+                    "notes": r[20] or "",
+                    "createdAtMs": int(r[21] or 0),
+                }
+            )
+        cur.execute(
+            """
+            SELECT id, date, vendor, category, account_code, amount_usd, tenant_slug,
+                   payment_method, reference, notes, created_at_ms
+            FROM eemp.accounting_expenses
+            WHERE tenant_slug = %s
+            ORDER BY created_at_ms DESC LIMIT 200;
+            """,
+            (tenant,),
+        )
+        expenses = [
+            {
+                "id": r[0],
+                "date": r[1],
+                "vendor": r[2],
+                "category": r[3],
+                "accountCode": r[4],
+                "amountUsd": float(r[5] or 0),
+                "tenantSlug": r[6],
+                "paymentMethod": r[7],
+                "reference": r[8] or "",
+                "notes": r[9] or "",
+                "createdAtMs": int(r[10] or 0),
+            }
+            for r in cur.fetchall()
+        ]
+        cur.execute(
+            """
+            SELECT id, entry_number, date, description, source_type, source_ref, tenant_slug,
+                   lines, created_at_ms
+            FROM eemp.accounting_journal_entries
+            WHERE tenant_slug = %s
+            ORDER BY created_at_ms DESC LIMIT 300;
+            """,
+            (tenant,),
+        )
+        journals = [
+            {
+                "id": r[0],
+                "entryNumber": r[1],
+                "date": r[2],
+                "description": r[3],
+                "sourceType": r[4],
+                "sourceRef": r[5] or "",
+                "tenantSlug": r[6],
+                "lines": r[7] if isinstance(r[7], list) else [],
+                "createdAtMs": int(r[8] or 0),
+            }
+            for r in cur.fetchall()
+        ]
+    return {
+        "tenantSlug": tenant,
+        "rootDomain": get_production_domain(),
+        "defaultTaxRatePercent": 15,
+        "paymentMethods": DEFAULT_PAYMENT_METHODS,
+        "domains": [],
+        "subscriptions": [],
+        "oneTimeProjects": [],
+        "chartOfAccounts": coa,
+        "invoices": invoices,
+        "journalEntries": journals,
+        "expenses": expenses,
+        "updatedAtMs": int(time.time() * 1000),
+    }
+
+
+def _resolve_commerce_tenant(request: Request, body: dict[str, Any] | None = None) -> str:
+    raw = None
+    if isinstance(body, dict):
+        raw = body.get("tenantSlug") or body.get("tenant_slug")
+    if not raw:
+        raw = (
+            request.query_params.get("tenantSlug")
+            or request.query_params.get("tenant_slug")
+            or request.headers.get("X-Tenant-Slug")
+            or request.headers.get("X-Workspace-Slug")
+        )
+    resolved = require_authenticated_scope(request, str(raw) if isinstance(raw, str) else None, allow_all=False)
+    _reject_portal_client(request, resolved)
+    return resolved
+
+
 @app.get("/api/commerce/snapshot")
 def commerce_snapshot(
     request: Request,
@@ -2859,20 +3206,269 @@ def commerce_snapshot(
 ):
     resolved_tenant = require_authenticated_scope(request, tenantSlug or tenant_slug, scope, allow_all=False)
     _reject_portal_client(request, resolved_tenant)
-    return {
-        "tenantSlug": resolved_tenant,
-        "rootDomain": get_production_domain(),
-        "defaultTaxRatePercent": 15,
-        "paymentMethods": [],
-        "domains": [],
-        "subscriptions": [],
-        "oneTimeProjects": [],
-        "chartOfAccounts": [],
-        "invoices": [],
-        "journalEntries": [],
-        "expenses": [],
-        "updatedAtMs": int(time.time() * 1000),
-    }
+    with connect_tenant_db(resolved_tenant) as conn:
+        return _load_commerce_snapshot(conn, resolved_tenant)
+
+
+@app.post("/api/commerce/invoices", status_code=201)
+async def commerce_create_invoice(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_commerce_tenant(request, body)
+    company = _clean_str(body.get("companyName") or body.get("clientName"), "", 160)
+    client_name = _clean_str(body.get("clientName") or company, company, 160)
+    if not company:
+        return JSONResponse(status_code=400, content={"error": "companyName is required."})
+    raw_items = body.get("lineItems") if isinstance(body.get("lineItems"), list) else []
+    line_items: list[dict[str, Any]] = []
+    subtotal = 0.0
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        desc = _clean_str(it.get("description"), "Service", 240)
+        qty = max(1, int(float(it.get("qty") or 1)))
+        unit = max(0.0, round(float(it.get("unitPriceUsd") or 0), 2))
+        line_items.append({"description": desc, "qty": qty, "unitPriceUsd": unit})
+        subtotal = round(subtotal + qty * unit, 2)
+    if not line_items or subtotal <= 0:
+        return JSONResponse(status_code=400, content={"error": "At least one positive line item is required."})
+    tax_rate = max(0.0, min(50.0, round(float(body.get("taxRatePercent") if body.get("taxRatePercent") is not None else 15), 2)))
+    tax_amount = round(subtotal * (tax_rate / 100.0), 2)
+    total = round(subtotal + tax_amount, 2)
+    model = "saas" if str(body.get("engagementModel") or "").lower() == "saas" else "one_time"
+    currency = str(body.get("currency") or "USD").upper()
+    if currency not in ("USD", "SAR", "AED", "YER"):
+        currency = "USD"
+    pay_method = str(body.get("paymentMethod") or "bank_transfer")
+    now_dt = datetime.now(timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    issued_date = now_dt.strftime("%Y-%m-%d")
+    due_date = (now_dt + timedelta(days=15)).strftime("%Y-%m-%d")
+    inv_id = f"inv_{uuid.uuid4().hex[:14]}"
+    inv_num = f"INV-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
+    je_id = f"je_{uuid.uuid4().hex[:14]}"
+    je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
+    rev_code = "4010" if model == "saas" else "4020"
+
+    with connect_tenant_db(tenant) as conn:
+        _ensure_commerce_accounting_schema(conn, tenant)
+        names = _acc_name_lookup(conn, tenant)
+        je_lines = [
+            {"accountCode": "1100", "accountName": names.get("1100", "Accounts Receivable"), "debitUsd": total, "creditUsd": 0},
+            {"accountCode": rev_code, "accountName": names.get(rev_code, "Revenue"), "debitUsd": 0, "creditUsd": subtotal},
+        ]
+        if tax_amount > 0:
+            je_lines.append(
+                {"accountCode": "2100", "accountName": names.get("2100", "VAT / Sales Tax Payable"), "debitUsd": 0, "creditUsd": tax_amount}
+            )
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_invoices (
+                    id, tenant_slug, invoice_number, engagement_model, client_name, company_name, email,
+                    currency, subtotal_usd, tax_rate_percent, tax_amount_usd, total_usd, paid_usd, status,
+                    payment_method, payment_reference, issued_date, due_date, paid_at_ms, line_items, notes, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,'issued',%s,'',%s,%s,NULL,%s::jsonb,%s,%s);
+                """,
+                (
+                    inv_id, tenant, inv_num, model, client_name, company, _clean_str(body.get("email"), "", 160),
+                    currency, subtotal, tax_rate, tax_amount, total, pay_method, issued_date, due_date,
+                    json.dumps(line_items, ensure_ascii=False), _clean_str(body.get("notes"), "", 400), now_ms,
+                ),
+            )
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_journal_entries (
+                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s);
+                """,
+                (
+                    je_id, tenant, je_num, issued_date,
+                    f"Invoice {inv_num} issued to {company}",
+                    "saas_checkout" if model == "saas" else "one_time_project",
+                    inv_num, json.dumps(je_lines, ensure_ascii=False), now_ms,
+                ),
+            )
+        conn.commit()
+        snap = _load_commerce_snapshot(conn, tenant)
+    inv_obj = next((i for i in snap["invoices"] if i["id"] == inv_id), None)
+    return JSONResponse(status_code=201, content={"ok": True, "invoice": inv_obj, "snapshot": snap})
+
+
+@app.post("/api/commerce/invoices/{invoice_id}/record-payment")
+async def commerce_record_invoice_payment(invoice_id: str, request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_commerce_tenant(request, body)
+    amount = round(float(body.get("amountUsd") or 0), 2)
+    if amount <= 0:
+        return JSONResponse(status_code=400, content={"error": "amountUsd must be greater than 0."})
+    pay_method = str(body.get("paymentMethod") or "bank_transfer")
+    pay_ref = _clean_str(body.get("paymentReference"), f"SET-{int(time.time()) % 1000000}", 80)
+    now_dt = datetime.now(timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    today = now_dt.strftime("%Y-%m-%d")
+    cash_code = "1020" if pay_method in ("card_gateway", "mada_apple_pay", "usdt_trc20") else "1010"
+
+    with connect_tenant_db(tenant) as conn:
+        _ensure_commerce_accounting_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT invoice_number, company_name, total_usd, paid_usd
+                FROM eemp.accounting_invoices
+                WHERE tenant_slug = %s AND id = %s LIMIT 1;
+                """,
+                (tenant, invoice_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                return JSONResponse(status_code=404, content={"error": "Invoice not found in this tenant."})
+            inv_num, company, total_usd, prev_paid = row[0], row[1], float(row[2] or 0), float(row[3] or 0)
+            new_paid = min(total_usd, round(prev_paid + amount, 2))
+            applied = round(new_paid - prev_paid, 2)
+            if applied <= 0:
+                return JSONResponse(status_code=400, content={"error": "Invoice is already paid in full."})
+            next_status = "paid" if new_paid >= total_usd - 0.01 else "partial"
+            paid_at = now_ms if next_status == "paid" else None
+            cur.execute(
+                """
+                UPDATE eemp.accounting_invoices
+                SET paid_usd = %s, status = %s, payment_method = %s, payment_reference = %s,
+                    paid_at_ms = COALESCE(%s, paid_at_ms)
+                WHERE tenant_slug = %s AND id = %s;
+                """,
+                (new_paid, next_status, pay_method, pay_ref, paid_at, tenant, invoice_id),
+            )
+            names = _acc_name_lookup(conn, tenant)
+            je_id = f"je_{uuid.uuid4().hex[:14]}"
+            je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
+            je_lines = [
+                {"accountCode": cash_code, "accountName": names.get(cash_code, "Cash / Clearing"), "debitUsd": applied, "creditUsd": 0},
+                {"accountCode": "1100", "accountName": names.get("1100", "Accounts Receivable"), "debitUsd": 0, "creditUsd": applied},
+            ]
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_journal_entries (
+                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,'invoice_payment',%s,%s::jsonb,%s);
+                """,
+                (
+                    je_id, tenant, je_num, today,
+                    f"Payment received for {inv_num} ({company}) · Ref {pay_ref}",
+                    inv_num, json.dumps(je_lines, ensure_ascii=False), now_ms,
+                ),
+            )
+        conn.commit()
+        snap = _load_commerce_snapshot(conn, tenant)
+    inv_obj = next((i for i in snap["invoices"] if i["id"] == invoice_id), None)
+    return {"ok": True, "invoice": inv_obj, "snapshot": snap}
+
+
+@app.post("/api/commerce/expenses", status_code=201)
+async def commerce_create_expense(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_commerce_tenant(request, body)
+    vendor = _clean_str(body.get("vendor"), "", 160)
+    amount = round(float(body.get("amountUsd") or 0), 2)
+    if not vendor or amount <= 0:
+        return JSONResponse(status_code=400, content={"error": "vendor and positive amountUsd are required."})
+    category = str(body.get("category") or "operations")
+    if category not in _EXPENSE_CATEGORY_ACCOUNT_MAP:
+        category = "operations"
+    acc_code = _EXPENSE_CATEGORY_ACCOUNT_MAP[category]
+    pay_method = str(body.get("paymentMethod") or "bank_transfer")
+    cash_code = "1020" if pay_method in ("card_gateway", "mada_apple_pay", "usdt_trc20") else "1010"
+    notes = _clean_str(body.get("notes"), "", 400)
+    now_dt = datetime.now(timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    today = now_dt.strftime("%Y-%m-%d")
+    exp_id = f"exp_{uuid.uuid4().hex[:14]}"
+    ref = f"EXP-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
+    je_id = f"je_{uuid.uuid4().hex[:14]}"
+    je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
+
+    with connect_tenant_db(tenant) as conn:
+        _ensure_commerce_accounting_schema(conn, tenant)
+        names = _acc_name_lookup(conn, tenant)
+        je_lines = [
+            {"accountCode": acc_code, "accountName": names.get(acc_code, "Operating Expense"), "debitUsd": amount, "creditUsd": 0},
+            {"accountCode": cash_code, "accountName": names.get(cash_code, "Cash"), "debitUsd": 0, "creditUsd": amount},
+        ]
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_expenses (
+                    id, tenant_slug, date, vendor, category, account_code, amount_usd,
+                    payment_method, reference, notes, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s);
+                """,
+                (exp_id, tenant, today, vendor, category, acc_code, amount, pay_method, ref, notes, now_ms),
+            )
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_journal_entries (
+                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,'expense',%s,%s::jsonb,%s);
+                """,
+                (
+                    je_id, tenant, je_num, today,
+                    f"Expense: {vendor} ({category})",
+                    ref, json.dumps(je_lines, ensure_ascii=False), now_ms,
+                ),
+            )
+        conn.commit()
+        snap = _load_commerce_snapshot(conn, tenant)
+    exp_obj = next((e for e in snap["expenses"] if e["id"] == exp_id), None)
+    return JSONResponse(status_code=201, content={"ok": True, "expense": exp_obj, "snapshot": snap})
+
+
+@app.post("/api/commerce/journal-entries", status_code=201)
+async def commerce_create_journal_entry(request: Request):
+    body = await parse_optional_json(request)
+    tenant = _resolve_commerce_tenant(request, body)
+    desc = _clean_str(body.get("description"), "", 240)
+    raw_lines = body.get("lines") if isinstance(body.get("lines"), list) else []
+    if not desc or len(raw_lines) < 2:
+        return JSONResponse(status_code=400, content={"error": "description and at least 2 journal lines are required."})
+    now_dt = datetime.now(timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    today = now_dt.strftime("%Y-%m-%d")
+    je_id = f"je_{uuid.uuid4().hex[:14]}"
+    je_num = f"JE-{now_dt.strftime('%Y%m')}-{uuid.uuid4().hex[:4].upper()}"
+
+    with connect_tenant_db(tenant) as conn:
+        _ensure_commerce_accounting_schema(conn, tenant)
+        names = _acc_name_lookup(conn, tenant)
+        cleaned_lines: list[dict[str, Any]] = []
+        tot_d = 0.0
+        tot_c = 0.0
+        for ln in raw_lines:
+            if not isinstance(ln, dict):
+                continue
+            code = str(ln.get("accountCode") or "").strip()
+            if code not in names:
+                return JSONResponse(status_code=400, content={"error": f"Unknown account code: {code}"})
+            d = max(0.0, round(float(ln.get("debitUsd") or 0), 2))
+            c = max(0.0, round(float(ln.get("creditUsd") or 0), 2))
+            if d == 0 and c == 0:
+                continue
+            tot_d = round(tot_d + d, 2)
+            tot_c = round(tot_c + c, 2)
+            cleaned_lines.append({"accountCode": code, "accountName": names[code], "debitUsd": d, "creditUsd": c})
+        if len(cleaned_lines) < 2 or abs(tot_d - tot_c) >= 0.01 or tot_d <= 0:
+            return JSONResponse(status_code=400, content={"error": "Journal entry must be balanced (total debits == total credits > 0)."})
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.accounting_journal_entries (
+                    id, tenant_slug, entry_number, date, description, source_type, source_ref, lines, created_at_ms
+                ) VALUES (%s,%s,%s,%s,%s,'manual',%s,%s::jsonb,%s);
+                """,
+                (je_id, tenant, je_num, today, desc, je_num, json.dumps(cleaned_lines, ensure_ascii=False), now_ms),
+            )
+        conn.commit()
+        snap = _load_commerce_snapshot(conn, tenant)
+    entry_obj = next((j for j in snap["journalEntries"] if j["id"] == je_id), None)
+    return JSONResponse(status_code=201, content={"ok": True, "entry": entry_obj, "snapshot": snap})
 
 
 VALID_COMM_CHANNEL_TYPES = {"email", "whatsapp", "sms", "phone"}
@@ -8282,6 +8878,373 @@ def studio_delete_production(prod_id: str, request: Request):
     return {"ok": True}
 
 
+# =============================================================================
+# WORKSPACE CLIENTS + CLIENT-SCOPED DELIVERABLES (tenant DB, strictly tenant_slug + client_id scoped)
+# Internal operator tools (audit / plan / brand / media / campaign) save under client_id; a portal
+# client only ever reads its OWN approved rows (client id is derived server-side, never from the request).
+# =============================================================================
+
+WS_DELIVERABLE_KINDS = {"audit", "plan", "brand_kit", "media", "campaign", "other"}
+WS_DELIVERABLE_STATUSES = {"draft", "approved", "archived"}
+_ws_schema_done: set[str] = set()
+
+
+def _ensure_ws_clients_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
+    key = tenant_db_name(tenant)
+    if key in _ws_schema_done:
+        return
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(88421006);")
+        cur.execute("CREATE SCHEMA IF NOT EXISTS eemp;")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS eemp.client_deliverables (
+                id TEXT PRIMARY KEY,
+                tenant_slug TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+                status TEXT NOT NULL DEFAULT 'draft',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                approved_at TIMESTAMPTZ
+            );
+            """
+        )
+        cur.execute("ALTER TABLE eemp.client_deliverables ADD COLUMN IF NOT EXISTS slot TEXT NOT NULL DEFAULT '';")
+        cur.execute("ALTER TABLE eemp.direct_customers ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;")
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_client_deliverables_scope ON eemp.client_deliverables (tenant_slug, client_id, status, created_at DESC);"
+        )
+    conn.commit()
+    _ws_schema_done.add(key)
+
+
+def _ws_staff_tenant(request: Request, tenant_slug: str | None) -> str:
+    tenant = require_authenticated_scope(request, tenant_slug, allow_all=False)
+    _reject_portal_client(request, tenant)
+    return tenant
+
+
+def _ws_clean_url(raw: str) -> str:
+    raw = (raw or "").strip()[:300]
+    if not raw:
+        return ""
+    if not re.match(r"^https?://", raw, re.I):
+        raw = "https://" + raw.lstrip("/")
+    p = urlparse(raw)
+    if not p.netloc or " " in raw or p.scheme not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="Invalid website URL")
+    return raw
+
+
+def _ws_client_out(r: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "customerId": r[0], "companyName": r[1], "contactName": r[2], "email": r[3], "websiteUrl": r[4],
+        "industry": r[5], "countryCity": r[6], "whatsapp": r[7], "deliverables": int(r[8] or 0),
+        "archivedAt": r[9].isoformat() if len(r) > 9 and r[9] else None,
+    }
+
+
+@app.get("/api/workspace/clients")
+def ws_list_clients(
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    includeArchived: bool = False,
+):
+    tenant = _ws_staff_tenant(request, tenantSlug or tenant_slug)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        with conn.cursor() as cur:
+            where_arch = "" if includeArchived else "AND c.archived_at IS NULL"
+            cur.execute(
+                f"""
+                SELECT c.customer_id, c.company_name, c.contact_name, c.email, c.website_url, c.industry,
+                       c.country_city, c.whatsapp,
+                       (SELECT COUNT(*) FROM eemp.client_deliverables d
+                         WHERE d.tenant_slug = c.tenant_slug AND d.client_id = c.customer_id),
+                       c.archived_at
+                FROM eemp.direct_customers c
+                WHERE c.tenant_slug = %s {where_arch}
+                ORDER BY c.created_at DESC LIMIT 500;
+                """,
+                (tenant,),
+            )
+            rows = cur.fetchall()
+    return {"tenantSlug": tenant, "clients": [_ws_client_out(r) for r in rows]}
+
+
+@app.post("/api/workspace/clients", status_code=201)
+async def ws_create_client(request: Request):
+    body = await parse_optional_json(request)
+    raw = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = _ws_staff_tenant(request, raw if isinstance(raw, str) else None)
+    _comms_rate_guard(f"ws-client:{tenant}:{_comms_client_ip(request)}", 30, 600)
+    company = _clean_str(body.get("companyName"), "", 160)
+    if not company:
+        return _portal_error(400, "companyName is required.")
+    website = _ws_clean_url(_clean_str(body.get("websiteUrl"), "", 300))
+    email = _clean_str(body.get("email"), "", 160).lower()
+    if email and not EMAIL_RE.match(email):
+        return _portal_error(400, "Invalid email.")
+    prefix = re.sub(r"[^A-Z0-9]", "", tenant.upper())[:4] or "EEMP"
+    cid = f"CUST-{prefix}-{uuid.uuid4().hex[:6].upper()}"
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO eemp.direct_customers (customer_id, tenant_slug, company_name, contact_name, email,
+                    whatsapp, industry, country_city, website_url)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING customer_id, company_name, contact_name, email, website_url, industry, country_city, whatsapp, 0, NULL;
+                """,
+                (cid, tenant, company, _clean_str(body.get("contactName"), company, 140), email,
+                 _clean_str(body.get("whatsapp"), "", 40), _clean_str(body.get("industry"), "", 120),
+                 _clean_str(body.get("countryCity"), "", 120), website),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "client": _ws_client_out(row)})
+
+
+@app.patch("/api/workspace/clients/{client_id}")
+async def ws_update_client(client_id: str, request: Request):
+    body = await parse_optional_json(request)
+    raw = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = _ws_staff_tenant(request, raw if isinstance(raw, str) else None)
+    _comms_rate_guard(f"ws-client-upd:{tenant}:{_comms_client_ip(request)}", 40, 600)
+
+    sets: list[str] = []
+    params: list[Any] = []
+    if "companyName" in body:
+        company = _clean_str(body.get("companyName"), "", 160)
+        if not company:
+            return _portal_error(400, "companyName cannot be empty.")
+        sets.append("company_name = %s")
+        params.append(company)
+    if "contactName" in body:
+        sets.append("contact_name = %s")
+        params.append(_clean_str(body.get("contactName"), "", 140))
+    if "email" in body:
+        email = _clean_str(body.get("email"), "", 160).lower()
+        if email and not EMAIL_RE.match(email):
+            return _portal_error(400, "Invalid email.")
+        sets.append("email = %s")
+        params.append(email)
+    if "websiteUrl" in body:
+        sets.append("website_url = %s")
+        params.append(_ws_clean_url(_clean_str(body.get("websiteUrl"), "", 300)))
+    if "industry" in body:
+        sets.append("industry = %s")
+        params.append(_clean_str(body.get("industry"), "", 120))
+    if "countryCity" in body:
+        sets.append("country_city = %s")
+        params.append(_clean_str(body.get("countryCity"), "", 120))
+    if "whatsapp" in body:
+        sets.append("whatsapp = %s")
+        params.append(_clean_str(body.get("whatsapp"), "", 40))
+    if "phone" in body:
+        sets.append("phone = %s")
+        params.append(_clean_str(body.get("phone"), "", 40))
+    if "archived" in body:
+        if bool(body.get("archived")):
+            sets.append("archived_at = NOW()")
+        else:
+            sets.append("archived_at = NULL")
+
+    if not sets:
+        return _portal_error(400, "No updatable fields provided.")
+
+    sets.append("updated_at = NOW()")
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        _ws_require_client(conn, tenant, client_id)
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                UPDATE eemp.direct_customers
+                SET {', '.join(sets)}
+                WHERE tenant_slug = %s AND customer_id = %s
+                RETURNING customer_id, company_name, contact_name, email, website_url, industry,
+                          country_city, whatsapp,
+                          (SELECT COUNT(*) FROM eemp.client_deliverables d
+                            WHERE d.tenant_slug = eemp.direct_customers.tenant_slug
+                              AND d.client_id = eemp.direct_customers.customer_id),
+                          archived_at;
+                """,
+                (*params, tenant, client_id),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return {"ok": True, "client": _ws_client_out(row)}
+
+
+@app.delete("/api/workspace/clients/{client_id}")
+def ws_delete_client(
+    client_id: str,
+    request: Request,
+    tenantSlug: str | None = None,
+    tenant_slug: str | None = None,
+    hard: bool = False,
+):
+    tenant = _ws_staff_tenant(request, tenantSlug or tenant_slug)
+    _comms_rate_guard(f"ws-client-del:{tenant}:{_comms_client_ip(request)}", 30, 600)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        _ws_require_client(conn, tenant, client_id)
+        with conn.cursor() as cur:
+            if hard:
+                # Remove customer row while preserving eemp.client_deliverables history
+                cur.execute(
+                    "DELETE FROM eemp.direct_customers WHERE tenant_slug = %s AND customer_id = %s;",
+                    (tenant, client_id),
+                )
+            else:
+                # Soft-archive by default, preserving deliverables and history
+                cur.execute(
+                    """
+                    UPDATE eemp.direct_customers
+                    SET archived_at = NOW(), updated_at = NOW()
+                    WHERE tenant_slug = %s AND customer_id = %s;
+                    """,
+                    (tenant, client_id),
+                )
+        conn.commit()
+    return {"ok": True, "archived": not hard, "deleted": bool(hard), "clientId": client_id}
+
+
+def _ws_require_client(conn: psycopg.Connection[Any], tenant: str, client_id: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM eemp.direct_customers WHERE tenant_slug = %s AND customer_id = %s LIMIT 1;",
+            (tenant, client_id),
+        )
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Client not found in this workspace")
+
+
+def _ws_deliverable_out(r: tuple[Any, ...], with_payload: bool = True) -> dict[str, Any]:
+    return {
+        "id": r[0], "clientId": r[1], "kind": r[2], "title": r[3], "status": r[4],
+        "createdAt": r[5].isoformat() if r[5] else None,
+        "approvedAt": r[6].isoformat() if r[6] else None,
+        **({"payload": r[7]} if with_payload else {}),
+    }
+
+
+@app.post("/api/workspace/clients/{client_id}/deliverables", status_code=201)
+async def ws_save_deliverable(client_id: str, request: Request):
+    body = await parse_optional_json(request)
+    raw = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = _ws_staff_tenant(request, raw if isinstance(raw, str) else None)
+    _comms_rate_guard(f"ws-deliv:{tenant}:{_comms_client_ip(request)}", 60, 600)
+    kind = _clean_str(body.get("kind"), "other", 24).lower()
+    if kind not in WS_DELIVERABLE_KINDS:
+        return _portal_error(400, "Invalid deliverable kind.")
+    status = _clean_str(body.get("status"), "draft", 16).lower()
+    if status not in WS_DELIVERABLE_STATUSES:
+        status = "draft"
+    payload = body.get("payload") if isinstance(body.get("payload"), (dict, list)) else {}
+    if len(json.dumps(payload, ensure_ascii=False)) > 400_000:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    did = f"dlv_{uuid.uuid4().hex[:18]}"
+    slot = _clean_str(body.get("slot"), "", 80)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        _ws_require_client(conn, tenant, client_id)
+        with conn.cursor() as cur:
+            row = None
+            if slot:
+                # autosave slot: refresh the existing DRAFT (approved rows are never overwritten)
+                cur.execute(
+                    "UPDATE eemp.client_deliverables SET title = %s, payload = %s::jsonb, updated_at = NOW() "
+                    "WHERE tenant_slug = %s AND client_id = %s AND kind = %s AND slot = %s AND status = 'draft' "
+                    "RETURNING id, client_id, kind, title, status, created_at, approved_at, payload;",
+                    (_clean_str(body.get("title"), "", 200), json.dumps(payload, ensure_ascii=False), tenant, client_id, kind, slot),
+                )
+                row = cur.fetchone()
+            if row is None:
+                cur.execute(
+                    """
+                    INSERT INTO eemp.client_deliverables (id, tenant_slug, client_id, kind, title, payload, status, created_by, approved_at, slot)
+                    VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,%s, CASE WHEN %s = 'approved' THEN NOW() END, %s)
+                    RETURNING id, client_id, kind, title, status, created_at, approved_at, payload;
+                    """,
+                    (did, tenant, client_id, kind, _clean_str(body.get("title"), "", 200),
+                     json.dumps(payload, ensure_ascii=False), status,
+                     (get_verified_admin_email(request) or "staff")[:120], status, slot),
+                )
+                row = cur.fetchone()
+        conn.commit()
+    return JSONResponse(status_code=201, content={"ok": True, "deliverable": _ws_deliverable_out(row, False)})
+
+
+@app.get("/api/workspace/clients/{client_id}/deliverables")
+def ws_list_deliverables(client_id: str, request: Request, tenantSlug: str | None = None, tenant_slug: str | None = None):
+    tenant = _ws_staff_tenant(request, tenantSlug or tenant_slug)
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        _ws_require_client(conn, tenant, client_id)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, client_id, kind, title, status, created_at, approved_at, payload FROM eemp.client_deliverables "
+                "WHERE tenant_slug = %s AND client_id = %s ORDER BY created_at DESC LIMIT 200;",
+                (tenant, client_id),
+            )
+            rows = cur.fetchall()
+    return {"tenantSlug": tenant, "clientId": client_id, "deliverables": [_ws_deliverable_out(r, False) for r in rows]}
+
+
+@app.patch("/api/workspace/deliverables/{deliverable_id}")
+async def ws_update_deliverable(deliverable_id: str, request: Request):
+    body = await parse_optional_json(request)
+    raw = body.get("tenantSlug") or body.get("tenant_slug")
+    tenant = _ws_staff_tenant(request, raw if isinstance(raw, str) else None)
+    status = _clean_str(body.get("status"), "", 16).lower()
+    if status not in WS_DELIVERABLE_STATUSES:
+        return _portal_error(400, "Invalid status.")
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE eemp.client_deliverables SET status = %s, updated_at = NOW(), "
+                "approved_at = CASE WHEN %s = 'approved' THEN NOW() ELSE approved_at END "
+                "WHERE id = %s AND tenant_slug = %s RETURNING id, client_id, kind, title, status, created_at, approved_at;",
+                (status, status, deliverable_id, tenant),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    if not row:
+        return _portal_error(404, "Deliverable not found in this workspace.")
+    return {"ok": True, "deliverable": _ws_deliverable_out(row, False)}
+
+
+@app.get("/api/client-portal/deliverables")
+def client_portal_deliverables(request: Request, tenantSlug: str | None = None, tenant_slug: str | None = None):
+    """Portal clients read ONLY their own APPROVED deliverables (client id derived from the session)."""
+    tenant = resolve_write_tenant_scope(request, tenantSlug or tenant_slug)
+    kind, actor = _comms_viewer(request, tenant)
+    if kind != "client" or not actor:
+        raise HTTPException(status_code=401 if kind == "public" else 403, detail="Client portal sign-in required")
+    with connect_tenant_db(tenant) as conn:
+        _ensure_ws_clients_schema(conn, tenant)
+        cid = (actor.get("customer_id") or "").strip() or _comms_customer_by_email(conn, tenant, actor.get("email") or "")
+        if not cid:
+            return {"tenantSlug": tenant, "deliverables": []}
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, client_id, kind, title, status, created_at, approved_at, payload FROM eemp.client_deliverables "
+                "WHERE tenant_slug = %s AND client_id = %s AND status = 'approved' ORDER BY approved_at DESC NULLS LAST LIMIT 100;",
+                (tenant, cid),
+            )
+            rows = cur.fetchall()
+    return {"tenantSlug": tenant, "deliverables": [_ws_deliverable_out(r, True) for r in rows]}
+
+
 @app.get("/api/id-engine/registry")
 def id_engine_registry(
     request: Request,
@@ -9365,6 +10328,8 @@ class _SiteMetaParser(HTMLParser):
         self.meta_description = ""
         self.has_open_graph = False
         self.html_lang = ""
+        self.site_name = ""
+        self.theme_color = ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -9386,6 +10351,12 @@ class _SiteMetaParser(HTMLParser):
                 self.meta_description = content[:300]
             if prop.startswith("og:") and content:
                 self.has_open_graph = True
+            if prop == "og:site_name" and content and not self.site_name:
+                self.site_name = content[:120]
+            if name == "application-name" and content and not self.site_name:
+                self.site_name = content[:120]
+            if name == "theme-color" and content and not self.theme_color and re.fullmatch(r"#[0-9a-fA-F]{3,8}", content):
+                self.theme_color = content
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -9519,6 +10490,8 @@ async def inspect_site(request: Request):
         headings: list[str] = []
         text_snippet = ""
         detected_language = "unknown"
+        site_name = ""
+        theme_color = ""
 
         if raw_bytes and ("html" in content_type or not content_type or b"<html" in raw_bytes[:512].lower()):
             html_text = raw_bytes.decode("utf-8", errors="ignore")
@@ -9531,6 +10504,8 @@ async def inspect_site(request: Request):
             meta_description = parser.meta_description
             has_open_graph = parser.has_open_graph
             headings = parser.headings
+            site_name = parser.site_name
+            theme_color = parser.theme_color
             text_snippet = " ".join(parser.text_parts)[:280]
             detected_language = _detect_page_language(
                 parser.html_lang,
@@ -9552,6 +10527,10 @@ async def inspect_site(request: Request):
             "hasOpenGraph": has_open_graph,
             "auditedAt": audited_at,
         }
+        if site_name:
+            audit["siteName"] = site_name
+        if theme_color:
+            audit["themeColor"] = theme_color
         if note:
             audit["note"] = note
 
@@ -11477,6 +12456,882 @@ async def generate_plan(request: Request):
         if not settled_or_refunded and reservation and not reservation.get("exempt"):
             _refund_ai_reservation(reservation["reservationId"], reason=f"plan_generation_error:{type(exc).__name__}")
         raise
+
+
+# =============================================================================
+# CLIENT-SCOPED AI GENERATOR ENDPOINTS (BRAND, GRAPHIC, MEDIA, CAMPAIGNS, ADS, FUNNEL)
+# Strictly tenant-isolated via require_authenticated_scope(..., allow_all=False) + CSRF middleware.
+# =============================================================================
+
+_HEX_RE = re.compile(r"#[0-9a-fA-F]{6}")
+_RATIO_DIMS: dict[str, tuple[int, int]] = {
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+    "9:16": (1080, 1920),
+    "16:9": (1600, 900),
+    "3:4": (1200, 1600),
+    "4:3": (1440, 1080),
+    "21:9": (1890, 810),
+}
+
+
+def _resolve_generator_tenant(request: Request, body: dict[str, Any] | None = None) -> str:
+    raw = None
+    if isinstance(body, dict):
+        raw = (
+            body.get("tenantSlug")
+            or body.get("productionSlug")
+            or body.get("workspaceSlug")
+            or body.get("tenant_slug")
+        )
+        if not raw and isinstance(body.get("productions"), list) and body["productions"]:
+            first = body["productions"][0]
+            if isinstance(first, dict):
+                raw = first.get("slug")
+    if not raw:
+        raw = (
+            request.headers.get("X-Tenant-Slug")
+            or request.headers.get("X-Workspace-Slug")
+            or request.headers.get("X-Tenant-Auth-Slug")
+        )
+    resolved = require_authenticated_scope(
+        request,
+        str(raw) if isinstance(raw, str) and raw.strip() else None,
+        allow_all=False,
+    )
+    _reject_portal_client(request, resolved)
+    return resolved
+
+
+def _gen_monogram(name_en: str, name_ar: str = "") -> str:
+    raw = (name_en or name_ar or "BR").strip()
+    latin = re.findall(r"[A-Za-z0-9]+", raw)
+    if len(latin) >= 2:
+        return "".join(w[0] for w in latin[:3]).upper()
+    if len(latin) == 1:
+        return latin[0][:3].upper()
+    compact = re.sub(r"\s+", "", raw)
+    return (compact[:2] or "BR").upper()
+
+
+def _extract_hex(text: str, default: str = "#0F766E") -> str:
+    m = _HEX_RE.search(text or "")
+    return m.group(0).upper() if m else default
+
+
+def _call_gemini_json(prompt: str, timeout: int = 28) -> dict[str, Any] | None:
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return None
+    for model_id in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_id}:generateContent?key={api_key}"
+        )
+        payload = json.dumps(
+            {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "temperature": 0.45,
+                },
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            text = (
+                raw.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            )
+            cleaned = text.strip()
+            if cleaned.startswith("```"):
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.S).strip()
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+    return None
+
+
+def _call_gemini_image(prompt: str, aspect_ratio: str = "1:1", image_data_url: str | None = None) -> tuple[str, str, str] | None:
+    """Attempts native Gemini image generation/editing; returns (data_url, mime_type, model) or None."""
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return None
+    parts: list[dict[str, Any]] = []
+    if image_data_url and "," in image_data_url and image_data_url.startswith("data:image/"):
+        header, b64_data = image_data_url.split(",", 1)
+        mime_in = header.split(";")[0].replace("data:", "")
+        if mime_in in ("image/png", "image/jpeg", "image/webp"):
+            parts.append({"inlineData": {"mimeType": mime_in, "data": b64_data}})
+    parts.append({"text": f"{prompt}\nAspect ratio: {aspect_ratio}. Clean commercial art, no embedded text or watermarks."})
+
+    for model_id in ("gemini-2.5-flash-image-preview", "gemini-2.0-flash-exp-image-generation"):
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_id}:generateContent?key={api_key}"
+        )
+        payload = json.dumps(
+            {
+                "contents": [{"parts": parts}],
+                "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            for cand in raw.get("candidates") or []:
+                for part in (cand.get("content") or {}).get("parts") or []:
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if isinstance(inline, dict) and inline.get("data"):
+                        mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                        return (f"data:{mime};base64,{inline['data']}", mime, model_id)
+        except Exception:
+            continue
+    return None
+
+
+def _synthesize_editorial_artwork_svg(prompt: str, aspect_ratio: str) -> str:
+    """High-resolution client-palette architectural SVG artwork fallback compatible with Canvas PNG export."""
+    w, h = _RATIO_DIMS.get(aspect_ratio, (1080, 1080))
+    hexes = _HEX_RE.findall(prompt or "")
+    primary = hexes[0] if len(hexes) >= 1 else "#0F766E"
+    secondary = hexes[1] if len(hexes) >= 2 else "#0F172A"
+    accent = hexes[2] if len(hexes) >= 3 else "#D97706"
+    seed = abs(hash(prompt or "art")) % 360
+    cx1 = int(w * (0.22 + (seed % 35) / 100.0))
+    cy1 = int(h * (0.28 + ((seed * 3) % 30) / 100.0))
+    cx2 = int(w * (0.76 - (seed % 25) / 100.0))
+    cy2 = int(h * (0.68 - ((seed * 5) % 25) / 100.0))
+    r1 = int(min(w, h) * 0.42)
+    r2 = int(min(w, h) * 0.34)
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+        f'<defs>'
+        f'<linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<stop offset="0%" stop-color="{secondary}"/>'
+        f'<stop offset="55%" stop-color="{primary}"/>'
+        f'<stop offset="100%" stop-color="#0B1220"/>'
+        f'</linearGradient>'
+        f'<radialGradient id="g1" cx="50%" cy="50%" r="50%">'
+        f'<stop offset="0%" stop-color="{accent}" stop-opacity="0.45"/>'
+        f'<stop offset="100%" stop-color="{accent}" stop-opacity="0"/>'
+        f'</radialGradient>'
+        f'<radialGradient id="g2" cx="50%" cy="50%" r="50%">'
+        f'<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>'
+        f'<stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>'
+        f'</radialGradient>'
+        f'</defs>'
+        f'<rect width="{w}" height="{h}" fill="url(#bg)"/>'
+        f'<circle cx="{cx1}" cy="{cy1}" r="{r1}" fill="url(#g1)"/>'
+        f'<circle cx="{cx2}" cy="{cy2}" r="{r2}" fill="url(#g2)"/>'
+        f'<g stroke="#FFFFFF" stroke-opacity="0.12" fill="none" stroke-width="2">'
+        f'<rect x="{int(w*0.08)}" y="{int(h*0.08)}" width="{int(w*0.84)}" height="{int(h*0.84)}" rx="28"/>'
+        f'<line x1="0" y1="{int(h*0.62)}" x2="{w}" y2="{int(h*0.36)}"/>'
+        f'<circle cx="{int(w*0.72)}" cy="{int(h*0.30)}" r="{int(min(w,h)*0.18)}"/>'
+        f'<circle cx="{int(w*0.72)}" cy="{int(h*0.30)}" r="{int(min(w,h)*0.27)}" stroke-opacity="0.07"/>'
+        f'</g>'
+        f'<polygon points="{int(w*0.58)},{int(h*0.18)} {int(w*0.92)},{int(h*0.44)} {int(w*0.68)},{int(h*0.76)}" '
+        f'fill="{accent}" fill-opacity="0.14"/>'
+        f'</svg>'
+    )
+    b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{b64}"
+
+
+def _build_default_brand_identity(
+    slug: str,
+    name_en: str,
+    name_ar: str,
+    url: str,
+    sector_en: str,
+    summary_en: str,
+    summary_ar: str,
+    markets: list[str],
+    personality: str,
+) -> dict[str, Any]:
+    primary = _extract_hex(personality, "#0F766E")
+    monogram = _gen_monogram(name_en, name_ar)
+    market_str = ", ".join(markets[:5]) if markets else "MENA & GCC"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_host = (url or f"https://{slug}.marketing-ye.online").replace("https://", "").replace("http://", "").rstrip("/")
+    svg_inner = (
+        f'<rect x="14" y="14" width="92" height="92" rx="22" fill="{primary}" fill-opacity="0.14" stroke="{primary}" stroke-width="4"/>'
+        f'<path d="M36 78 L60 32 L84 78 Z" fill="none" stroke="{primary}" stroke-width="5" stroke-linejoin="round"/>'
+        f'<circle cx="60" cy="64" r="7" fill="#D97706"/>'
+    )
+    return {
+        "tenantSlug": slug,
+        "tenantNameEn": name_en,
+        "tenantNameAr": name_ar,
+        "tenantUrl": url or "",
+        "generatedAt": now_iso,
+        "archetype": {"en": f"Trusted {sector_en} Authority", "ar": f"المرجع الموثوق في قطاع {sector_en}"},
+        "brandStory": {
+            "en": summary_en or f"{name_en} delivers reliable, modern {sector_en} solutions tailored for customers across {market_str}.",
+            "ar": summary_ar or f"تقدم {name_ar} حلولاً حديثة وموثوقة في قطاع {sector_en} مصممة لأسواق {market_str}.",
+        },
+        "mission": {
+            "en": f"Empower clients across {market_str} with transparent, high-trust {sector_en} delivery.",
+            "ar": f"تمكين العملاء في {market_str} عبر خدمات عالية الموثوقية والشفافية في {sector_en}.",
+        },
+        "vision": {
+            "en": f"Become the benchmark bilingual {sector_en} brand in {market_str}.",
+            "ar": f"أن نكون العلامة المرجعية الأولى في قطاع {sector_en} على مستوى {market_str}.",
+        },
+        "tagline": {
+            "en": f"{name_en} — Built for Clarity & Growth",
+            "ar": f"{name_ar} — وضوح وثقة لنمو مستدام",
+        },
+        "elevatorPitch": {
+            "en": f"{name_en} combines modern execution with regional market insight to help clients achieve measurable outcomes in {market_str}.",
+            "ar": f"تجمع {name_ar} بين التنفيذ الاحترافي وفهم السوق الإقليمي لتحقيق نتائج ملموسة للعملاء في {market_str}.",
+        },
+        "coreValues": [
+            {"en": "Measurable Reliability", "ar": "الموثوقية القابلة للقياس"},
+            {"en": "Executive Clarity", "ar": "الوضوح المؤسسي"},
+            {"en": "Client-First Execution", "ar": "التنفيذ المتمحور حول العميل"},
+            {"en": "Regional Craftsmanship", "ar": "الإتقان الإقليمي"},
+        ],
+        "voiceAttributes": [
+            {"en": "Confident & Direct", "ar": "واثق ومباشر"},
+            {"en": "Warm & Executive", "ar": "ودود ومؤسسي"},
+            {"en": "Evidence-Backed", "ar": "مدعوم بالنتائج"},
+        ],
+        "messagingPillars": [
+            {
+                "pillar": {"en": "Speed & Dependability", "ar": "السرعة والموثوقية"},
+                "proofPoint": {"en": f"Dedicated regional workflows across {market_str}", "ar": f"تشغيل مخصص لأسواق {market_str}"},
+                "headlineSample": {"en": f"Move faster with {name_en}", "ar": f"انطلق بسرعة وثقة مع {name_ar}"},
+            },
+            {
+                "pillar": {"en": "Tailored Bilingual Experience", "ar": "تجربة ثنائية اللغة متكاملة"},
+                "proofPoint": {"en": "Seamless Arabic & English communication at every touchpoint", "ar": "تواصل سلس بالعربية والإنجليزية في كل نقطة اتصال"},
+                "headlineSample": {"en": f"Built for your market, ready today", "ar": f"مصمم لسوقك وجاهز اليوم"},
+            },
+            {
+                "pillar": {"en": "Transparent ROI", "ar": "عائد واضح وملموس"},
+                "proofPoint": {"en": "Clear milestones, deliverables, and measurable KPIs", "ar": "مراحل واضحة ومخرجات قابلة للقياس"},
+                "headlineSample": {"en": f"Results you can verify with {name_en}", "ar": f"نتائج يمكنك قياسها مع {name_ar}"},
+            },
+        ],
+        "usageDos": [
+            {"en": "Maintain clear breathing room around the monogram mark.", "ar": "الحفاظ على مساحة أمان واضحة حول الشعار والرمز المختصر."},
+            {"en": "Pair primary brand color with crisp high-contrast neutral backgrounds.", "ar": "دمج اللون الرئيسي مع خلفيات محايدة عالية التباين."},
+        ],
+        "usageDonts": [
+            {"en": "Do not distort proportions or apply unapproved neon gradients.", "ar": "عدم مطّ الشعار أو استخدام تدرجات غير معتمدة."},
+            {"en": "Do not place low-contrast typography over busy imagery without a scrim.", "ar": "عدم وضع نصوص منخفضة التباين فوق الصور دون طبقة تعتيم."},
+        ],
+        "monogram": monogram,
+        "svgInnerElements": svg_inner,
+        "palette": [
+            {"role": "primary", "nameEn": "Signature Primary", "nameAr": "اللون الأساسي للعلامة", "hex": primary, "usageEn": "Primary CTA, brand mark & key headers", "usageAr": "الأزرار الرئيسية والشعار والعناوين"},
+            {"role": "secondary", "nameEn": "Deep Executive Slate", "nameAr": "الأردوازي المؤسسي الداكن", "hex": "#0F172A", "usageEn": "Dark surfaces, typography & contrast anchors", "usageAr": "الخلفيات الداكنة والنصوص الرئيسية"},
+            {"role": "accent", "nameEn": "Warm Highlight Gold", "nameAr": "الذهبي الدافئ المميز", "hex": "#D97706", "usageEn": "Badges, highlights & promotional callouts", "usageAr": "الشارات والتمييز والعروض"},
+            {"role": "surfaceLight", "nameEn": "Editorial Alabaster", "nameAr": "الأبيض التحريري الهادئ", "hex": "#F8FAFC", "usageEn": "Light page backgrounds & stationery paper", "usageAr": "خلفيات الصفحات والمستندات الرسمية"},
+            {"role": "surfaceDark", "nameEn": "Obsidian Canvas", "nameAr": "الداكن العميق", "hex": "#0B1120", "usageEn": "Hero banners, dark cards & decks", "usageAr": "البانرات والعروض الداكنة"},
+            {"role": "neutralMuted", "nameEn": "Balanced Graphite", "nameAr": "الرمادي المتوازن", "hex": "#475569", "usageEn": "Secondary body copy & metadata", "usageAr": "النصوص الثانوية والبيانات المساندة"},
+        ],
+        "typography": {
+            "displayEn": "Plus Jakarta Sans",
+            "bodyEn": "Inter",
+            "arabicFont": "IBM Plex Sans Arabic",
+            "monoFont": "JetBrains Mono",
+            "rationale": {
+                "en": "Clean geometric Latin paired with crisp, legible Arabic editorial strokes for bilingual authority.",
+                "ar": "توافق بصري متوازن بين الخط اللاتيني الهندسي وخط IBM Plex Arabic للوضوح الفائق في المستندات والويب.",
+            },
+        },
+        "brandedDocs": {
+            "letterhead": {
+                "departmentLine": {"en": "Executive Office & Client Relations", "ar": "المكتب التنفيذي وعلاقات العملاء"},
+                "defaultSubject": {"en": f"Official Partnership Proposal — {name_en}", "ar": f"خطاب شراكة رسمي — {name_ar}"},
+                "salutation": {"en": "Dear Valued Partner,", "ar": "شريكنا الكريم، تحية طيبة وبعد،"},
+                "openingParagraph": {"en": f"Thank you for connecting with {name_en}. We are pleased to present our structured approach tailored to your goals.", "ar": f"نشكركم على تواصلكم مع {name_ar}، ويسعدنا تقديم مقترحنا المخصص لتحقيق أهدافكم."},
+                "bodyParagraph": {"en": f"Our team delivers end-to-end {sector_en} execution across {market_str} with transparent timelines and dedicated account support.", "ar": f"يعمل فريقنا على تنفيذ متكامل في قطاع {sector_en} عبر أسواق {market_str} وفق جدول واضح ومتابعة مستمرة."},
+                "closingLine": {"en": "We look forward to building lasting value together.", "ar": "نتطلع إلى شراكة مثمرة ونجاح مشترك."},
+                "signatoryName": f"{name_en} Leadership",
+                "signatoryTitle": {"en": "Managing Director", "ar": "المدير التنفيذي"},
+                "footerAddress": {"en": f"{market_str} · {clean_host}", "ar": f"{market_str} · {clean_host}"},
+            },
+            "proposal": {
+                "documentTitle": {"en": f"{name_en} Commercial Proposal", "ar": f"العرض التجاري — {name_ar}"},
+                "executiveSummary": {"en": f"A turnkey {sector_en} engagement designed to elevate brand presence and conversion performance.", "ar": f"مبادرة متكاملة في {sector_en} لرفع حضور العلامة التجارية وتحقيق نمو ملموس."},
+                "scopeDeliverables": [
+                    {"en": "Discovery, audit & strategic blueprint", "ar": "التحليل والفحص وخارطة الطريق الاستراتيجية"},
+                    {"en": "Bilingual creative & brand asset production", "ar": "إنتاج الأصول الإبداعية والهوية ثنائية اللغة"},
+                    {"en": "Launch execution, tracking & executive reporting", "ar": "الإطلاق والمتابعة وتقارير الأداء التنفيذية"},
+                ],
+                "timelineWeeks": 6,
+                "investmentItems": [
+                    {"item": {"en": "Strategy & Brand Architecture", "ar": "الاستراتيجية وبناء الهوية"}, "amountUsd": 1200},
+                    {"item": {"en": "Creative Production & Launch Assets", "ar": "الإنتاج الإبداعي وأصول الإطلاق"}, "amountUsd": 1500},
+                ],
+                "paymentTerms": {"en": "50% upon kickoff, 50% upon final deliverable approval.", "ar": "50% عند البدء و50% عند اعتماد المخرجات النهائية."},
+            },
+            "invoice": {
+                "invoicePrefix": f"{monogram}-INV",
+                "paymentInstructions": {"en": "Settle via bank transfer or approved payment link within 15 days.", "ar": "يتم السداد عبر التحويل البنكي أو رابط الدفع المعتمد خلال 15 يوماً."},
+                "taxNote": {"en": "Applicable regional VAT calculated per local regulations.", "ar": "تُحتسب ضريبة القيمة المضافة وفق الأنظمة المحلية المعمول بها."},
+                "defaultLineItems": [
+                    {"description": {"en": f"{name_en} Core Service Package", "ar": f"الباقة الأساسية — {name_ar}"}, "qty": 1, "unitPriceUsd": 1500},
+                ],
+            },
+            "emailSignature": {
+                "fullName": f"{name_en} Team",
+                "roleTitle": {"en": "Client Success & Growth", "ar": "نجاح العملاء والنمو"},
+                "phone": "+966 50 000 0000",
+                "email": f"hello@{clean_host}" if "." in clean_host else "hello@client-brand.com",
+                "website": url or f"https://{clean_host}",
+                "ctaLine": {"en": "Book a quick discovery call", "ar": "احجز مكالمة تعريفية سريعة"},
+            },
+            "pitchDeckSlides": [
+                {"slideNumber": 1, "title": {"en": name_en, "ar": name_ar}, "keyMessage": {"en": f"Redefining {sector_en} across {market_str}", "ar": f"إعادة تعريف التميز في {sector_en} عبر {market_str}"}, "visualNote": "Full-bleed brand hero with monogram lockup"},
+                {"slideNumber": 2, "title": {"en": "The Market Opportunity", "ar": "فرصة السوق"}, "keyMessage": {"en": f"Growing demand for dependable {sector_en} partners.", "ar": f"طلب متزايد على حلول موثوقة في {sector_en}."}, "visualNote": "Clean regional metric cards"},
+                {"slideNumber": 3, "title": {"en": "Our Solution", "ar": "الحل الذي نقدمه"}, "keyMessage": {"en": summary_en or f"Structured bilingual execution by {name_en}.", "ar": summary_ar or f"تنفيذ ثنائي اللغة متكامل من {name_ar}."}, "visualNote": "3-pillar visual diagram"},
+                {"slideNumber": 4, "title": {"en": "Next Steps", "ar": "الخطوات القادمة"}, "keyMessage": {"en": "Launch in weeks with clear milestones and KPIs.", "ar": "انطلاق سريع خلال أسابيع بمؤشرات أداء واضحة."}, "visualNote": "Timeline bar with direct CTA"},
+            ],
+        },
+    }
+
+
+@app.post("/api/generate-brand-identity")
+async def generate_brand_identity(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    resolved_slug = _resolve_generator_tenant(request, b)
+    name_en = _clean_str(b.get("tenantNameEn") or b.get("companyName"), resolved_slug, 160)
+    name_ar = _clean_str(b.get("tenantNameAr"), name_en, 160)
+    url = _clean_str(b.get("tenantUrl"), "", 300)
+    sector_en = _clean_str(b.get("sectorEn"), "Modern Business", 160)
+    summary_en = _clean_str(b.get("summaryEn"), "", 900)
+    summary_ar = _clean_str(b.get("summaryAr"), "", 900)
+    markets = [str(m).strip() for m in (b.get("targetMarkets") or []) if str(m).strip()][:10]
+    personality = _clean_str(b.get("personalityNotes"), "", 600)
+
+    fallback = _build_default_brand_identity(
+        resolved_slug, name_en, name_ar, url, sector_en, summary_en, summary_ar, markets, personality
+    )
+    prompt = (
+        f"You are an executive MENA bilingual brand director. Create a cohesive brand identity JSON for '{name_en}' ({name_ar}), "
+        f"sector: '{sector_en}', URL: '{url}', target markets: {json.dumps(markets, ensure_ascii=False)}, "
+        f"summary: '{summary_en}', direction/color hint: '{personality}'.\n"
+        "Return ONLY valid JSON with keys: archetype, brandStory, mission, vision, tagline, elevatorPitch "
+        "(each {\"en\":\"...\",\"ar\":\"...\"}), monogram (2-3 uppercase chars), "
+        "primaryHex (6-digit hex), secondaryHex (6-digit hex), accentHex (6-digit hex), "
+        "coreValues (4 bilingual items), voiceAttributes (3 bilingual items), "
+        "messagingPillars (3 items with pillar, proofPoint, headlineSample each bilingual)."
+    )
+    ai_res = _call_gemini_json(prompt, timeout=25)
+    if isinstance(ai_res, dict):
+        for k in ("archetype", "brandStory", "mission", "vision", "tagline", "elevatorPitch"):
+            if isinstance(ai_res.get(k), dict) and ai_res[k].get("en") and ai_res[k].get("ar"):
+                fallback[k] = {"en": str(ai_res[k]["en"]), "ar": str(ai_res[k]["ar"])}
+        if isinstance(ai_res.get("monogram"), str) and 1 <= len(ai_res["monogram"].strip()) <= 4:
+            fallback["monogram"] = ai_res["monogram"].strip().upper()
+        if isinstance(ai_res.get("primaryHex"), str) and _HEX_RE.fullmatch(ai_res["primaryHex"].strip()):
+            fallback["palette"][0]["hex"] = ai_res["primaryHex"].strip().upper()
+        if isinstance(ai_res.get("secondaryHex"), str) and _HEX_RE.fullmatch(ai_res["secondaryHex"].strip()):
+            fallback["palette"][1]["hex"] = ai_res["secondaryHex"].strip().upper()
+        if isinstance(ai_res.get("accentHex"), str) and _HEX_RE.fullmatch(ai_res["accentHex"].strip()):
+            fallback["palette"][2]["hex"] = ai_res["accentHex"].strip().upper()
+        if isinstance(ai_res.get("coreValues"), list) and len(ai_res["coreValues"]) >= 2:
+            valid_cv = [v for v in ai_res["coreValues"] if isinstance(v, dict) and v.get("en") and v.get("ar")]
+            if valid_cv:
+                fallback["coreValues"] = valid_cv[:6]
+        if isinstance(ai_res.get("voiceAttributes"), list) and len(ai_res["voiceAttributes"]) >= 2:
+            valid_va = [v for v in ai_res["voiceAttributes"] if isinstance(v, dict) and v.get("en") and v.get("ar")]
+            if valid_va:
+                fallback["voiceAttributes"] = valid_va[:5]
+        if isinstance(ai_res.get("messagingPillars"), list) and len(ai_res["messagingPillars"]) >= 2:
+            valid_mp = [
+                p for p in ai_res["messagingPillars"]
+                if isinstance(p, dict) and isinstance(p.get("pillar"), dict) and isinstance(p.get("proofPoint"), dict) and isinstance(p.get("headlineSample"), dict)
+            ]
+            if valid_mp:
+                fallback["messagingPillars"] = valid_mp[:4]
+    return {"ok": True, "brandIdentity": fallback}
+
+
+@app.post("/api/ai/enhance-graphic-brief")
+async def ai_enhance_graphic_brief(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    _resolve_generator_tenant(request, b)
+    brief = _clean_str(b.get("brief"), "", 1000)
+    if not brief:
+        return JSONResponse(status_code=400, content={"error": "brief is required."})
+    brand_en = _clean_str(b.get("brandNameEn"), "Client Brand", 120)
+    brand_ar = _clean_str(b.get("brandNameAr"), brand_en, 120)
+    fmt = _clean_str(b.get("formatLabel"), "Social Ad Square (1:1)", 120)
+    style = _clean_str(b.get("styleLabel"), "Architectural Editorial", 240)
+    p_hex = _extract_hex(str(b.get("primaryHex") or ""), "#0F766E")
+    s_hex = _extract_hex(str(b.get("secondaryHex") or ""), "#0F172A")
+
+    prompt = (
+        f"You are an executive art director. Enhance this campaign brief for '{brand_en}' ({brand_ar}).\n"
+        f"Brief: {brief}\nFormat: {fmt}\nStyle: {style}\nColors: {p_hex}, {s_hex}.\n"
+        "Return ONLY valid JSON with keys: title, artDirectionPrompt (English visual prompt with no text/watermarks), "
+        "kickerEn, kickerAr, headlineEn, headlineAr, ctaEn, ctaAr."
+    )
+    ai_res = _call_gemini_json(prompt, timeout=20)
+    if isinstance(ai_res, dict) and ai_res.get("artDirectionPrompt"):
+        return {
+            "title": str(ai_res.get("title") or f"{brand_en} Campaign Visual"),
+            "artDirectionPrompt": str(ai_res["artDirectionPrompt"]),
+            "kickerEn": str(ai_res.get("kickerEn") or brand_en),
+            "kickerAr": str(ai_res.get("kickerAr") or brand_ar),
+            "headlineEn": str(ai_res.get("headlineEn") or f"Elevate your growth with {brand_en}"),
+            "headlineAr": str(ai_res.get("headlineAr") or f"ارتقِ بأعمالك مع {brand_ar}"),
+            "ctaEn": str(ai_res.get("ctaEn") or "Explore Now"),
+            "ctaAr": str(ai_res.get("ctaAr") or "اكتشف الآن"),
+        }
+    return {
+        "title": f"{brand_en} Key Visual",
+        "artDirectionPrompt": f"High-craft commercial editorial studio artwork for {brand_en}, {style}, balanced palette harmony of {p_hex} and {s_hex}, crisp architectural lighting, clean negative space for typography, 8k photography, no text.",
+        "kickerEn": f"{brand_en} · Featured Campaign",
+        "kickerAr": f"{brand_ar} · حملة مميزة",
+        "headlineEn": f"Scale with {brand_en}",
+        "headlineAr": f"انطلق نحو النمو مع {brand_ar}",
+        "ctaEn": "Get Started",
+        "ctaAr": "ابدأ الآن",
+    }
+
+
+@app.post("/api/ai/generate-image")
+async def ai_generate_image(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    _resolve_generator_tenant(request, b)
+    prompt = _clean_str(b.get("prompt"), "", 1800)
+    if len(prompt) < 6:
+        return JSONResponse(status_code=400, content={"error": "A descriptive image prompt is required."})
+    aspect_ratio = str(b.get("aspectRatio") or "1:1")
+    if aspect_ratio not in _RATIO_DIMS:
+        aspect_ratio = "1:1"
+    quality = str(b.get("quality") or "pro")
+    res_label = "2K" if quality == "pro_2k" else ("1K" if quality == "pro" else "standard")
+
+    ai_img = _call_gemini_image(prompt, aspect_ratio)
+    if ai_img:
+        data_url, mime, model_used = ai_img
+        return {
+            "imageDataUrl": data_url,
+            "mimeType": mime,
+            "model": model_used,
+            "aspectRatio": aspect_ratio,
+            "resolution": res_label,
+        }
+    svg_url = _synthesize_editorial_artwork_svg(prompt, aspect_ratio)
+    return {
+        "imageDataUrl": svg_url,
+        "mimeType": "image/svg+xml",
+        "model": "client-editorial-vector",
+        "aspectRatio": aspect_ratio,
+        "resolution": res_label,
+    }
+
+
+@app.post("/api/ai/edit-graphic")
+async def ai_edit_graphic(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    _resolve_generator_tenant(request, b)
+    instruction = _clean_str(b.get("instruction"), "", 1200)
+    image_data_url = str(b.get("imageDataUrl") or "")
+    if len(instruction) < 4:
+        return JSONResponse(status_code=400, content={"error": "A visual edit instruction is required."})
+    aspect_ratio = str(b.get("aspectRatio") or "1:1")
+    if aspect_ratio not in _RATIO_DIMS:
+        aspect_ratio = "1:1"
+    quality = str(b.get("quality") or "pro")
+    res_label = "2K" if quality == "pro_2k" else ("1K" if quality == "pro" else "standard")
+
+    ai_img = _call_gemini_image(f"Edit this artwork: {instruction}", aspect_ratio, image_data_url=image_data_url)
+    if ai_img:
+        data_url, mime, model_used = ai_img
+        return {
+            "imageDataUrl": data_url,
+            "mimeType": mime,
+            "model": model_used,
+            "aspectRatio": aspect_ratio,
+            "resolution": res_label,
+        }
+    svg_url = _synthesize_editorial_artwork_svg(instruction, aspect_ratio)
+    return {
+        "imageDataUrl": svg_url,
+        "mimeType": "image/svg+xml",
+        "model": "client-editorial-remix",
+        "aspectRatio": aspect_ratio,
+        "resolution": res_label,
+    }
+
+
+@app.post("/api/generate-multi-campaign")
+async def generate_multi_campaign(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    resolved_slug = _resolve_generator_tenant(request, b)
+    prods = b.get("productions") if isinstance(b.get("productions"), list) else []
+    if not prods:
+        prods = [{"slug": resolved_slug, "nameEn": resolved_slug, "nameAr": resolved_slug}]
+    first = prods[0] if isinstance(prods[0], dict) else {}
+    primary_en = _clean_str(first.get("nameEn"), resolved_slug, 140)
+    primary_ar = _clean_str(first.get("nameAr"), primary_en, 140)
+    slugs = [str(p.get("slug") or resolved_slug) for p in prods if isinstance(p, dict)]
+    names_en = [str(p.get("nameEn") or resolved_slug) for p in prods if isinstance(p, dict)]
+    total_budget = max(500, int(float(b.get("totalBudgetUsd") or 3000)))
+    duration_days = max(14, int(float(b.get("durationDays") or 60)))
+    objective = _clean_str(b.get("primaryObjective"), "Lead generation & brand growth", 300)
+    markets = _clean_str(b.get("targetMarkets"), "Riyadh, Jeddah, Sana'a, Aden", 300)
+    brief_notes = _clean_str(b.get("briefNotes"), "", 600)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    fallback_plan = {
+        "id": f"mc_{uuid.uuid4().hex[:12]}",
+        "generatedAt": now_iso,
+        "selectedSlugs": slugs,
+        "totalBudgetUsd": total_budget,
+        "durationDays": duration_days,
+        "programTitle": {
+            "en": f"{primary_en} — {duration_days}-Day Multi-Channel Growth Program",
+            "ar": f"{primary_ar} — برنامج النمو متعدد القنوات ({duration_days} يوماً)",
+        },
+        "executiveOverview": {
+            "en": f"Coordinated {duration_days}-day bilingual campaign program allocating ${total_budget:,} across {markets} to achieve {objective}.",
+            "ar": f"برنامج حملات ثنائي اللغة لمدة {duration_days} يوماً بميزانية ${total_budget:,} في {markets} لتحقيق {objective}.",
+        },
+        "sharedAudienceThesis": {
+            "en": f"Decision makers and high-intent buyers in {markets} responding to direct bilingual proof and instant WhatsApp qualification.",
+            "ar": f"صناع القرار والعملاء ذوو نية الشراء العالية في {markets} الذين يستجيبون للعروض الواضحة والتواصل المباشر عبر واتساب.",
+        },
+        "campaigns": [
+            {
+                "campaignCode": "CMP-01",
+                "name": {"en": f"{primary_en} Authority & Reach Wave", "ar": f"موجة الانتشار وبناء الثقة — {primary_ar}"},
+                "platformsInvolved": names_en,
+                "funnelStage": "awareness",
+                "budgetSharePercent": 35,
+                "budgetUsd": round(total_budget * 0.35),
+                "durationDays": duration_days,
+                "coreHook": {"en": f"Discover how {primary_en} simplifies growth across {markets}", "ar": f"اكتشف كيف ترفع {primary_ar} كفاءة أعمالك في {markets}"},
+                "targetAudience": {"en": f"Founders, managers & buyers in {markets}", "ar": f"المؤسسون والمديرون والعملاء في {markets}"},
+                "channels": ["Meta (FB & IG)", "TikTok", "YouTube Shorts"],
+                "kpiTarget": {"en": "CTR > 2.2% · 120K+ qualified impressions", "ar": "نسبة نقر أعلى من 2.2% وأكثر من 120 ألف ظهور مستهدف"},
+                "creativeVisualPrompt": f"Editorial commercial campaign key visual for {primary_en}, {brief_notes or 'modern executive aesthetic'}, no text",
+                "promoVideoPrompt": f"6-second sleek commercial motion reel showcasing {primary_en} impact across {markets}",
+                "voiceoverScriptEn": f"Ready to elevate your operations? Meet {primary_en} — built for measurable results across {markets}.",
+                "voiceoverScriptAr": f"جاهز لتطوير أعمالك؟ تعرّف على {primary_ar} — الحل العملي المصمم لتحقيق نتائج ملموسة في {markets}.",
+            },
+            {
+                "campaignCode": "CMP-02",
+                "name": {"en": f"{primary_en} Direct Lead Capture (WhatsApp & Search)", "ar": f"استقطاب العملاء المباشر (واتساب وبحث جوجل) — {primary_ar}"},
+                "platformsInvolved": names_en,
+                "funnelStage": "conversion",
+                "budgetSharePercent": 45,
+                "budgetUsd": round(total_budget * 0.45),
+                "durationDays": duration_days,
+                "coreHook": {"en": f"Book your personalized {primary_en} consultation in 60 seconds", "ar": f"احجز استشارتك المخصصة مع {primary_ar} خلال 60 ثانية"},
+                "targetAudience": {"en": f"High-intent searchers & WhatsApp prospects in {markets}", "ar": f"الباحثون ذوو نية الشراء والعملاء عبر واتساب في {markets}"},
+                "channels": ["WhatsApp CTWA", "Google Search", "Meta Lead Ads"],
+                "kpiTarget": {"en": "45+ qualified leads/mo · CPL < $18", "ar": "أكثر من 45 عميلاً مؤهلاً شهرياً بتكلفة أقل من 18$"},
+                "creativeVisualPrompt": f"Clean high-conversion product showcase visual for {primary_en}, warm directional studio light, no text",
+                "promoVideoPrompt": f"6-second fast-paced conversion ad highlighting quick onboarding with {primary_en}",
+                "voiceoverScriptEn": f"Stop losing leads to slow follow-ups. Tap WhatsApp now to launch with {primary_en} today.",
+                "voiceoverScriptAr": f"لا تفوّت عملاءك بسبب بطء المتابعة. تواصل معنا عبر واتساب الآن وابدأ مع {primary_ar} اليوم.",
+            },
+            {
+                "campaignCode": "CMP-03",
+                "name": {"en": f"{primary_en} Retargeting & Proof Accelerator", "ar": f"إعادة الاستهداف وإغلاق الصفقات — {primary_ar}"},
+                "platformsInvolved": names_en,
+                "funnelStage": "retention",
+                "budgetSharePercent": 20,
+                "budgetUsd": total_budget - round(total_budget * 0.35) - round(total_budget * 0.45),
+                "durationDays": duration_days,
+                "coreHook": {"en": f"See why clients across {markets} trust {primary_en}", "ar": f"شاهد لماذا يثق العملاء في {markets} بـ {primary_ar}"},
+                "targetAudience": {"en": "Site visitors, video viewers & engaged leads (30-day window)", "ar": "زوار الموقع ومتفاعلو الإعلانات خلال آخر 30 يوماً"},
+                "channels": ["Meta Retargeting", "WhatsApp Broadcast", "LinkedIn"],
+                "kpiTarget": {"en": "28%+ demo-to-proposal conversion rate", "ar": "تحويل 28% فأكثر من العروض التعريفية إلى عملاء"},
+                "creativeVisualPrompt": f"Minimalist client proof & executive milestone visual for {primary_en}, crisp daylight, no text",
+                "promoVideoPrompt": f"6-second testimonial-style visual highlight reel for {primary_en}",
+                "voiceoverScriptEn": f"Trusted by growing teams across {markets}. Book your {primary_en} walkthrough today.",
+                "voiceoverScriptAr": f"خيار الفرق الطموحة في {markets}. احجز جلستك التعريفية مع {primary_ar} اليوم.",
+            },
+        ],
+        "launchTimeline": [
+            {"waveNumber": 1, "timeframeLabel": "Days 1–14", "focusTitle": {"en": "Tracking, Creatives & Soft Launch", "ar": "التتبع والإبداعيات والإطلاق التجريبي"}, "actions": {"en": "Install pixels/UTM tags, launch A/B creatives, validate WhatsApp lead routing.", "ar": "تفعيل البكسل وروابط التتبع، وإطلاق الاختبارات الإعلانية، والتحقق من تحويل رسائل واتساب."}},
+            {"waveNumber": 2, "timeframeLabel": f"Days 15–{max(30, duration_days - 15)}", "focusTitle": {"en": "Scale Winning Ad Sets", "ar": "توسيع الحملات الأعلى عائداً"}, "actions": {"en": "Shift 70% of spend to top-converting hooks and expand retargeting audiences.", "ar": "توجيه 70% من الميزانية إلى الإعلانات الأعلى تحويلاً وتوسيع شرائح إعادة الاستهداف."}},
+            {"waveNumber": 3, "timeframeLabel": f"Days {max(31, duration_days - 14)}–{duration_days}", "focusTitle": {"en": "Conversion Harvest & Executive Review", "ar": "حصاد التحويلات والمراجعة التنفيذية"}, "actions": {"en": "Run closing offers, compile ROAS/CPL report, and lock next quarter roadmap.", "ar": "إطلاق عروض الإغلاق، وإعداد تقرير العائد والتكلفة، واعتماد خطة الربع القادم."}},
+        ],
+    }
+
+    prompt = (
+        f"You are a senior MENA performance marketing director. Create a bilingual multi-campaign master plan JSON for {json.dumps(names_en, ensure_ascii=False)} "
+        f"(Arabic: {primary_ar}), total budget ${total_budget}, duration {duration_days} days, markets: {markets}, objective: {objective}, notes: {brief_notes}.\n"
+        "Return ONLY valid JSON with keys: programTitle, executiveOverview, sharedAudienceThesis (each {\"en\",\"ar\"}) "
+        "and campaigns (array of 3 objects with campaignCode, name {en,ar}, funnelStage in awareness|consideration|conversion|retention, "
+        "budgetSharePercent, coreHook {en,ar}, targetAudience {en,ar}, channels [], kpiTarget {en,ar}, voiceoverScriptEn, voiceoverScriptAr)."
+    )
+    ai_res = _call_gemini_json(prompt, timeout=25)
+    if isinstance(ai_res, dict):
+        for k in ("programTitle", "executiveOverview", "sharedAudienceThesis"):
+            if isinstance(ai_res.get(k), dict) and ai_res[k].get("en") and ai_res[k].get("ar"):
+                fallback_plan[k] = {"en": str(ai_res[k]["en"]), "ar": str(ai_res[k]["ar"])}
+        if isinstance(ai_res.get("campaigns"), list) and len(ai_res["campaigns"]) >= 2:
+            merged = []
+            for idx, c in enumerate(ai_res["campaigns"][:4]):
+                if not isinstance(c, dict) or not isinstance(c.get("name"), dict):
+                    continue
+                base = fallback_plan["campaigns"][min(idx, len(fallback_plan["campaigns"]) - 1)]
+                share = max(10, min(70, int(float(c.get("budgetSharePercent") or base["budgetSharePercent"]))))
+                merged.append({
+                    **base,
+                    "campaignCode": str(c.get("campaignCode") or f"CMP-0{idx+1}"),
+                    "name": {"en": str(c["name"].get("en") or base["name"]["en"]), "ar": str(c["name"].get("ar") or base["name"]["ar"])},
+                    "funnelStage": c.get("funnelStage") if c.get("funnelStage") in ("awareness", "consideration", "conversion", "retention") else base["funnelStage"],
+                    "budgetSharePercent": share,
+                    "budgetUsd": round(total_budget * (share / 100.0)),
+                    "coreHook": c.get("coreHook") if isinstance(c.get("coreHook"), dict) else base["coreHook"],
+                    "targetAudience": c.get("targetAudience") if isinstance(c.get("targetAudience"), dict) else base["targetAudience"],
+                    "channels": [str(ch) for ch in (c.get("channels") or base["channels"])][:5],
+                    "kpiTarget": c.get("kpiTarget") if isinstance(c.get("kpiTarget"), dict) else base["kpiTarget"],
+                    "voiceoverScriptEn": str(c.get("voiceoverScriptEn") or base["voiceoverScriptEn"]),
+                    "voiceoverScriptAr": str(c.get("voiceoverScriptAr") or base["voiceoverScriptAr"]),
+                })
+            if merged:
+                fallback_plan["campaigns"] = merged
+    return {"ok": True, "plan": fallback_plan}
+
+
+@app.post("/api/generate-ads-kit")
+async def generate_ads_kit(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    resolved_slug = _resolve_generator_tenant(request, b)
+    name_en = _clean_str(b.get("productionNameEn"), resolved_slug, 140)
+    name_ar = _clean_str(b.get("productionNameAr"), name_en, 140)
+    url = _clean_str(b.get("productionUrl"), "", 300)
+    offer = _clean_str(b.get("campaignOffer"), "Book a free 15-minute bilingual consultation", 300)
+    monthly = max(100, int(float(b.get("monthlyBudgetUsd") or 1500)))
+    markets = [str(m).strip() for m in (b.get("targetMarkets") or ["Riyadh", "Sana'a"]) if str(m).strip()][:8]
+    markets_str = ", ".join(markets)
+    platforms = [str(p) for p in (b.get("platforms") or ["meta", "whatsapp_ctwa", "tiktok", "google_search"])][:7]
+    labels = {
+        "meta": "Meta (FB & IG)",
+        "whatsapp_ctwa": "WhatsApp Click-to-Chat",
+        "tiktok": "TikTok Ads",
+        "google_search": "Google Search",
+        "snapchat": "Snapchat MENA",
+        "x": "X Ads",
+        "linkedin": "LinkedIn B2B",
+    }
+    daily_per = max(5, round((monthly / 30.0) / max(1, len(platforms)), 1))
+    ad_sets = []
+    for p in platforms:
+        lbl = labels.get(p, p.upper())
+        ad_sets.append(
+            {
+                "platform": p,
+                "platformLabel": lbl,
+                "objective": "Direct Lead Generation & Conversations" if p in ("whatsapp_ctwa", "meta", "google_search") else "High-Intent Reach & Conversion",
+                "audienceTargeting": {
+                    "en": f"Decision makers & active buyers in {markets_str} interested in {name_en} solutions.",
+                    "ar": f"صناع القرار والعملاء المهتمون في {markets_str} بخدمات {name_ar}.",
+                },
+                "dailyBudgetUsd": daily_per,
+                "estimatedCtr": "2.4% – 3.6%",
+                "estimatedCplUsd": "$8 – $18",
+                "variations": [
+                    {
+                        "variantLabel": "Variant A · Direct Value",
+                        "hookEn": f"Scale faster with {name_en} in {markets[0] if markets else 'MENA'}",
+                        "hookAr": f"طوّر أعمالك مع {name_ar} في {markets[0] if markets else 'المنطقة'}",
+                        "primaryTextEn": f"{offer}. Built by {name_en} for measurable, reliable execution across {markets_str}.",
+                        "primaryTextAr": f"{offer}. تجربة احترافية من {name_ar} لتحقيق نتائج ملموسة في {markets_str}.",
+                        "ctaEn": "Book Now",
+                        "ctaAr": "احجز الآن",
+                    },
+                    {
+                        "variantLabel": "Variant B · Proof & Urgency",
+                        "hookEn": f"Why leading teams choose {name_en}",
+                        "hookAr": f"لماذا تختار الشركات الرائدة {name_ar}؟",
+                        "primaryTextEn": f"Start this week with zero guesswork. Claim your offer: {offer}.",
+                        "primaryTextAr": f"ابدأ هذا الأسبوع بخطة واضحة ونتائج مضمونة. استفد من العرض: {offer}.",
+                        "ctaEn": "Message on WhatsApp",
+                        "ctaAr": "تواصل عبر واتساب",
+                    },
+                ],
+                "visualPrompt": f"Clean commercial ad creative for {name_en} on {lbl}, modern MENA executive style, no text",
+                "videoPrompt": f"6-second scroll-stopping {lbl} promo reel for {name_en}",
+                "voiceoverEn": f"Looking for dependable results? Discover {name_en} today — {offer}.",
+                "voiceoverAr": f"تبحث عن نتائج حقيقية وموثوقة؟ اكتشف {name_ar} اليوم — {offer}.",
+            }
+        )
+    kit = {
+        "productionSlug": resolved_slug,
+        "productionNameEn": name_en,
+        "productionNameAr": name_ar,
+        "productionUrl": url,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "campaignOffer": offer,
+        "monthlyBudgetUsd": monthly,
+        "campaignStructureSummary": {
+            "en": f"Full-funnel ${monthly:,}/mo paid acquisition matrix for {name_en} across {len(ad_sets)} channels targeting {markets_str}.",
+            "ar": f"مصفوفة إعلانات مدفوعة بميزانية ${monthly:,}/شهرياً لـ {name_ar} عبر {len(ad_sets)} منصات في {markets_str}.",
+        },
+        "biddingStrategy": {
+            "en": "Start with Lowest Cost / Maximize Conversations for 7 days, then enforce Target CPL caps.",
+            "ar": "البدء بأقل تكلفة/أقصى محادثات لمدة 7 أيام ثم تطبيق سقف تكلفة مستهدف لكل عميل محتمل.",
+        },
+        "retargetingRules": {
+            "en": "Retarget 14-day site visitors and 50%+ video viewers with WhatsApp proof creatives.",
+            "ar": "إعادة استهداف زوار الموقع خلال 14 يوماً ومشاهدي الفيديو بنسبة 50% عبر إعلانات واتساب.",
+        },
+        "negativeKeywords": ["free crack", "jobs", "internship", "pdf download", "cheap template"],
+        "adSets": ad_sets,
+    }
+    return {"ok": True, "adsKit": kit}
+
+
+@app.post("/api/generate-media-pack")
+async def generate_media_pack(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    resolved_slug = _resolve_generator_tenant(request, b)
+    name_en = _clean_str(b.get("productionNameEn"), resolved_slug, 140)
+    name_ar = _clean_str(b.get("productionNameAr"), name_en, 140)
+    url = _clean_str(b.get("productionUrl"), f"https://{resolved_slug}.marketing-ye.online", 300)
+    sector_en = _clean_str(b.get("sectorEn"), "Modern Enterprise", 140)
+    hint = _clean_str(b.get("positioningHint"), "", 500)
+    primary = _extract_hex(hint, "#0F766E")
+    monogram = _gen_monogram(name_en, name_ar)
+    svg_inner = (
+        f'<rect x="16" y="16" width="88" height="88" rx="22" fill="{primary}" fill-opacity="0.16" stroke="{primary}" stroke-width="4"/>'
+        f'<path d="M36 78 L60 32 L84 78 Z" fill="none" stroke="{primary}" stroke-width="5" stroke-linejoin="round"/>'
+        f'<circle cx="60" cy="64" r="7" fill="#D97706"/>'
+    )
+    utm_base = url or f"https://{resolved_slug}.marketing-ye.online"
+    sep = "&" if "?" in utm_base else "?"
+    media_pkg = {
+        "productionSlug": resolved_slug,
+        "productionNameEn": name_en,
+        "productionNameAr": name_ar,
+        "productionUrl": url,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "brand": {
+            "brandNameEn": name_en,
+            "brandNameAr": name_ar,
+            "tagline": {"en": f"{name_en} — Built for Measurable Growth", "ar": f"{name_ar} — شريكك للنمو الملموس"},
+            "palette": {"primary": primary, "secondary": "#0F172A", "accent": "#D97706", "darkBg": "#0B1120", "lightBg": "#F8FAFC"},
+            "svgInnerElements": svg_inner,
+            "monogram": monogram,
+            "ogTitleEn": f"{name_en} | {sector_en}",
+            "ogTitleAr": f"{name_ar} | {sector_en}",
+            "ogDescriptionEn": f"Discover {name_en} — modern {sector_en} solutions designed for regional excellence.",
+            "ogDescriptionAr": f"اكتشف {name_ar} — حلول احترافية في {sector_en} مصممة للتميز الإقليمي.",
+        },
+        "imageSpecs": [
+            {"kind": "square_feed", "labelEn": "Square Social Post", "labelAr": "منشور اجتماعي مربع", "width": 1080, "height": 1080, "kicker": {"en": sector_en, "ar": sector_en}, "headline": {"en": f"Grow Faster with {name_en}", "ar": f"نمّ أعمالك مع {name_ar}"}, "subheadline": {"en": "Trusted bilingual execution and measurable ROI.", "ar": "تنفيذ احترافي ثنائي اللغة ونتائج قابلة للقياس."}, "cta": {"en": "Explore Now", "ar": "اكتشف الآن"}, "highlights": [{"en": "Fast onboarding", "ar": "تفعيل سريع"}, {"en": "Regional support", "ar": "دعم إقليمي"}]},
+            {"kind": "portrait_feed", "labelEn": "Instagram Portrait", "labelAr": "بوستر إنستغرام بورتريه", "width": 1080, "height": 1350, "kicker": {"en": "Featured Offer", "ar": "عرض مميز"}, "headline": {"en": f"Built for {name_en} Clients", "ar": f"مصمم لعملاء {name_ar}"}, "subheadline": {"en": "Clarity, speed, and dependable delivery.", "ar": "وضوح وسرعة واعتمادية عالية في التنفيذ."}, "cta": {"en": "Book a Demo", "ar": "احجز عرضاً"}, "highlights": [{"en": "Bilingual ready", "ar": "ثنائي اللغة"}, {"en": "Verified quality", "ar": "جودة موثقة"}]},
+            {"kind": "story_vertical", "labelEn": "Reels & WhatsApp Status", "labelAr": "ستوري وريلز وحالة واتساب", "width": 1080, "height": 1920, "kicker": {"en": name_en, "ar": name_ar}, "headline": {"en": "Ready to Launch Today?", "ar": "جاهز للانطلاق اليوم؟"}, "subheadline": {"en": "Tap to start your personalized consultation.", "ar": "تواصل معنا الآن لبدء استشارتك المخصصة."}, "cta": {"en": "Chat on WhatsApp", "ar": "تواصل واتساب"}, "highlights": [{"en": "Instant reply", "ar": "رد فوري"}]},
+            {"kind": "wide_banner", "labelEn": "Web & LinkedIn Banner", "labelAr": "بانر موقع ولينكدإن", "width": 1600, "height": 900, "kicker": {"en": f"{name_en} · Official", "ar": f"{name_ar} · رسمي"}, "headline": {"en": f"Your Partner in {sector_en}", "ar": f"شريكك الموثوق في {sector_en}"}, "subheadline": {"en": "Scalable operations across MENA & GCC.", "ar": "عمليات قابلة للتوسع في الشرق الأوسط والخليج."}, "cta": {"en": "Learn More", "ar": "اعرف المزيد"}, "highlights": [{"en": "Enterprise grade", "ar": "بمعايير مؤسسية"}]},
+        ],
+        "videoScenes": [
+            {"sceneNumber": 1, "durationSec": 3, "kicker": {"en": "01 · Challenge", "ar": "01 · التحدي"}, "headline": {"en": "Growth Needs Clarity", "ar": "النمو يحتاج إلى وضوح"}, "body": {"en": "Replace scattered effort with one focused system.", "ar": "استبدل التشتت بخطة تنفيذية واضحة ومتكاملة."}, "accentStyle": "dark"},
+            {"sceneNumber": 2, "durationSec": 3, "kicker": {"en": "02 · Solution", "ar": "02 · الحل"}, "headline": {"en": f"Meet {name_en}", "ar": f"تعرّف على {name_ar}"}, "body": {"en": f"Purpose-built {sector_en} delivery.", "ar": f"خدمات متخصصة في {sector_en}."}, "accentStyle": "primary"},
+            {"sceneNumber": 3, "durationSec": 3, "kicker": {"en": "03 · Impact", "ar": "03 · الأثر"}, "headline": {"en": "Faster Results", "ar": "نتائج أسرع"}, "body": {"en": "Bilingual experience tailored for your market.", "ar": "تجربة ثنائية اللغة مصممة لسوقك."}, "accentStyle": "accent"},
+            {"sceneNumber": 4, "durationSec": 3, "kicker": {"en": "04 · Start Now", "ar": "04 · ابدأ الآن"}, "headline": {"en": f"Launch with {name_en}", "ar": f"انطلق مع {name_ar}"}, "body": {"en": utm_base, "ar": utm_base}, "accentStyle": "primary"},
+        ],
+        "socialPosts": [
+            {"platform": p, "platformLabel": lbl, "bestTimeMena": bt, "recommendedAsset": asset, "captionEn": f"Elevate your growth with {name_en}. Explore our tailored {sector_en} solutions today: {utm_base}{sep}utm_source={p}", "captionAr": f"ارتقِ بأعمالك مع {name_ar}. اكتشف حلولنا المتخصصة في {sector_en} اليوم: {utm_base}{sep}utm_source={p}", "hashtagsEn": [f"#{re.sub(r'[^A-Za-z0-9]', '', name_en) or 'Brand'}", "#MENABusiness", "#Growth"], "hashtagsAr": ["#ريادة_الأعمال", "#نمو_الأعمال", "#تسويق"], "utmUrl": f"{utm_base}{sep}utm_source={p}&utm_medium=social"}
+            for p, lbl, bt, asset in [
+                ("x", "X (Twitter)", "19:30 AST", "wide_banner"),
+                ("whatsapp", "WhatsApp Business", "10:30 AST", "story_vertical"),
+                ("facebook", "Facebook", "20:00 AST", "square_feed"),
+                ("instagram", "Instagram", "20:30 AST", "portrait_feed"),
+                ("tiktok", "TikTok", "21:30 AST", "story_vertical"),
+                ("linkedin", "LinkedIn", "09:30 AST", "wide_banner"),
+            ]
+        ],
+        "publishedPlatforms": {},
+    }
+    return {"ok": True, "mediaPackage": media_pkg}
+
+
+@app.post("/api/generate-funnel-kit")
+async def generate_funnel_kit(request: Request):
+    b = await parse_optional_json(request)
+    if not isinstance(b, dict):
+        b = {}
+    resolved_slug = _resolve_generator_tenant(request, b)
+    name_en = _clean_str(b.get("productionNameEn"), resolved_slug, 140)
+    name_ar = _clean_str(b.get("productionNameAr"), name_en, 140)
+    url = _clean_str(b.get("productionUrl"), "", 300)
+    sector_en = _clean_str(b.get("sectorEn"), "Client Services", 140)
+    offer = _clean_str(b.get("campaignOffer"), "Free 15-minute live Arabic/English demo + assisted onboarding", 360)
+    markets = [str(m).strip() for m in (b.get("targetMarkets") or ["Riyadh", "Sana'a"]) if str(m).strip()][:6]
+    markets_str = ", ".join(markets)
+
+    kit = {
+        "productionSlug": resolved_slug,
+        "productionNameEn": name_en,
+        "productionNameAr": name_ar,
+        "productionUrl": url,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "landingPage": {
+            "heroEyebrow": {"en": f"{name_en} · {sector_en}", "ar": f"{name_ar} · {sector_en}"},
+            "heroHeadline": {"en": f"Accelerate Your Results with {name_en}", "ar": f"ضاعف نتائجك بثقة مع {name_ar}"},
+            "heroSubheadline": {"en": f"Claim your {offer} — built for ambitious teams across {markets_str}.", "ar": f"احصل على {offer} — مصمم خصيصاً لعملائنا في {markets_str}."},
+            "primaryCta": {"en": "Book Free Consultation", "ar": "احجز استشارتك المجانية"},
+            "trustMarkers": [
+                {"en": "Bilingual Arabic & English Support", "ar": "دعم ثنائي اللغة بالعربية والإنجليزية"},
+                {"en": "Fast Guided Onboarding", "ar": "تفعيل سريع ومرافق خطوة بخطوة"},
+                {"en": "Transparent Milestones & KPIs", "ar": "مراحل واضحة ومؤشرات أداء شفافة"},
+            ],
+            "painToSolution": [
+                {"pain": {"en": "Slow manual follow-ups causing dropped leads", "ar": "بطء المتابعة اليدوية وضياع العملاء المحتملين"}, "solution": {"en": f"Structured {name_en} intake & instant WhatsApp routing", "ar": f"استقبال منظم وتحويل فوري عبر واتساب مع {name_ar}"}},
+                {"pain": {"en": "Unclear campaign ROI and fragmented reporting", "ar": "عدم وضوح العائد التسويقي وتشتت التقارير"}, "solution": {"en": "Weekly bilingual KPI snapshots tied to revenue", "ar": "تقارير أسبوعية واضحة مرتبطة بالمبيعات والنتائج"}},
+            ],
+            "leadMagnetOffer": {"en": offer, "ar": offer},
+            "formFields": ["Full Name", "Company / Brand", "WhatsApp Number", "City / Market", "Primary Goal"],
+            "faqs": [
+                {"question": {"en": f"How fast can we launch with {name_en}?", "ar": f"ما مدى سرعة الانطلاق مع {name_ar}؟"}, "answer": {"en": "Initial kickoff begins within 48 hours of confirming your brief.", "ar": "يبدأ التنفيذ الأولي خلال 48 ساعة من اعتماد الملخص."}},
+                {"question": {"en": "Is support available in both Arabic and English?", "ar": "هل يتوفر الدعم باللغتين العربية والإنجليزية؟"}, "answer": {"en": "Yes — all deliverables and support channels are fully bilingual.", "ar": "نعم، جميع المخرجات وقنوات الدعم متوفرة بالعربية والإنجليزية."}},
+            ],
+        },
+        "dripSequence": [
+            {"dayOffset": 0, "channel": "whatsapp", "goal": {"en": "Instant Confirmation & Qualification", "ar": "التأكيد الفوري وتأهيل العميل"}, "subjectOrHook": {"en": f"Welcome to {name_en}!", "ar": f"أهلاً بك في {name_ar}!"}, "bodyEn": f"Hi! Thanks for requesting your {offer} with {name_en}. What time works best today for a quick 15-min walkthrough?", "bodyAr": f"أهلاً بك! نشكرك على طلب {offer} مع {name_ar}. ما الوقت المناسب لك اليوم لجلسة سريعة لمدة 15 دقيقة؟"},
+            {"dayOffset": 2, "channel": "email", "goal": {"en": "Value Proof & Case Study", "ar": "تقديم القيمة وإثبات الكفاءة"}, "subjectOrHook": {"en": f"How {name_en} delivers measurable outcomes", "ar": f"كيف تحقق {name_ar} نتائج ملموسة لعملائها"}, "bodyEn": f"Here is a concise look at how {name_en} helps clients in {markets_str} streamline growth and save time.", "bodyAr": f"إليك لمحة سريعة حول كيفية مساعدة {name_ar} للعملاء في {markets_str} على تسريع النمو وتوفير الوقت."},
+            {"dayOffset": 5, "channel": "whatsapp", "goal": {"en": "Objection Handling", "ar": "معالجة الاستفسارات"}, "subjectOrHook": {"en": "Quick question on your timeline", "ar": "سؤال سريع حول جدولكم الزمني"}, "bodyEn": f"Hi again — happy to tailor a quick roadmap for your team. Are you targeting a launch this month?", "bodyAr": f"مرحباً مجدداً — يسعدنا تخصيص خارطة طريق سريعة لفريقك. هل تستهدفون الإطلاق خلال هذا الشهر؟"},
+            {"dayOffset": 9, "channel": "email", "goal": {"en": "Direct Proposal Offer", "ar": "عرض تنفيذي مباشر"}, "subjectOrHook": {"en": f"Your tailored {name_en} starter plan", "ar": f"خطتك المخصصة للبدء مع {name_ar}"}, "bodyEn": f"We prepared a clear scope aligned with your {offer}. Reply to lock in priority onboarding this week.", "bodyAr": f"أعددنا لك نطاق عمل واضحاً يتماشى مع {offer}. تواصل معنا لاعتماد البدء بأولوية هذا الأسبوع."},
+            {"dayOffset": 14, "channel": "sms_call", "goal": {"en": "Final Check-in & Close", "ar": "المتابعة الختامية والإغلاق"}, "subjectOrHook": {"en": f"Final slot for {name_en} consultation", "ar": f"آخر موعد متاح لاستشارة {name_ar}"}, "bodyEn": f"Checking in one last time on your {name_en} consultation. Reply YES if you'd like us to reserve a slot.", "bodyAr": f"متابعة أخيرة بخصوص استشارتك مع {name_ar}. أرسل (نعم) لحجز موعدك المباشر."},
+        ],
+    }
+    return {"ok": True, "funnelKit": kit}
 
 
 

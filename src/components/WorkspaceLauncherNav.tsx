@@ -115,7 +115,7 @@ interface WorkspaceLauncherNavProps {
   isGenerating: boolean;
   activeAdminProfile: AdminUserProfile;
   clientUser: PortalRegisteredUser | null;
-  firebaseUserLabel: string | null;
+  platformUserLabel: string | null;
   onSelectView: (view: WorkspaceViewId) => void;
   onSelectProduction: (prod: ProductionProfile) => void;
   onAddProduction: () => void;
@@ -163,7 +163,7 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
   isGenerating,
   activeAdminProfile,
   clientUser,
-  firebaseUserLabel,
+  platformUserLabel,
   onSelectView,
   onSelectProduction,
   onAddProduction,
@@ -377,8 +377,8 @@ export const WorkspaceLauncherNav: React.FC<WorkspaceLauncherNavProps> = ({
         ];
 
   const profileTriggerName = isSuperAdmin
-    ? firebaseUserLabel || (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)
-    : clientUser?.fullName || firebaseUserLabel || (isAr ? 'حسابي' : 'Account');
+    ? platformUserLabel || (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)
+    : clientUser?.fullName || platformUserLabel || (isAr ? 'حسابي' : 'Account');
 
   return (
     <div ref={navRef} className="sticky top-0 z-30 no-print">

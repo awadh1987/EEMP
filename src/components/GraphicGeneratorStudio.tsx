@@ -16,6 +16,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { ProductionProfile } from '../types/marketing';
+import type { WorkProduction } from './ClientSwitcherBar';
 import type { EempBrandSettings, TenantBrandIdentity } from '../types/enterpriseStudio';
 import type {
   GeneratedGraphicAsset,
@@ -31,16 +32,46 @@ import {
   getExportDimensionsForRatio,
   renderCompositedGraphicPng,
 } from '../utils/graphicCanvasExport';
-import { getBrandPaletteColors } from '../utils/brandDocExport';
+import { buildBrandLogoSvg, getBrandPaletteColors } from '../utils/brandDocExport';
+
+function deriveClientMonogram(nameEn?: string, nameAr?: string): string {
+  const raw = (nameEn || nameAr || '').trim();
+  if (!raw) return '';
+  const latinWords = raw
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (latinWords.length >= 2) {
+    return latinWords
+      .slice(0, 3)
+      .map((w) => w[0])
+      .join('')
+      .toUpperCase();
+  }
+  if (latinWords.length === 1) {
+    return latinWords[0].slice(0, 3).toUpperCase();
+  }
+  const nonSpaceWords = raw.split(/\s+/).filter(Boolean);
+  if (nonSpaceWords.length >= 2) {
+    return nonSpaceWords
+      .slice(0, 2)
+      .map((w) => w[0])
+      .join('');
+  }
+  return raw.replace(/\s+/g, '').slice(0, 2);
+}
 
 interface GraphicGeneratorStudioProps {
-  production: ProductionProfile;
+  production: WorkProduction;
   allProductions: ProductionProfile[];
   brandIdentity: TenantBrandIdentity | null;
   eempBrand: EempBrandSettings;
   savedGraphics: GeneratedGraphicAsset[];
   initialSeed?: GraphicQuickSeed | null;
   uiLang: UiLanguage;
+  /** Hides the inner tenant dropdown so the top Active Client switcher is the single source of truth. */
+  hideProductionStrip?: boolean;
   onSelectProduction: (prod: ProductionProfile) => void;
   onSaveGraphic: (asset: GeneratedGraphicAsset) => void;
   onDeleteGraphic: (assetId: string) => void;
@@ -218,6 +249,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
   savedGraphics,
   initialSeed,
   uiLang,
+  hideProductionStrip = false,
   onSelectProduction,
   onSaveGraphic,
   onDeleteGraphic,
@@ -227,29 +259,43 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
 }) => {
   const isAr = uiLang === 'ar';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastClientContextRef = useRef<string>(production.auditKey || production.slug);
 
   const brandColors = useMemo(() => {
-    if (brandIdentity) {
-      const palette = getBrandPaletteColors(brandIdentity);
-      return {
-        primary: palette.primary || eempBrand.primaryColorHex || '#0f766e',
-        secondary: palette.secondary || eempBrand.secondaryColorHex || '#0f172a',
-        shortCode: (production.nameEn || eempBrand.shortCode || 'EEMP')
-          .replace(/[^A-Za-z0-9]/g, '')
-          .slice(0, 3)
-          .toUpperCase(),
-        displayNameEn: production.nameEn,
-        displayNameAr: production.nameAr,
-      };
-    }
+    const palette = brandIdentity ? getBrandPaletteColors(brandIdentity) : null;
+    const primary =
+      palette?.primary || production.themeColor || eempBrand.primaryColorHex || '#0f766e';
+    const secondary = palette?.secondary || eempBrand.secondaryColorHex || '#0f172a';
+    const shortCode =
+      brandIdentity?.monogram?.trim() ||
+      deriveClientMonogram(production.nameEn, production.nameAr) ||
+      (!hideProductionStrip ? eempBrand.shortCode : '') ||
+      'BR';
+    const logoUrl = brandIdentity?.svgInnerElements
+      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildBrandLogoSvg(brandIdentity))}`
+      : !hideProductionStrip && eempBrand.customLogoDataUrl
+      ? eempBrand.customLogoDataUrl
+      : undefined;
     return {
-      primary: eempBrand.primaryColorHex || '#0f766e',
-      secondary: eempBrand.secondaryColorHex || '#0f172a',
-      shortCode: eempBrand.shortCode || 'EEMP',
+      primary,
+      secondary,
+      shortCode,
+      logoUrl,
       displayNameEn: production.nameEn || eempBrand.brandNameEn,
       displayNameAr: production.nameAr || eempBrand.brandNameAr,
     };
-  }, [brandIdentity, eempBrand, production]);
+  }, [brandIdentity, eempBrand, production, hideProductionStrip]);
+
+  const buildDefaultBrief = (prod: WorkProduction) => {
+    const markets = prod.targetMarkets?.length ? ` targeting ${prod.targetMarkets.slice(0, 4).join(', ')}` : '';
+    const tonePart = [prod.tone, prod.notes].filter(Boolean).join(' · ');
+    return `Executive bilingual campaign visual for ${prod.nameEn}${prod.sectorEn ? ` (${prod.sectorEn})` : ''}${markets}.${tonePart ? ` Direction: ${tonePart}` : ''}`;
+  };
+
+  const buildDefaultArtPrompt = (prod: WorkProduction, primaryHex: string) => {
+    const toneCue = prod.tone ? `, ${prod.tone} mood` : '';
+    return `Architectural editorial studio visual for ${prod.nameEn}${prod.sectorEn ? ` (${prod.sectorEn})` : ''}, refined composition with brand accent ${primaryHex}${toneCue}, crisp directional daylight, generous clean negative space for typography, 8k commercial photography, no text`;
+  };
 
   const [formatId, setFormatId] = useState<GraphicFormatId>('social_square');
   const [styleId, setStyleId] = useState<GraphicStyleId>('architectural_editorial');
@@ -257,11 +303,9 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
   const [designTitle, setDesignTitle] = useState<string>(
     `${production.nameEn} Campaign Key Visual`
   );
-  const [brief, setBrief] = useState<string>(
-    `Executive bilingual campaign visual for ${production.nameEn} highlighting reliability, modern automation, and measurable regional growth.`
-  );
-  const [artPrompt, setArtPrompt] = useState<string>(
-    `Architectural editorial studio visual for ${production.nameEn}, sculpted dark slate and travertine geometric composition with deep teal accents, crisp directional daylight, generous clean negative space for typography, 8k commercial photography, no text`
+  const [brief, setBrief] = useState<string>(() => buildDefaultBrief(production));
+  const [artPrompt, setArtPrompt] = useState<string>(() =>
+    buildDefaultArtPrompt(production, brandColors.primary)
   );
   const [currentImageUrl, setCurrentImageUrl] = useState<string>('');
   const [lastModel, setLastModel] = useState<string>('gemini-nano-banana-3');
@@ -271,9 +315,9 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     enabled: true,
     language: uiLang,
     layout: 'bottom_editorial',
-    kickerEn: `${production.sectorEn || 'Enterprise Platform'}`,
-    kickerAr: `${production.sectorAr || 'منصة مؤسسية متكاملة'}`,
-    headlineEn: `Scale ${production.nameEn} across MENA`,
+    kickerEn: `${production.sectorEn || 'Brand Campaign'}`,
+    kickerAr: `${production.sectorAr || 'حملة العلامة التجارية'}`,
+    headlineEn: `Grow with ${production.nameEn}`,
     headlineAr: `نمّ أعمالك مع ${production.nameAr}`,
     ctaEn: 'Explore Now',
     ctaAr: 'اكتشف الآن',
@@ -299,13 +343,46 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     [styleId]
   );
 
-  // Sync accent color & default copy when switching tenant
+  const clientContextKey = production.auditKey || production.slug;
+  const targetMarketsKey = (production.targetMarkets || []).join(',');
+
+  // Sync accent color, brief, art prompt & overlay copy when switching active client or client brief
   useEffect(() => {
-    setOverlay((prev) => ({
-      ...prev,
-      accentHex: brandColors.primary,
-    }));
-  }, [brandColors.primary]);
+    const clientSwitched = lastClientContextRef.current !== clientContextKey;
+    if (clientSwitched) {
+      lastClientContextRef.current = clientContextKey;
+      setCurrentImageUrl('');
+    }
+    if (!initialSeed) {
+      setDesignTitle(`${production.nameEn} Campaign Key Visual`);
+      setBrief(buildDefaultBrief(production));
+      setArtPrompt(buildDefaultArtPrompt(production, brandColors.primary));
+      setOverlay((prev) => ({
+        ...prev,
+        kickerEn: production.sectorEn || 'Brand Campaign',
+        kickerAr: production.sectorAr || 'حملة العلامة التجارية',
+        headlineEn: `Grow with ${production.nameEn}`,
+        headlineAr: `نمّ أعمالك مع ${production.nameAr}`,
+        accentHex: brandColors.primary,
+      }));
+    } else {
+      setOverlay((prev) => ({
+        ...prev,
+        accentHex: brandColors.primary,
+      }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    clientContextKey,
+    production.nameEn,
+    production.nameAr,
+    production.sectorEn,
+    production.sectorAr,
+    production.tone,
+    production.notes,
+    targetMarketsKey,
+    brandColors.primary,
+  ]);
 
   // Apply quick seed from Landing Page AI Showcase if provided
   useEffect(() => {
@@ -356,8 +433,10 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     try {
       const res = await fetch('/api/ai/enhance-graphic-brief', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           brief: brief.trim(),
           formatLabel: `${activeFormat.labelEn} (${activeFormat.aspectRatio})`,
           styleLabel: `${activeStyle.labelEn} — ${activeStyle.promptCue}`,
@@ -416,8 +495,10 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     try {
       const res = await fetch('/api/ai/generate-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           prompt: composedPrompt.slice(0, 1800),
           aspectRatio: activeFormat.aspectRatio,
           quality,
@@ -453,7 +534,11 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
       onNotify(
         'success',
         isAr
-          ? 'تم توليد التصميم وحفظه في مكتبة المنشأة.'
+          ? hideProductionStrip
+            ? 'تم توليد التصميم وحفظه في مكتبة العميل.'
+            : 'تم توليد التصميم وحفظه في مكتبة المنشأة.'
+          : hideProductionStrip
+          ? 'Graphic generated and saved to client library.'
           : 'Graphic generated and saved to tenant library.'
       );
     } catch (err) {
@@ -485,8 +570,10 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     try {
       const res = await fetch('/api/ai/edit-graphic', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': production.slug },
         body: JSON.stringify({
+          tenantSlug: production.slug,
+          clientId: production.clientId,
           imageDataUrl: currentImageUrl,
           instruction: remixInstruction.trim(),
           aspectRatio: activeFormat.aspectRatio,
@@ -573,7 +660,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
       prompt: artPrompt.trim(),
       brief: brief.trim(),
       imageDataUrl: currentImageUrl,
-      model: currentImageUrl ? lastModel : 'eemp-brand-canvas',
+      model: currentImageUrl ? lastModel : 'client-brand-canvas',
       resolution: lastResolution,
       overlay: { ...overlay },
       createdAtMs: Date.now(),
@@ -581,7 +668,13 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
     onSaveGraphic(asset);
     onNotify(
       'success',
-      isAr ? 'تم حفظ التصميم في مكتبة المنشأة.' : 'Design snapshot saved to tenant library.'
+      isAr
+        ? hideProductionStrip
+          ? 'تم حفظ التصميم في مكتبة العميل.'
+          : 'تم حفظ التصميم في مكتبة المنشأة.'
+        : hideProductionStrip
+        ? 'Design snapshot saved to client library.'
+        : 'Design snapshot saved to tenant library.'
     );
   };
 
@@ -595,10 +688,11 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
         brandShortCode: brandColors.shortCode,
         brandDisplayName:
           overlay.language === 'ar' ? brandColors.displayNameAr : brandColors.displayNameEn,
+        brandLogoUrl: brandColors.logoUrl,
         primaryHex: brandColors.primary,
         secondaryHex: brandColors.secondary,
       });
-      const safeSlug = (designTitle || production.slug)
+      const safeSlug = (designTitle || production.nameEn || production.slug)
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '')
@@ -606,7 +700,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
       const dims = getExportDimensionsForRatio(activeFormat.aspectRatio);
       downloadDataUrlFile(
         dataUrl,
-        `eemp-${safeSlug || 'graphic'}-${dims.width}x${dims.height}${
+        `${safeSlug || 'graphic'}-${dims.width}x${dims.height}${
           includeOverlay ? '-composited' : '-clean'
         }.png`
       );
@@ -659,31 +753,33 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
               {isAr
                 ? 'استوديو تصميم الجرافيك والإعلانات البصرية'
-                : 'EEMP Graphic Design & Campaign Visual Studio'}
+                : 'Graphic Design & Campaign Visual Studio'}
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
               {isAr
-                ? 'أنشئ بوسترات احترافية، وبانرات إعلانية، وأغلفة ريلز بدقة تصل إلى 2K مع محرر نصوص عربي/إنجليزي مدمج وهوية المنشأة وتصدير PNG فوري.'
+                ? 'أنشئ بوسترات احترافية، وبانرات إعلانية، وأغلفة ريلز بدقة تصل إلى 2K مع محرر نصوص عربي/إنجليزي مدمج وهوية العميل وتصدير PNG فوري.'
                 : 'Generate 1K/2K campaign posters, social ad visuals, and web heroes with AI art direction, live bilingual typography compositing, and high-res PNG export.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <select
-              value={production.slug}
-              onChange={(e) => {
-                const found = allProductions.find((p) => p.slug === e.target.value);
-                if (found) onSelectProduction(found);
-              }}
-              aria-label={isAr ? 'اختر المنشأة' : 'Select tenant'}
-              className="px-3 py-2 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
-            >
-              {allProductions.map((p) => (
-                <option key={p.slug} value={p.slug}>
-                  {isAr ? p.nameAr : p.nameEn}
-                </option>
-              ))}
-            </select>
+            {!hideProductionStrip && (
+              <select
+                value={production.slug}
+                onChange={(e) => {
+                  const found = allProductions.find((p) => p.slug === e.target.value);
+                  if (found) onSelectProduction(found);
+                }}
+                aria-label={isAr ? 'اختر المنشأة' : 'Select tenant'}
+                className="px-3 py-2 text-xs font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+              >
+                {allProductions.map((p) => (
+                  <option key={p.slug} value={p.slug}>
+                    {isAr ? p.nameAr : p.nameEn}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <button
               type="button"
@@ -691,7 +787,7 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{isAr ? 'حفظ للمنشأة' : 'Save to Library'}</span>
+              <span>{isAr ? 'حفظ للعميل' : 'Save to Client'}</span>
             </button>
 
             <button
@@ -1042,12 +1138,20 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
                     {/* Brand Watermark Lockup */}
                     {overlay.showBrandMark && (
                       <div className="absolute top-5 start-5 z-10 flex items-center gap-2">
-                        <span
-                          className="w-7 h-7 rounded-md text-white font-mono-tabular text-[10px] font-bold inline-flex items-center justify-center shrink-0"
-                          style={{ backgroundColor: overlay.accentHex }}
-                        >
-                          {brandColors.shortCode}
-                        </span>
+                        {brandColors.logoUrl ? (
+                          <img
+                            src={brandColors.logoUrl}
+                            alt={brandColors.displayNameEn}
+                            className="w-7 h-7 rounded-md object-cover shrink-0 bg-white/10"
+                          />
+                        ) : (
+                          <span
+                            className="w-7 h-7 rounded-md text-white font-mono-tabular text-[10px] font-bold inline-flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: overlay.accentHex }}
+                          >
+                            {brandColors.shortCode}
+                          </span>
+                        )}
                         <span className="text-xs font-semibold text-white/95 drop-shadow-xs truncate max-w-[200px]">
                           {overlayIsAr ? brandColors.displayNameAr : brandColors.displayNameEn}
                         </span>
@@ -1344,7 +1448,13 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
               {tenantGraphics.length}{' '}
-              {isAr ? 'تصاميم محفوظة لهذه المنشأة' : 'saved assets isolated to this tenant'}
+              {isAr
+                ? hideProductionStrip
+                  ? 'تصاميم محفوظة لهذا العميل'
+                  : 'تصاميم محفوظة لهذه المنشأة'
+                : hideProductionStrip
+                ? 'saved assets isolated to this client'
+                : 'saved assets isolated to this tenant'}
             </p>
           </div>
 
@@ -1379,11 +1489,19 @@ export const GraphicGeneratorStudio: React.FC<GraphicGeneratorStudioProps> = ({
           <div className="py-12 px-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
             <ImageIcon className="w-7 h-7 text-slate-400 mx-auto" />
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {isAr ? 'لا توجد تصاميم محفوظة بعد لهذه المنشأة' : 'No saved graphics for this tenant yet'}
+              {isAr
+                ? hideProductionStrip
+                  ? 'لا توجد تصاميم محفوظة بعد لهذا العميل'
+                  : 'لا توجد تصاميم محفوظة بعد لهذه المنشأة'
+                : hideProductionStrip
+                ? 'No saved graphics for this client yet'
+                : 'No saved graphics for this tenant yet'}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
               {isAr
                 ? 'اضغط على "توليد جرافيك بالذكاء الاصطناعي" في الأعلى لإنشاء أول تصميم وحفظه تلقائياً هنا.'
+                : hideProductionStrip
+                ? 'Click Generate AI Graphic above to create your first campaign poster or banner and store it in this client library.'
                 : 'Click Generate AI Graphic above to create your first campaign poster or banner and store it in this tenant library.'}
             </p>
           </div>

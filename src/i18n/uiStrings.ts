@@ -57,7 +57,7 @@ export interface UiDictionary {
     guestCloud: string;
     guestLocal: string;
     googleAccount: string;
-    firestoreSync: string;
+    cloudSync: string;
     browserSync: string;
     continueNoPassword: string;
     entering: string;
@@ -187,7 +187,7 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
       guestCloud: 'Guest Session (Cloud)',
       guestLocal: 'Guest Session (Local)',
       googleAccount: 'Platform Account',
-      firestoreSync: 'Passwordless cloud sync',
+      cloudSync: 'Passwordless cloud sync',
       browserSync: 'Passwordless browser sync',
       continueNoPassword: 'Continue Without Password',
       entering: 'Entering...',
@@ -317,7 +317,7 @@ export const UI_STRINGS: Record<UiLanguage, UiDictionary> = {
       guestCloud: 'جلسة ضيف (سحابية)',
       guestLocal: 'جلسة ضيف (محلية)',
       googleAccount: 'حساب المنصة',
-      firestoreSync: 'مزامنة سحابية بدون كلمة مرور',
+      cloudSync: 'مزامنة سحابية بدون كلمة مرور',
       browserSync: 'حفظ تلقائي في المتصفح',
       continueNoPassword: 'الدخول بدون كلمة مرور',
       entering: 'جاري الدخول...',

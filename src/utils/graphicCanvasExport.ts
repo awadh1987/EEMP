@@ -88,6 +88,7 @@ export async function renderCompositedGraphicPng(params: {
   overlay: GraphicOverlayConfig;
   brandShortCode: string;
   brandDisplayName: string;
+  brandLogoUrl?: string;
   primaryHex: string;
   secondaryHex: string;
 }): Promise<string> {
@@ -167,27 +168,48 @@ export async function renderCompositedGraphicPng(params: {
 
   ctx.direction = isAr ? 'rtl' : 'ltr';
 
-  // 3. Draw EEMP / Tenant Brand Mark in top corner if enabled
+  // 3. Draw Client / Tenant Brand Mark in top corner if enabled
   if (overlay.showBrandMark) {
     const badgeSize = Math.round(baseUnit * 0.056);
-    const shortCode = (params.brandShortCode || 'EEMP').slice(0, 4).toUpperCase();
+    const shortCode = (params.brandShortCode || '').trim().slice(0, 4).toUpperCase();
     const markX = isAr ? width - padX - badgeSize : padX;
     const markY = padY;
+    const radius = Math.round(badgeSize * 0.24);
 
     ctx.save();
-    drawRoundedRect(ctx, markX, markY, badgeSize, badgeSize, Math.round(badgeSize * 0.24));
-    ctx.fillStyle = primary;
-    ctx.fill();
+    let drewLogo = false;
+    if (params.brandLogoUrl) {
+      try {
+        const logoImg = await loadHtmlImage(params.brandLogoUrl);
+        ctx.save();
+        drawRoundedRect(ctx, markX, markY, badgeSize, badgeSize, radius);
+        ctx.clip();
+        ctx.drawImage(logoImg, markX, markY, badgeSize, badgeSize);
+        ctx.restore();
+        drewLogo = true;
+      } catch {
+        drewLogo = false;
+      }
+    }
 
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${Math.round(badgeSize * 0.33)}px 'JetBrains Mono', monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(shortCode, markX + badgeSize / 2, markY + badgeSize / 2 + 1);
+    if (!drewLogo) {
+      drawRoundedRect(ctx, markX, markY, badgeSize, badgeSize, radius);
+      ctx.fillStyle = primary;
+      ctx.fill();
+
+      if (shortCode) {
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 ${Math.round(badgeSize * 0.33)}px 'JetBrains Mono', ${fontFamily}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(shortCode, markX + badgeSize / 2, markY + badgeSize / 2 + 1);
+      }
+    }
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     ctx.font = `600 ${Math.round(baseUnit * 0.023)}px ${fontFamily}`;
     ctx.textAlign = isAr ? 'right' : 'left';
+    ctx.textBaseline = 'middle';
     const labelX = isAr ? markX - Math.round(badgeSize * 0.32) : markX + badgeSize + Math.round(badgeSize * 0.32);
     ctx.fillText(params.brandDisplayName.slice(0, 36), labelX, markY + badgeSize / 2 + 1);
     ctx.restore();

@@ -28,8 +28,6 @@ export interface ProductionProfile {
   isCustom?: boolean;
   /** PostgreSQL record id of a saved custom production (eemp.studio_custom_productions.id). */
   recordId?: string;
-  /** @deprecated legacy alias of `recordId` (kept for one release). */
-  firestoreId?: string;
   customDomain?: string;
   subdomain?: string;
   dbName?: string;
@@ -51,6 +49,10 @@ export interface LiveSiteAudit {
   hasMetaDescription: boolean;
   hasOpenGraph: boolean;
   auditedAt: string;
+  /** og:site_name / application-name (brand-name hint) */
+  siteName?: string;
+  /** <meta name="theme-color"> (brand colour hint) */
+  themeColor?: string;
   note?: string;
 }
 
@@ -154,6 +156,8 @@ export interface SavedMarketingPlan {
   notes: string;
   liveAudit: LiveSiteAudit;
   planContent: MarketingPlanContent;
+  /** Tenant client (direct_customers.customer_id) this plan was produced for; absent = agency itself. */
+  clientId?: string;
   createdAtMs: number;
   updatedAtMs: number;
 }

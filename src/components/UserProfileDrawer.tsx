@@ -40,8 +40,8 @@ interface UserProfileDrawerProps {
   selectedProduction: ProductionProfile;
   activeAdminProfile: AdminUserProfile;
   clientUser: PortalRegisteredUser | null;
-  firebaseUserLabel: string | null;
-  firebaseUserEmail?: string | null;
+  platformUserLabel: string | null;
+  platformUserEmail?: string | null;
   authHeaders?: Record<string, string>;
   surfaceTheme: StudioSurfaceTheme;
   accentTheme: StudioAccentTheme;
@@ -65,8 +65,8 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
   selectedProduction,
   activeAdminProfile,
   clientUser,
-  firebaseUserLabel,
-  firebaseUserEmail,
+  platformUserLabel,
+  platformUserEmail,
   authHeaders,
   surfaceTheme,
   accentTheme,
@@ -116,17 +116,17 @@ export const UserProfileDrawer: React.FC<UserProfileDrawerProps> = ({
 
   const displayName =
     identityKind === 'super_admin'
-      ? firebaseUserLabel || (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)
+      ? platformUserLabel || (isAr ? activeAdminProfile.fullNameAr : activeAdminProfile.fullNameEn)
       : identityKind === 'visitor'
       ? isAr
         ? 'زائر المنصة'
         : 'Platform Visitor'
-      : clientUser?.fullName || firebaseUserLabel || (isAr ? selectedProduction.nameAr : selectedProduction.nameEn);
+      : clientUser?.fullName || platformUserLabel || (isAr ? selectedProduction.nameAr : selectedProduction.nameEn);
 
   const displayEmail =
     identityKind === 'super_admin'
-      ? firebaseUserEmail || activeAdminProfile.email
-      : clientUser?.email || firebaseUserEmail || '';
+      ? platformUserEmail || activeAdminProfile.email
+      : clientUser?.email || platformUserEmail || '';
 
   const roleBadgeLabel =
     identityKind === 'super_admin'
