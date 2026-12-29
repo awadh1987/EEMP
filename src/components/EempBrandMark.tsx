@@ -46,24 +46,30 @@ export const EempBrandMark: React.FC<EempBrandMarkProps> = ({
     .slice(0, 3)
     .toUpperCase();
 
+  const hasUploadedLogo = isSafeImageDataUrl(brand.customLogoDataUrl);
+
   return (
     <div className="group inline-flex items-center gap-2.5 min-w-0">
       <div
-        className={`${boxSize} eemp-logo-luminous shrink-0 overflow-hidden flex items-center justify-center border border-amber-500/75 shadow-sm`}
+        className={`${boxSize} eemp-logo-luminous shrink-0 overflow-hidden flex items-center justify-center shadow-sm ${
+          hasUploadedLogo
+            ? 'bg-white/95 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80'
+            : 'border border-amber-500/75'
+        }`}
         style={{
-          backgroundColor: isSafeImageDataUrl(brand.customLogoDataUrl)
+          backgroundColor: hasUploadedLogo
             ? undefined
             : isEempDefaultMark
             ? secondaryHex
             : primaryHex,
         }}
       >
-        {isSafeImageDataUrl(brand.customLogoDataUrl) ? (
+        {hasUploadedLogo ? (
           <img
             src={brand.customLogoDataUrl}
             alt={name}
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
+            className="w-full h-full object-contain p-0.5"
           />
         ) : isEempDefaultMark ? (
           <svg

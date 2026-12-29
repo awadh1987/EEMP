@@ -7695,12 +7695,14 @@ async def update_tenant_brand(slug: str, request: Request):
             if idem_key:
                 _save_idempotency(conn, resolved, idem_key, "tenant:brand_update", 200, res_payload, now_ms)
             conn.commit()
-        # Keep display names and brand summary in sync in control-plane registry
+        # Keep display names, real logoDataUrl, and brand summary in two-way sync with control-plane master DB
         try:
+            synced_logo = str(brand_payload.get("logoDataUrl") or "")
             brand_summary = {
                 "primaryColor": primary_color,
                 "accentColor": accent_color,
-                "hasCustomLogo": bool(brand_payload.get("logoDataUrl")),
+                "hasCustomLogo": bool(synced_logo),
+                "logoDataUrl": synced_logo,
                 "email": email,
                 "whatsapp": whatsapp,
             }
@@ -7716,6 +7718,48 @@ async def update_tenant_brand(slug: str, request: Request):
                         WHERE slug = %s;
                         """,
                         (name_en, name_ar, json.dumps(brand_summary, ensure_ascii=False), resolved),
+                    )
+                    pcur.execute(
+                        """
+                        INSERT INTO eemp.tenant_brand_settings (
+                            tenant_slug, name_en, name_ar, tagline_en, tagline_ar,
+                            logo_data_url, primary_color, accent_color, default_theme,
+                            footer_copyright_en, footer_copyright_ar, whatsapp, email,
+                            social_links, updated_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, NOW())
+                        ON CONFLICT (tenant_slug) DO UPDATE SET
+                            name_en = EXCLUDED.name_en,
+                            name_ar = EXCLUDED.name_ar,
+                            tagline_en = EXCLUDED.tagline_en,
+                            tagline_ar = EXCLUDED.tagline_ar,
+                            logo_data_url = EXCLUDED.logo_data_url,
+                            primary_color = EXCLUDED.primary_color,
+                            accent_color = EXCLUDED.accent_color,
+                            default_theme = EXCLUDED.default_theme,
+                            footer_copyright_en = EXCLUDED.footer_copyright_en,
+                            footer_copyright_ar = EXCLUDED.footer_copyright_ar,
+                            whatsapp = EXCLUDED.whatsapp,
+                            email = EXCLUDED.email,
+                            social_links = EXCLUDED.social_links,
+                            updated_at = NOW();
+                        """,
+                        (
+                            resolved,
+                            name_en,
+                            name_ar,
+                            tagline_en,
+                            tagline_ar,
+                            synced_logo,
+                            primary_color,
+                            accent_color,
+                            default_theme,
+                            footer_en,
+                            footer_ar,
+                            whatsapp,
+                            email,
+                            json.dumps(socials),
+                        ),
                     )
                 pconn.commit()
         except Exception:

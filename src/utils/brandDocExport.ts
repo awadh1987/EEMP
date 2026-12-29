@@ -71,6 +71,68 @@ function safeHexColor(hex: string | undefined, fallback: string): string {
   return fallback;
 }
 
+/**
+ * RTL/Bidi Fix #1: Balanced Parentheses Around LTR Codes in RTL Text.
+ */
+export function formatRtlBalancedCodes(raw: string | number | null | undefined): string {
+  const text = String(raw ?? '');
+  const parts: string[] = [];
+  const re = /\(([A-Za-z0-9×x+\-._/:,\s]{1,48})\)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(escHtml(text.slice(last, m.index)));
+    if (/[A-Za-z0-9]/.test(m[1])) {
+      parts.push(`<bdi dir="ltr">${escHtml(m[0])}</bdi>`);
+    } else {
+      parts.push(escHtml(m[0]));
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(escHtml(text.slice(last)));
+  return parts.join('');
+}
+
+/**
+ * RTL/Bidi Fix #2: Non-Splitting Bilingual Pill Badges.
+ */
+export function renderBilingualPill(labelAr: string, labelEn: string): string {
+  return `<bdi dir="rtl">${escHtml(labelAr)}</bdi> &nbsp;•&nbsp; <bdi dir="ltr">${escHtml(labelEn)}</bdi>`;
+}
+
+/**
+ * RTL/Bidi Fix #3: Proper RTL Label-Before-Value Timestamp & Code Order.
+ */
+export function formatRtlLabelValue(labelAr: string, value: string | number | null | undefined): string {
+  return `<span dir="rtl">${escHtml(labelAr)}: <bdi dir="ltr">${escHtml(String(value ?? ''))}</bdi></span>`;
+}
+
+function humanizeStatusPillHtml(rawStatus: string | undefined): string {
+  const key = String(rawStatus || 'DRAFT').trim().toUpperCase();
+  const map: Record<string, { ar: string; en: string }> = {
+    PAID: { ar: 'مدفوعة', en: 'Paid' },
+    SENT: { ar: 'مرسلة', en: 'Sent' },
+    DRAFT: { ar: 'مسودة', en: 'Draft' },
+    OVERDUE: { ar: 'متأخرة السداد', en: 'Overdue' },
+    PENDING: { ar: 'قيد الانتظار', en: 'Pending' },
+    POSTED: { ar: 'معتمد ومرحل', en: 'Posted' },
+    ACTIVE: { ar: 'نشط', en: 'Active' },
+    CLEAR: { ar: 'خالص', en: 'Clear' },
+    CANCELLED: { ar: 'ملغاة', en: 'Cancelled' },
+  };
+  const found = map[key];
+  return found ? renderBilingualPill(found.ar, found.en) : `<bdi dir="ltr">${escHtml(key)}</bdi>`;
+}
+
+function safeBrandLogoImgHtml(logoUrl?: string | null, alt = 'Logo'): string | null {
+  const clean = String(logoUrl || '').trim();
+  if (!clean) return null;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,/i.test(clean) || clean.startsWith('/')) {
+    return `<img src="${escHtml(clean)}" alt="${escHtml(alt)}" style="display:block;max-width:74px;max-height:54px;width:auto;height:auto;object-fit:contain;background:transparent;border:none;" />`;
+  }
+  return null;
+}
+
 export function getBrandPaletteColors(brand: TenantBrandIdentity) {
   const byRole = (role: string, fallback: string) => {
     const found = brand.palette.find((p) => p.role === role);
@@ -361,6 +423,7 @@ export function buildBrandedLetterheadHtml(
     bodyEn?: string;
     bodyAr?: string;
     dateStr?: string;
+    logoDataUrl?: string | null;
   }
 ): string {
   const c = getBrandPaletteColors(brand);
@@ -381,6 +444,13 @@ export function buildBrandedLetterheadHtml(
     c,
     `${brand.archetype?.en || ''} ${brand.tenantNameEn || ''}`
   );
+  const realLogoHtml = safeBrandLogoImgHtml(overrides?.logoDataUrl, cleanEn);
+  const logoVisualHtml =
+    realLogoHtml ||
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="52" height="52">
+            <rect width="120" height="120" rx="22" fill="${c.primary}"/>
+            <g>${markInner}</g>
+          </svg>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -389,12 +459,21 @@ export function buildBrandedLetterheadHtml(
 <title>${escHtml(cleanEn)} — Official Letterhead</title>
 <style>
   @page { size: A4; margin: 18mm; }
+  bdi { unicode-bidi: isolate; }
   body { font-family: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif; color: #0f172a; margin: 0; background: #f8fafc; }
   .sheet { max-width: 820px; margin: 24px auto; background: #fff; border: 1px solid #e2e8f0; padding: 48px; min-height: 1060px; display: flex; flex-direction: column; justify-content: space-between; }
-  .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid ${c.primary}; padding-bottom: 18px; }
+  .top { display: table; width: 100%; border-collapse: separate; border-bottom: 3px solid ${c.primary}; padding-bottom: 18px; }
+  .top-left, .top-right { display: table-cell; vertical-align: middle; }
+  .top-left { width: 65%; padding-right: 16pt; }
+  .top-right { width: 35%; text-align: right; font-size: 12px; color: #475569; padding-left: 16pt; }
+  .brand-tbl { display: table; border-collapse: separate; }
+  .brand-logo-cell, .brand-text-cell { display: table-cell; vertical-align: middle; }
+  .brand-logo-cell { padding-right: 14pt; }
   .brand-title { font-size: 22px; font-weight: 800; color: ${c.primary}; }
   .brand-ar { font-size: 16px; color: #475569; }
-  .meta { display: flex; justify-content: space-between; margin: 24px 0; font-size: 13px; color: #475569; }
+  .meta { display: table; width: 100%; margin: 20px 0; font-size: 13px; color: #475569; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }
+  .meta-cell { display: table-cell; padding: 10px 14px; border-right: 1px solid #e2e8f0; }
+  .meta-cell:last-child { border-right: none; text-align: right; }
   .subject { background: ${c.surfaceLight}; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; margin-bottom: 24px; }
   .content { white-space: pre-line; font-size: 14px; line-height: 1.75; }
   .ar-block { margin-top: 28px; padding-top: 24px; border-top: 1px dashed #cbd5e1; direction: rtl; text-align: right; font-family: 'IBM Plex Sans Arabic', Tahoma, sans-serif; }
@@ -407,31 +486,30 @@ export function buildBrandedLetterheadHtml(
   <article class="sheet">
     <div>
       <header class="top">
-        <div style="display:flex;align-items:center;gap:14px;">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="52" height="52">
-            <rect width="120" height="120" rx="22" fill="${c.primary}"/>
-            <g>${markInner}</g>
-          </svg>
-          <div>
-            <div class="brand-title">${escHtml(cleanEn)}</div>
-            ${sameName ? '' : `<div class="brand-ar">${escHtml(cleanAr)}</div>`}
+        <div class="top-left">
+          <div class="brand-tbl">
+            <div class="brand-logo-cell">${logoVisualHtml}</div>
+            <div class="brand-text-cell">
+              <div class="brand-title">${escHtml(cleanEn)}</div>
+              ${sameName ? '' : `<div class="brand-ar" dir="rtl">${formatRtlBalancedCodes(cleanAr)}</div>`}
+            </div>
           </div>
         </div>
-        <div style="text-align:right;font-size:12px;color:#475569;">
+        <div class="top-right">
           <div>${escHtml(lh.departmentLine.en)}</div>
-          <div dir="rtl">${escHtml(lh.departmentLine.ar)}</div>
-          <div style="color:${c.primary};font-weight:600;margin-top:4px;">${escHtml(brand.tenantUrl)}</div>
+          <div dir="rtl">${formatRtlBalancedCodes(lh.departmentLine.ar)}</div>
+          <div style="color:${c.primary};font-weight:600;margin-top:4px;"><bdi dir="ltr">${escHtml(brand.tenantUrl)}</bdi></div>
         </div>
       </header>
 
       <div class="meta">
-        <div><strong>To:</strong> ${escHtml(recipient)}</div>
-        <div><strong>Date:</strong> ${escHtml(dateStr)}</div>
+        <div class="meta-cell"><strong>To:</strong> ${escHtml(recipient)}</div>
+        <div class="meta-cell">${formatRtlLabelValue('تاريخ الإصدار', dateStr)}</div>
       </div>
 
       <div class="subject">
         <div><strong>Subject:</strong> ${escHtml(subjectEn)}</div>
-        <div dir="rtl" style="margin-top:4px;"><strong>الموضوع:</strong> ${escHtml(subjectAr)}</div>
+        <div dir="rtl" style="margin-top:4px;"><strong>الموضوع:</strong> ${formatRtlBalancedCodes(subjectAr)}</div>
       </div>
 
       <div class="content">
@@ -441,9 +519,9 @@ export function buildBrandedLetterheadHtml(
       </div>
 
       <div class="content ar-block">
-        <p>${escHtml(lh.salutation.ar)}</p>
-        <p>${escHtml(bodyAr)}</p>
-        <p>${escHtml(lh.closingLine.ar)}</p>
+        <p>${formatRtlBalancedCodes(lh.salutation.ar)}</p>
+        <p>${formatRtlBalancedCodes(bodyAr)}</p>
+        <p>${formatRtlBalancedCodes(lh.closingLine.ar)}</p>
       </div>
 
       <div class="sig">
@@ -540,6 +618,7 @@ export function buildBrandedInvoiceHtml(
     tenantUrl: string;
     invoice: ClientInvoiceRecord;
     client?: PortalClientAccount | null;
+    logoDataUrl?: string | null;
   }
 ): string {
   const c = brand
@@ -561,6 +640,7 @@ export function buildBrandedInvoiceHtml(
   const cleanEn = cleanBrandWordmark(params.tenantNameEn);
   const cleanAr = cleanBrandWordmark(params.tenantNameAr);
   const sameName = cleanEn.toLowerCase() === cleanAr.toLowerCase();
+  const realLogoHtml = safeBrandLogoImgHtml(params.logoDataUrl, cleanEn);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -568,9 +648,17 @@ export function buildBrandedInvoiceHtml(
 <meta charset="UTF-8" />
 <title>Invoice ${escHtml(params.invoice.invoiceNumber)} — ${escHtml(cleanEn)}</title>
 <style>
+  bdi { unicode-bidi: isolate; }
   body { font-family: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif; color: #0f172a; margin: 0; background: #f8fafc; }
   .sheet { max-width: 820px; margin: 24px auto; background: #fff; border: 1px solid #e2e8f0; padding: 44px; }
-  .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid ${c.primary}; padding-bottom: 20px; }
+  .hdr { display: table; width: 100%; border-collapse: separate; border-bottom: 3px solid ${c.primary}; padding-bottom: 18px; }
+  .hdr-left, .hdr-right { display: table-cell; vertical-align: middle; }
+  .hdr-left { width: 64%; padding-right: 16pt; }
+  .hdr-right { width: 36%; text-align: right; padding-left: 16pt; }
+  .brand-tbl { display: table; border-collapse: separate; }
+  .brand-logo-cell, .brand-text-cell { display: table-cell; vertical-align: middle; }
+  .brand-logo-cell { padding-right: 14pt; }
+  .status-pill { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; }
   table { width: 100%; border-collapse: collapse; margin-top: 24px; }
   th, td { border-bottom: 1px solid #e2e8f0; padding: 12px 10px; text-align: left; font-size: 14px; }
   th { background: ${c.surfaceLight}; color: #334155; }
@@ -581,15 +669,21 @@ export function buildBrandedInvoiceHtml(
 <body>
   <article class="sheet">
     <header class="hdr">
-      <div>
-        <div style="font-size:22px;font-weight:800;color:${c.primary};">${escHtml(cleanEn)}</div>
-        ${sameName ? '' : `<div style="font-size:15px;color:#475569;">${escHtml(cleanAr)}</div>`}
-        <div style="font-size:12px;color:#64748b;margin-top:4px;">${escHtml(params.tenantUrl)}</div>
+      <div class="hdr-left">
+        <div class="brand-tbl">
+          ${realLogoHtml ? `<div class="brand-logo-cell">${realLogoHtml}</div>` : ''}
+          <div class="brand-text-cell">
+            <div style="font-size:22px;font-weight:800;color:${c.primary};">${escHtml(cleanEn)}</div>
+            ${sameName ? '' : `<div dir="rtl" style="font-size:15px;color:#475569;">${formatRtlBalancedCodes(cleanAr)}</div>`}
+            <div style="font-size:12px;color:#64748b;margin-top:4px;"><bdi dir="ltr">${escHtml(params.tenantUrl)}</bdi></div>
+          </div>
+        </div>
       </div>
-      <div style="text-align:right;">
-        <div style="font-size:24px;font-weight:800;color:#0f172a;">INVOICE · فاتورة</div>
-        <div style="font-family:monospace;font-size:14px;color:${c.primary};font-weight:700;">${escHtml(params.invoice.invoiceNumber)}</div>
-        <div style="font-size:12px;color:#64748b;margin-top:4px;">Due: ${escHtml(params.invoice.dueDate)} · Status: ${escHtml(params.invoice.status.toUpperCase())}</div>
+      <div class="hdr-right">
+        <div style="font-size:20px;font-weight:800;color:#0f172a;">${renderBilingualPill('فاتورة ضريبية / تجارية', 'INVOICE')}</div>
+        <div style="font-family:monospace;font-size:14px;color:${c.primary};font-weight:700;margin-top:4px;"><bdi dir="ltr">${escHtml(params.invoice.invoiceNumber)}</bdi></div>
+        <div style="font-size:12px;color:#64748b;margin-top:4px;">${formatRtlLabelValue('تاريخ الاستحقاق', params.invoice.dueDate)}</div>
+        <div class="status-pill">${humanizeStatusPillHtml(params.invoice.status)}</div>
       </div>
     </header>
 
