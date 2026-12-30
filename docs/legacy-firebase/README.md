@@ -1,7 +1,7 @@
 # Legacy Firebase / Firestore artifacts (NOT used at runtime)
 
-EEMP data now lives in local PostgreSQL (`eemp_db` + `eemp_tenant_<slug>`). Firebase is used **only** for
-Google Sign-In / ID-token verification (Super-Admin `awadh.a.1987@gmail.com`).
+EEMP data now lives in local PostgreSQL (`eemp_db` + `eemp_tenant_<slug>`). Firebase Auth / Google Sign-In
+and the Firestore client have been **fully removed** — sign-in is PostgreSQL (`/api/auth/*`, Super-Admin `<REDACTED>`).
 
 These files are kept for reference / rollback only: `firestore.rules`, `firebase-blueprint.json`, `security_spec.md`.
 Legacy Firestore snapshot import: see `scripts/legacy_import.py` (dry-run by default).
@@ -25,10 +25,12 @@ export DATABASE_URL="$(tr '\0' '\n' < /proc/$(systemctl show -p MainPID --value 
 # 3) APPLY (idempotent: ON CONFLICT DO NOTHING, original ids/owners/timestamps preserved)
 /srv/eemp/venv/bin/python scripts/legacy_import.py --firestore-export /root/firestore-snapshot.json --apply
 ```
+
 Guardrails: refuses any non-local DB host; JSON files in `.eemp-data/` are archived losslessly (sha256-deduplicated) into
 `eemp.legacy_import_archive`.
 
 ## Auth cutover note
+
 Firebase Auth/Google Sign-In and the Firestore client were removed; sign-in is PostgreSQL (`/api/auth/*`).
 `export_firestore_snapshot.mjs` is kept only for historical snapshots: it needs `npm i --no-save firebase-admin` and a
 local copy of the old project config as `firebase-applet-config.legacy.json` (`{"projectId": "gen-lang-client-0646275082"}`).

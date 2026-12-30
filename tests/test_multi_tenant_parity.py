@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
+import warnings
 from pathlib import Path
 import re
 import secrets
@@ -258,8 +259,8 @@ def parity_env():
                     )
                     cur.execute("DELETE FROM eemp.tenants WHERE slug = %s;", (synth_slug,))
                 mconn.commit()
-        except Exception:
-            pass
+        except Exception as _teardown_exc:
+            warnings.warn(f"test_multi_tenant_parity row teardown failed for {synth_slug}: {_teardown_exc}")
 
         # 3. Drop synthetic isolated tenant database cleanly
         try:
@@ -270,8 +271,8 @@ def parity_env():
                         (synth_db,),
                     )
                     cur.execute(f'DROP DATABASE IF EXISTS "{synth_db}" WITH (FORCE);')
-        except Exception:
-            pass
+        except Exception as _drop_exc:
+            warnings.warn(f"test_multi_tenant_parity failed to drop {synth_db}: {_drop_exc}")
 
 
 def test_dynamic_tenant_provisioning_and_existing_parity(parity_env):

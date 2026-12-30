@@ -143,6 +143,20 @@ export function exportDirectProposalPdf(
   doc.save(`EEMP_Direct_Proposal_${req.proposalId || req.requestId}.pdf`);
 }
 
+function safeSheetRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(v)) {
+        out[k] = `'${v}`;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  });
+}
+
 export function exportDirectProposalExcel(
   req: DirectPriceRequestRecord,
   customer?: DirectCustomerRecord
@@ -173,7 +187,7 @@ export function exportDirectProposalExcel(
     { Field: 'Grand Total', Value: req.proposalTotal || breakdown?.firstMonthTotalUsd || req.estimatedUsd || 0 },
     { Field: 'Valid Until', Value: req.proposalValidUntil || '' },
   ];
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(metaRows), 'Proposal_Summary');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(safeSheetRows(metaRows)), 'Proposal_Summary');
 
   const hasProposalItems = Array.isArray(req.proposalLineItems) && req.proposalLineItems.length > 0;
   const itemRows = hasProposalItems
@@ -201,7 +215,7 @@ export function exportDirectProposalExcel(
       }))
     : [{ Info: 'No line items' }];
 
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(itemRows), 'Quotation_Items');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(safeSheetRows(itemRows)), 'Quotation_Items');
 
   XLSX.writeFile(wb, `EEMP_Direct_Proposal_${req.proposalId || req.requestId}.xlsx`);
 }
@@ -224,7 +238,7 @@ export function exportUniversalIdRegistryExcel(records: UniversalIdRecord[]): vo
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(rows.length ? rows : [{ Info: 'Empty registry' }]),
+    XLSX.utils.json_to_sheet(safeSheetRows(rows.length ? rows : [{ Info: 'Empty registry' }])),
     'EEMP_Universal_ID_Registry'
   );
   XLSX.writeFile(wb, `EEMP_Universal_ID_Registry_${new Date().toISOString().slice(0, 10)}.xlsx`);

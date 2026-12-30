@@ -257,6 +257,19 @@ export function buildBrandLogoSvg(
 </svg>`;
 }
 
+function escCssFont(val: string): string {
+  return String(val || '').replace(/['"\\;\r\n{}<>]/g, '').trim().slice(0, 64) || 'system-ui';
+}
+
+function safeHttpsHref(raw: string): string {
+  const s = String(raw || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '#';
+}
+
+function cleanVCardVal(val: string): string {
+  return String(val || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
 export function buildBrandDesignTokensCss(brand: TenantBrandIdentity): string {
   const c = getBrandPaletteColors(brand);
   const cleanEn = cleanBrandWordmark(brand.tenantNameEn);
@@ -273,10 +286,10 @@ export function buildBrandDesignTokensCss(brand: TenantBrandIdentity): string {
   --brand-surface-dark: ${c.surfaceDark};
   --brand-neutral-muted: ${c.neutralMuted};
 
-  --brand-font-display-en: '${brand.typography.displayEn}', system-ui, sans-serif;
-  --brand-font-body-en: '${brand.typography.bodyEn}', system-ui, sans-serif;
-  --brand-font-arabic: '${brand.typography.arabicFont}', system-ui, sans-serif;
-  --brand-font-mono: '${brand.typography.monoFont}', monospace;
+  --brand-font-display-en: '${escCssFont(brand.typography.displayEn)}', system-ui, sans-serif;
+  --brand-font-body-en: '${escCssFont(brand.typography.bodyEn)}', system-ui, sans-serif;
+  --brand-font-arabic: '${escCssFont(brand.typography.arabicFont)}', system-ui, sans-serif;
+  --brand-font-mono: '${escCssFont(brand.typography.monoFont)}', monospace;
 }
 `;
 }
@@ -748,7 +761,7 @@ export function buildEmailSignatureHtml(brand: TenantBrandIdentity): string {
       <div style="font-size:12px;color:#475569;margin-top:2px;">${escHtml(sig.roleTitle.en)} · ${escHtml(sig.roleTitle.ar)}</div>
       <div style="font-size:12px;font-weight:700;color:${c.primary};margin-top:4px;">${orgLine}</div>
       <div style="font-size:12px;color:#334155;margin-top:6px;">
-        ${escHtml(sig.phone)} · <a href="mailto:${escHtml(sig.email)}" style="color:${c.primary};text-decoration:none;">${escHtml(sig.email)}</a> · <a href="${escHtml(sig.website)}" style="color:${c.primary};text-decoration:none;">${escHtml(sig.website)}</a>
+        ${escHtml(sig.phone)} · <a href="mailto:${escHtml(sig.email)}" style="color:${c.primary};text-decoration:none;">${escHtml(sig.email)}</a> · <a href="${escHtml(safeHttpsHref(sig.website))}" style="color:${c.primary};text-decoration:none;">${escHtml(sig.website)}</a>
       </div>
       <div style="font-size:11px;color:#64748b;margin-top:6px;">${escHtml(sig.ctaLine.en)}</div>
     </td>
@@ -758,11 +771,11 @@ export function buildEmailSignatureHtml(brand: TenantBrandIdentity): string {
 
 export function buildVCardContent(brand: TenantBrandIdentity): string {
   const sig = brand.brandedDocs.emailSignature;
-  const cleanEn = cleanBrandWordmark(brand.tenantNameEn);
+  const cleanEn = cleanVCardVal(cleanBrandWordmark(brand.tenantNameEn));
   return [
     'BEGIN:VCARD',
     'VERSION:3.0',
-    `FN:${cleanBrandWordmark(sig.fullName)}`,
+    `FN:${cleanVCardVal(cleanBrandWordmark(sig.fullName))}`,
     `ORG:${cleanEn}`,
     `TITLE:${sig.roleTitle.en}`,
     `TEL;TYPE=WORK,VOICE:${sig.phone}`,

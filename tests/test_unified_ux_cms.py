@@ -23,6 +23,8 @@ Covers:
 """
 from __future__ import annotations
 
+import warnings
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -200,9 +202,9 @@ def cms_env():
                         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid();",
                         (synth_db,),
                     )
-                    cur.execute(f'DROP DATABASE IF EXISTS "{synth_db}";')
-        except Exception:
-            pass
+                    cur.execute(f'DROP DATABASE IF EXISTS "{synth_db}" WITH (FORCE);')
+        except Exception as _drop_exc:
+            warnings.warn(f"test_unified_ux_cms teardown failed for {synth_db}: {_drop_exc}")
 
 
 # ---------------------------------------------------------------------------

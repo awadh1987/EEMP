@@ -223,6 +223,16 @@ export async function exportProposalToBrandedExcel(
   proposal: ProposalRecord,
   brandName: string
 ): Promise<string> {
+function safeSheetRows<T extends Record<string, unknown>>(rows: T[]): Record<string, unknown>[] {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    }
+    return out;
+  });
+}
+
   const wb = XLSX.utils.book_new();
 
   const summaryRows = [
@@ -263,9 +273,9 @@ export async function exportProposalToBrandedExcel(
     Timeline: d.timeline,
   }));
 
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Proposal_Summary');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(itemRows), 'Quotation_Items');
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(deliverableRows), 'Scope_Deliverables');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(safeSheetRows(summaryRows)), 'Proposal_Summary');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(safeSheetRows(itemRows)), 'Quotation_Items');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(safeSheetRows(deliverableRows)), 'Scope_Deliverables');
 
   const fileName = `${proposal.proposalCode}_Commercial_Quotation.xlsx`;
   const arrayOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;

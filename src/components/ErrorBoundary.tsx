@@ -38,15 +38,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, State> {
 
   render() {
     if (this.state.hasError) {
-      let parsedFriendly = this.state.errorMessage;
-      try {
-        const parsed = JSON.parse(this.state.errorMessage);
-        if (parsed && parsed.error && parsed.operationType) {
-          parsedFriendly = `Database ${parsed.operationType} request failed (${parsed.path || 'root'}): ${parsed.error}`;
-        }
-      } catch {
-        // non-JSON message
-      }
+      const parsedFriendly = this.state.errorMessage;
 
       return (
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">

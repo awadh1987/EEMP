@@ -9,7 +9,7 @@ Password sources (never printed): $EEMP_BOOTSTRAP_PASSWORD (one-time env secret)
   scripts/auth_bootstrap.py super-admin --generate --out-file /root/eemp-superadmin-initial.txt
   scripts/auth_bootstrap.py studio-user  --email me@example.com --name "Me" --generate --out-file /root/x.txt
   scripts/auth_bootstrap.py tenant-user  --tenant auslob --email a@b.com --role tenant_admin
-  scripts/auth_bootstrap.py revoke-sessions --email awadh.a.1987@gmail.com
+  scripts/auth_bootstrap.py revoke-sessions --email admin@example.com
 
 DATABASE_URL must be the local eemp_db DSN (load it from the service environment, do not store it).
 """
@@ -25,7 +25,7 @@ from pathlib import Path
 import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-SUPER_EMAIL = "awadh.a.1987@gmail.com"
+SUPER_EMAIL = os.environ.get("EEMP_SUPER_ADMIN_EMAIL", "").strip().lower()
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -140,7 +140,7 @@ def main():
         mc.execute("SELECT 1 FROM eemp.tenants WHERE slug = %s", (slug,))
         if not mc.fetchone():
             die(f"unknown tenant: {slug}")
-    salt, digest = e._hash_pbkdf2(pw)
+    salt, digest = e._hash_portal_password(pw)
     with e.connect_tenant_db(slug) as conn:
         e.ensure_tenant_tables(conn)
         with conn.cursor() as cur:

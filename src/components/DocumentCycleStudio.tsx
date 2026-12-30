@@ -1,7 +1,65 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx'; // export-only; untrusted XLSX.read() removed (EEMP-DEP-001)
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Zero-dependency RFC-4180 CSV parser avoiding vulnerable xlsx@0.18.5 client-side parsing (EEMP-DEP-001). */
+function parseCsvSafely(text: string, maxRows = 200, maxCols = 50): { columns: string[]; rows: Record<string, string>[]; totalRows: number } {
+  const table: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  const src = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      if (row.length < maxCols) row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      if (row.length < maxCols) row.push(cell.trim());
+      cell = '';
+      if (row.some((v) => v.length > 0)) table.push(row);
+      row = [];
+      if (table.length >= maxRows + 1) break;
+    } else {
+      cell += ch;
+    }
+  }
+  if (table.length < maxRows + 1 && (cell.length > 0 || row.length > 0)) {
+    if (row.length < maxCols) row.push(cell.trim());
+    if (row.some((v) => v.length > 0)) table.push(row);
+  }
+  if (table.length === 0) return { columns: [], rows: [], totalRows: 0 };
+  const rawHeaders = table[0].slice(0, maxCols);
+  const columns = rawHeaders.map((h, idx) => {
+    const clean = h || `col_${idx + 1}`;
+    return FORBIDDEN_PROTO_KEYS.has(clean) ? `col_${idx + 1}` : clean;
+  });
+  const dataRows = table.slice(1, maxRows + 1).map((vals) => {
+    const out: Record<string, string> = Object.create(null) as Record<string, string>;
+    for (let c = 0; c < columns.length; c++) {
+      out[columns[c]] = String(vals[c] ?? '').trim();
+    }
+    return { ...out };
+  });
+  return { columns, rows: dataRows, totalRows: dataRows.length };
+}
 import {
   CheckCircle2,
   Download,
@@ -144,28 +202,34 @@ export const DocumentCycleStudio: React.FC<DocumentCycleStudioProps> = ({
     });
 
     try {
-      if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
-        const buffer = await file.arrayBuffer();
-        const workbook = XLSX.read(buffer, { type: 'array' });
-        const firstSheet = workbook.SheetNames[0];
-        const sheet = workbook.Sheets[firstSheet];
-        const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-        const normalizedRows = jsonRows.slice(0, 200).map((row) => {
-          const out: Record<string, string> = {};
-          for (const [k, v] of Object.entries(row)) {
-            out[String(k)] = String(v ?? '').trim();
-          }
-          return out;
-        });
-        const columns = normalizedRows.length > 0 ? Object.keys(normalizedRows[0]) : [];
+      if (lower.endsWith('.csv')) {
+        const csvText = await file.text();
+        const parsed = parseCsvSafely(csvText, 200, 50);
         setPreview({
           fileName: file.name,
-          docType: lower.endsWith('.csv') ? 'csv' : 'excel',
+          docType: 'csv',
           fileSizeBytes: file.size,
-          columns,
-          rows: normalizedRows,
-          note: `${workbook.SheetNames.length} sheet(s) detected · Active sheet: ${firstSheet}`,
+          columns: parsed.columns,
+          rows: parsed.rows,
+          note: `Parsed ${parsed.totalRows} CSV row(s) safely (browser-native RFC-4180 parser; xlsx disabled for security).`,
         });
+      } else if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+        onNotify(
+          'error',
+          isAr
+            ? 'تم تعطيل قراءة ملفات Excel (.xlsx/.xls) مؤقتاً داخل المتصفح لأسباب أمنية (CVE). يرجى حفظ الملف بصيغة CSV وإعادة الرفع.'
+            : 'In-browser Excel (.xlsx/.xls) parsing is temporarily disabled for security (EEMP-DEP-001). Please export as .csv and re-upload.'
+        );
+        onFeedback({
+          visible: false,
+          phase: 'error',
+          titleEn: 'Excel parsing disabled',
+          titleAr: 'تم تعطيل قراءة Excel',
+          detailEn: 'Export as .csv and re-upload.',
+          detailAr: 'يرجى التصدير بصيغة CSV وإعادة الرفع.',
+          progress: 0,
+        });
+        return;
       } else if (lower.endsWith('.pdf')) {
         const bytes = await file.arrayBuffer();
         const textChunk = new TextDecoder('latin1').decode(bytes.slice(0, 120_000));

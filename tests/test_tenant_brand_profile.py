@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import warnings
 import urllib.error
 import urllib.request
 
@@ -201,8 +202,8 @@ def brand_env():
                     )
                     cur.execute("DELETE FROM eemp.tenants WHERE slug = %s;", (synth_slug,))
                 mconn.commit()
-        except Exception:
-            pass
+        except Exception as _teardown_exc:
+            warnings.warn(f"test_tenant_brand_profile row teardown failed for {synth_slug}: {_teardown_exc}")
 
         try:
             with psycopg.connect(_resolve_db_url(), connect_timeout=5, autocommit=True) as aconn:
@@ -212,8 +213,8 @@ def brand_env():
                         (synth_db,),
                     )
                     cur.execute(f'DROP DATABASE IF EXISTS "{synth_db}" WITH (FORCE);')
-        except Exception:
-            pass
+        except Exception as _drop_exc:
+            warnings.warn(f"test_tenant_brand_profile failed to drop {synth_db}: {_drop_exc}")
 
 
 def test_tenant_brand_seeded_across_all_tenants(brand_env):

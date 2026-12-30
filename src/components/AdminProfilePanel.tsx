@@ -192,8 +192,8 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
             ? 'تم فتح خزنة أمان الإدارة بنجاح.'
             : 'Admin Security Vault unlocked.'
           : isAr
-          ? 'تم إعداد رمز الأمان الإداري وفتح الخزنة.'
-          : 'Admin passcode claimed and Security Vault unlocked.'
+            ? 'تم إعداد رمز الأمان الإداري وفتح الخزنة.'
+            : 'Admin passcode claimed and Security Vault unlocked.'
       );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Admin authentication failed.');
@@ -235,7 +235,7 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
   const handleLockAdminVault = async () => {
     if (adminToken) {
       try {
-        await fetch('/api/admin-auth/logout', {
+        await fetch('/api/auth/logout', {
           method: 'POST',
           headers: { Authorization: `Bearer ${adminToken}` },
         });
@@ -567,8 +567,8 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
                       ? 'أدخل رمز الأمان الإداري لفتح سجل العملاء المسجلين وإصدار رموز الاسترداد.'
                       : 'Enter your server-verified admin passcode to manage registered client accounts and issue password recovery codes.'
                     : isAr
-                    ? 'الإعداد الأول: قم بتعيين رمز أمان إداري قوي (8 أحرف + رقم) لحماية إدارة حسابات العملاء.'
-                    : 'First-run setup: claim a strong admin passcode (8+ chars with a number) to lock and protect server-side client account controls.'}
+                      ? 'الإعداد الأول: قم بتعيين رمز أمان إداري قوي (8 أحرف + رقم) لحماية إدارة حسابات العملاء.'
+                      : 'First-run setup: claim a strong admin passcode (8+ chars with a number) to lock and protect server-side client account controls.'}
                 </p>
                 <input
                   type="password"
@@ -582,8 +582,8 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
                         ? 'رمز الأمان الإداري'
                         : 'Enter admin passcode'
                       : isAr
-                      ? 'اختر رمز أمان إداري جديد'
-                      : 'Choose new admin passcode (e.g. EempAdmin2026)'
+                        ? 'اختر رمز أمان إداري جديد'
+                        : 'Choose new admin passcode (e.g. EempAdmin2026)'
                   }
                   className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
                 />
@@ -610,8 +610,8 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
                         ? 'فتح خزنة الإدارة'
                         : 'Unlock Admin Vault'
                       : isAr
-                      ? 'تعيين رمز الإدارة والفتح'
-                      : 'Claim Admin Passcode'}
+                        ? 'تعيين رمز الإدارة والفتح'
+                        : 'Claim Admin Passcode'}
                   </span>
                 </button>
               </form>
@@ -784,11 +784,10 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
                     </td>
                     <td className="py-2.5 px-3">
                       <span
-                        className={`font-mono-tabular font-semibold uppercase text-[11px] ${
-                          u.status === 'active'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
+                        className={`font-mono-tabular font-semibold uppercase text-[11px] ${u.status === 'active'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                          }`}
                       >
                         {u.status}
                       </span>
@@ -816,8 +815,8 @@ export const AdminProfilePanel: React.FC<AdminProfilePanelProps> = ({
                               ? 'إيقاف'
                               : 'Suspend'
                             : isAr
-                            ? 'تفعيل'
-                            : 'Activate'}
+                              ? 'تفعيل'
+                              : 'Activate'}
                         </button>
                       </div>
                     </td>

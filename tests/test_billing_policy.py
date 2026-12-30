@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import warnings
 import urllib.error
 import urllib.request
 
@@ -206,8 +207,8 @@ def bill_env():
                     )
                     cur.execute("DELETE FROM eemp.tenants WHERE slug = %s;", (synth_slug,))
                 mconn.commit()
-        except Exception:
-            pass
+        except Exception as _teardown_exc:
+            warnings.warn(f"test_billing_policy row teardown failed for {synth_slug}: {_teardown_exc}")
 
         # 3. Drop synthetic tenant database cleanly
         try:
@@ -218,8 +219,8 @@ def bill_env():
                         (synth_db,),
                     )
                     cur.execute(f'DROP DATABASE IF EXISTS "{synth_db}" WITH (FORCE);')
-        except Exception:
-            pass
+        except Exception as _drop_exc:
+            warnings.warn(f"test_billing_policy failed to drop {synth_db}: {_drop_exc}")
 
 
 def test_billing_policy_defaults_and_backfill(bill_env):

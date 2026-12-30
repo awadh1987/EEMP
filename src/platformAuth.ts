@@ -3,6 +3,8 @@
  * Session = HttpOnly cookies set by /api/auth/login; the browser never sees the access token.
  * State-changing calls carry the readable CSRF cookie in `X-CSRF-Token` (installed once via installAuthFetch).
  */
+import { wrapLegacy404Response } from './utils/legacyApiGuard';
+
 export interface PlatformUser {
   uid: string;
   email: string;
@@ -61,7 +63,10 @@ export function installAuthFetch(): void {
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const sameOrigin = url.startsWith('/') || url.startsWith(window.location.origin);
+    const sameOrigin =
+      (url.startsWith('/') && !url.startsWith('//')) ||
+      url === window.location.origin ||
+      url.startsWith(window.location.origin + '/');
     if (!sameOrigin || !url.includes('/api/')) return nativeFetch(input, init);
     const method = (init?.method || (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') || 'GET').toUpperCase();
     const build = (): RequestInit => {
@@ -77,7 +82,7 @@ export function installAuthFetch(): void {
       !hasAuthHeader &&
       !url.includes('/api/auth/') &&
       localStorage.getItem(SESSION_FLAG) === '1' &&
-      typeof init?.body !== 'object'
+      !(init?.body instanceof ReadableStream)
     ) {
       if (await refreshSession(nativeFetch)) {
         res = await nativeFetch(input, build());
@@ -86,7 +91,7 @@ export function installAuthFetch(): void {
         window.dispatchEvent(new CustomEvent('eemp:auth-changed', { detail: null }));
       }
     }
-    return res;
+    return wrapLegacy404Response(url, res);
   };
 }
 

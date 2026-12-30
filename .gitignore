@@ -12,3 +12,13 @@ __pycache__/
 .vscode/
 *.bak
 *.py9
+.eemp-data/
+.gmp_cache/
+COMPREHENSIVE-SYSTEM-AUDIT/
+remediation-backups/
+*.dump
+*.sha256
+*.pem
+*.key
+*.p12
+*.pfx

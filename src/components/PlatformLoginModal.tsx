@@ -43,6 +43,15 @@ export const PlatformLoginModal: React.FC<{ inline?: boolean }> = ({ inline = fa
     return () => window.removeEventListener('eemp:open-login', onOpen);
   }, [inline]);
 
+  useEffect(() => {
+    if (inline || !open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inline, open]);
+
   if (!inline && !open) return null;
 
   const submit = async (e: React.FormEvent) => {
@@ -65,7 +74,13 @@ export const PlatformLoginModal: React.FC<{ inline?: boolean }> = ({ inline = fa
     : 'fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4';
 
   return (
-    <div className={wrapperClass} dir={isAr ? 'rtl' : 'ltr'}>
+    <div
+      className={wrapperClass}
+      dir={isAr ? 'rtl' : 'ltr'}
+      role={inline ? undefined : 'dialog'}
+      aria-modal={inline ? undefined : 'true'}
+      aria-label={isAr ? 'تسجيل دخول إدارة المنصة' : 'Platform administration sign-in'}
+    >
       <form
         onSubmit={submit}
         className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-2xl"

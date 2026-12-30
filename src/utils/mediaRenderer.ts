@@ -204,21 +204,32 @@ export async function renderBrandAndFaviconKit(
     2
   );
 
-  const headHtmlSnippet = `<!-- Brand Favicons & OpenGraph Social Preview (${brand.brandNameEn}) -->
+  const escMetaAttr = (val: string): string =>
+    String(val || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const safeProdUrl = /^https?:\/\//i.test(String(productionUrl || '').trim())
+    ? String(productionUrl).trim().replace(/\/$/, '')
+    : 'https://marketing-ye.online';
+
+  const headHtmlSnippet = `<!-- Brand Favicons & OpenGraph Social Preview (${escMetaAttr(brand.brandNameEn)}) -->
 <link rel="icon" type="image/svg+xml" href="/logo-mark.svg" />
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-180x180.png" />
 <link rel="manifest" href="/site.webmanifest" />
-<meta name="theme-color" content="${brand.palette.primary}" />
+<meta name="theme-color" content="${escMetaAttr(brand.palette.primary)}" />
 <meta property="og:type" content="website" />
-<meta property="og:url" content="${productionUrl}" />
-<meta property="og:title" content="${brand.ogTitleEn}" />
-<meta property="og:description" content="${brand.ogDescriptionEn}" />
-<meta property="og:image" content="${productionUrl.replace(/\/$/, '')}/banner-x-linkedin-og-1200x630.png" />
+<meta property="og:url" content="${escMetaAttr(safeProdUrl)}" />
+<meta property="og:title" content="${escMetaAttr(brand.ogTitleEn)}" />
+<meta property="og:description" content="${escMetaAttr(brand.ogDescriptionEn)}" />
+<meta property="og:image" content="${escMetaAttr(safeProdUrl)}/banner-x-linkedin-og-1200x630.png" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="${brand.ogTitleEn}" />
-<meta name="twitter:description" content="${brand.ogDescriptionEn}" />`;
+<meta name="twitter:title" content="${escMetaAttr(brand.ogTitleEn)}" />
+<meta name="twitter:description" content="${escMetaAttr(brand.ogDescriptionEn)}" />`;
 
   return {
     logoMarkSvg,

@@ -1073,16 +1073,17 @@ export const ClientPortalAccess: React.FC<ClientPortalAccessProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unable to generate reset code.');
-      setResetRequestedCode(data.resetCode || null);
-      setResetRecoveryCode(data.resetCode || '');
+      if (!res.ok) throw new Error(data.error || 'Unable to process reset request.');
+      setResetRequestedCode(null);
+      setResetRecoveryCode('');
       setResetHasAdminCode(true);
       setResetMethod('recovery_code');
       setResetStep('confirm');
       setAuthInfo(
-        isAr
-          ? `تم إنشاء رمز إعادة تعيين صالح لمدة 15 دقيقة: ${data.resetCode}`
-          : `15-minute self-service reset code generated: ${data.resetCode}`
+        data.message ||
+          (isAr
+            ? 'إذا كان البريد مسجلاً، فقد تم تسجيل طلب إعادة التعيين لمدة 15 دقيقة. يرجى الحصول على الرمز عبر قناتك الموثّقة أو مسؤول مساحة العمل.'
+            : 'If a portal account matches this email, a 15-minute password reset request has been registered. Obtain your reset code via your verified delivery channel or workspace administrator.')
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to generate reset code.');

@@ -243,12 +243,14 @@ export function ShareMenu(props: {
         if (!res.ok) throw new Error(isAr ? 'تعذر تجهيز الملخص' : 'Could not build summary');
         const html = await res.text();
         const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
-        const w = window.open(url, '_blank', 'noopener');
+        const w = window.open(url, '_blank', 'noopener,noreferrer');
         if (!w) onNotify('error', isAr ? 'اسمح بالنوافذ المنبثقة للطباعة.' : 'Allow pop-ups to print.');
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
       } else {
         const d = await build(kind === 'mail');
-        if (kind === 'wa') window.open(d.whatsappUrl, '_blank', 'noopener');
+        if (kind === 'wa' && /^https:\/\//i.test(String(d.whatsappUrl || ''))) {
+          window.open(d.whatsappUrl, '_blank', 'noopener,noreferrer');
+        }
         if (kind === 'mail') {
           if (!d.emailQueued) window.location.href = d.mailtoUrl;
           onNotify(
@@ -261,10 +263,10 @@ export function ShareMenu(props: {
         if (kind === 'copy') {
           try {
             await navigator.clipboard.writeText(d.deepLink);
+            onNotify('success', isAr ? 'تم نسخ الرابط المباشر.' : 'Direct link copied.');
           } catch {
-            window.prompt(isAr ? 'انسخ الرابط:' : 'Copy link:', d.deepLink);
+            onNotify('error', isAr ? `تعذر النسخ التلقائي — الرابط: ${d.deepLink}` : `Clipboard unavailable — link: ${d.deepLink}`);
           }
-          onNotify('success', isAr ? 'تم نسخ الرابط المباشر.' : 'Direct link copied.');
         }
       }
       setOpen(false);

@@ -215,12 +215,12 @@ export function parseWorkspaceUrlTarget(
   const cleanPath = (pathname || '').replace(/^\/+|\/+$/g, '');
   const segments = cleanPath
     ? cleanPath.split('/').map((s) => {
-        try {
-          return decodeURIComponent(s).trim();
-        } catch {
-          return s.trim();
-        }
-      })
+      try {
+        return decodeURIComponent(s).trim();
+      } catch {
+        return s.trim();
+      }
+    })
     : [];
   const lowerFirst = (segments[0] || '').toLowerCase();
   const lowerSecond = (segments[1] || '').toLowerCase();
@@ -366,11 +366,12 @@ export function buildWorkspaceAuthHeaders(
   } = params;
 
   if (isSuperAdmin && platformUser?.email && platformSessionToken) {
-    // Cookie session (HttpOnly) authenticates; no bearer token is exposed to JavaScript.
+    // Cookie session (HttpOnly) authenticates; enforce lockedTenantSlug when provided.
+    const effectiveSlug = (lockedTenantSlug || tenantSlug || '_platform').trim().toLowerCase();
     return {
       'X-Admin-Email': platformUser.email.trim().toLowerCase(),
       'X-Eemp-Scope': 'super_admin',
-      'X-Tenant-Slug': tenantSlug || '_platform',
+      'X-Tenant-Slug': effectiveSlug,
     };
   }
 

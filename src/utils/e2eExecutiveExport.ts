@@ -7,6 +7,16 @@ function formatMoney(n: number): string {
   return `$${Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 }
 
+function safeSheetRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    }
+    return out;
+  });
+}
+
 export function exportE2eExecutiveExcel(snapshot: E2eMarketingSnapshot, brandName: string): void {
   const wb = XLSX.utils.book_new();
 
@@ -25,7 +35,7 @@ export function exportE2eExecutiveExcel(snapshot: E2eMarketingSnapshot, brandNam
     { Metric: 'Active Automation Journeys', Value: snapshot.summary.activeWorkflows },
     { Metric: 'Ready / Published Content Posts', Value: snapshot.summary.scheduledOrPublishedPosts },
   ];
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Executive_Summary');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(safeSheetRows(summaryRows)), 'Executive_Summary');
 
   // Sheet 2: Content Calendar
   const calRows = snapshot.calendar.map((c) => ({
@@ -42,7 +52,7 @@ export function exportE2eExecutiveExcel(snapshot: E2eMarketingSnapshot, brandNam
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(calRows.length ? calRows : [{ Info: 'No scheduled posts yet' }]),
+    XLSX.utils.json_to_sheet(safeSheetRows(calRows.length ? calRows : [{ Info: 'No scheduled posts yet' }])),
     'Content_Calendar'
   );
 
@@ -61,7 +71,7 @@ export function exportE2eExecutiveExcel(snapshot: E2eMarketingSnapshot, brandNam
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(wfRows.length ? wfRows : [{ Info: 'No workflows yet' }]),
+    XLSX.utils.json_to_sheet(safeSheetRows(wfRows.length ? wfRows : [{ Info: 'No workflows yet' }])),
     'Automation_Journeys'
   );
 
@@ -82,7 +92,7 @@ export function exportE2eExecutiveExcel(snapshot: E2eMarketingSnapshot, brandNam
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(attrRows.length ? attrRows : [{ Info: 'No attribution rows yet' }]),
+    XLSX.utils.json_to_sheet(safeSheetRows(attrRows.length ? attrRows : [{ Info: 'No attribution rows yet' }])),
     'Channel_Attribution'
   );
 
@@ -100,7 +110,7 @@ export function exportE2eExecutiveExcel(snapshot: E2eMarketingSnapshot, brandNam
   }));
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.json_to_sheet(expRows.length ? expRows : [{ Info: 'No experiments yet' }]),
+    XLSX.utils.json_to_sheet(safeSheetRows(expRows.length ? expRows : [{ Info: 'No experiments yet' }])),
     'AB_Experiments'
   );
 

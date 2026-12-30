@@ -1,13 +1,16 @@
+import asyncio
 import base64
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import hmac
 from html.parser import HTMLParser
+import http.client
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -19,9 +22,296 @@ import threading
 import time
 from typing import Any, Iterator
 import urllib.error
-from urllib.parse import urlparse, urlunparse
+import urllib.parse
+from urllib.parse import parse_qs, urlparse, urlunparse
 import urllib.request
 import uuid
+
+INFRA_DB_ADMIN_ROLES = {
+    "owner",
+    "tenant_admin",
+    "agency_admin",
+    "super_admin",
+    "super_admin_break_glass",
+}
+
+
+def _is_forbidden_ip_obj(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return (
+        not ip_obj.is_global
+        or ip_obj.is_multicast
+        or ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _resolve_and_validate_public_url(
+    raw_url: str,
+    *,
+    allow_http: bool = True,
+    max_len: int = 2048,
+) -> tuple[str, str, str, int]:
+    cleaned = (raw_url or "").strip()
+    if not cleaned or len(cleaned) > max_len:
+        raise HTTPException(status_code=400, detail=f"Valid URL is required (max {max_len} chars).")
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    allowed_schemes = ("https", "http") if allow_http else ("https",)
+    if scheme not in allowed_schemes:
+        msg = "URL must use http:// or https://." if allow_http else "URL must use https://."
+        raise HTTPException(status_code=400, detail=msg)
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(status_code=400, detail="Embedded credentials in URLs are not permitted.")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise HTTPException(status_code=400, detail="URL must include a valid hostname.")
+    if host in (
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "0.0.0.0",
+        "::1",
+    ) or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        raise HTTPException(
+            status_code=400,
+            detail="SSRF guardrail: localhost and private/internal hosts are rejected.",
+        )
+    port = parsed.port or (443 if scheme == "https" else 80)
+    try:
+        ip_lit = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+        except socket.gaierror as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="SSRF guardrail: unable to resolve target hostname.",
+            ) from exc
+        if not infos:
+            raise HTTPException(
+                status_code=400,
+                detail="SSRF guardrail: hostname resolved to no addresses.",
+            )
+        pinned_ip = ""
+        for info in infos:
+            addr = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if _is_forbidden_ip_obj(resolved_ip):
+                raise HTTPException(
+                    status_code=400,
+                    detail="SSRF guardrail: target hostname resolves to a non-public IP address.",
+                )
+            if not pinned_ip:
+                pinned_ip = str(resolved_ip)
+        if not pinned_ip:
+            raise HTTPException(
+                status_code=400,
+                detail="SSRF guardrail: target hostname resolved to no valid public IP address.",
+            )
+        return cleaned, host, pinned_ip, port
+
+    if _is_forbidden_ip_obj(ip_lit):
+        raise HTTPException(
+            status_code=400,
+            detail="SSRF guardrail: private, loopback, link-local, or non-global IP targets are rejected.",
+        )
+    return cleaned, host, str(ip_lit), port
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, port: int | None = None, *, pinned_ip: str, timeout: float = 8.0, **kwargs: Any):
+        super().__init__(host, port=port, timeout=timeout, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(
+        self,
+        host: str,
+        port: int | None = None,
+        *,
+        pinned_ip: str,
+        timeout: float = 8.0,
+        context: ssl.SSLContext | None = None,
+        **kwargs: Any,
+    ):
+        super().__init__(host, port=port, timeout=timeout, context=context, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pinned_ip: str):
+        super().__init__()
+        self._pinned_ip = pinned_ip
+
+    def http_open(self, req: urllib.request.Request):
+        def _factory(host: str, port: int | None = None, **kw: Any):
+            return _PinnedHTTPConnection(host, port=port, pinned_ip=self._pinned_ip, **kw)
+        return self.do_open(_factory, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pinned_ip: str, context: ssl.SSLContext):
+        super().__init__(context=context)
+        self._pinned_ip = pinned_ip
+        self._ssl_context = context
+
+    def https_open(self, req: urllib.request.Request):
+        def _factory(host: str, port: int | None = None, **kw: Any):
+            return _PinnedHTTPSConnection(
+                host,
+                port=port,
+                pinned_ip=self._pinned_ip,
+                context=self._ssl_context,
+                **kw,
+            )
+        return self.do_open(_factory, req)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _safe_public_urlopen(
+    req: urllib.request.Request,
+    *,
+    timeout: float = 8.0,
+    allow_http: bool = True,
+    allow_redirects: bool = False,
+    max_redirects: int = 3,
+    ssl_context: ssl.SSLContext | None = None,
+):
+    ctx = ssl_context or ssl.create_default_context()
+    cur_url = req.full_url
+    cur_method = req.get_method()
+    cur_data = req.data
+    cur_headers = dict(req.header_items())
+    for _ in range(max_redirects + 1):
+        validated_url, _, pinned_ip, _ = _resolve_and_validate_public_url(cur_url, allow_http=allow_http)
+        hop_req = urllib.request.Request(
+            validated_url,
+            data=cur_data,
+            headers=cur_headers,
+            method=cur_method,
+        )
+        opener = urllib.request.build_opener(
+            _NoRedirectHandler(),
+            _PinnedHTTPHandler(pinned_ip),
+            _PinnedHTTPSHandler(pinned_ip, ctx),
+        )
+        try:
+            resp = opener.open(hop_req, timeout=timeout)
+            return resp
+        except urllib.error.HTTPError as err:
+            if err.code in (301, 302, 303, 307, 308):
+                loc = err.headers.get("Location") if err.headers else None
+                try:
+                    err.close()
+                except Exception:
+                    pass
+                if not allow_redirects:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="SSRF guardrail: HTTP redirects are not permitted for this outbound target.",
+                    ) from err
+                if not loc:
+                    raise
+                cur_url = urllib.parse.urljoin(validated_url, loc)
+                if err.code in (301, 302, 303) and cur_method == "POST":
+                    cur_method = "GET"
+                    cur_data = None
+                    cur_headers.pop("Content-Length", None)
+                    cur_headers.pop("Content-length", None)
+                continue
+            raise
+    raise HTTPException(status_code=400, detail="SSRF guardrail: too many redirects.")
+
+
+def _validate_external_pg_dsn(raw_dsn: str) -> tuple[str, dict[str, Any]]:
+    dsn = (raw_dsn or "").strip()
+    if not dsn.startswith(("postgres://", "postgresql://")):
+        raise HTTPException(status_code=400, detail="Please provide a valid PostgreSQL DSN starting with postgresql://")
+    parsed = urlparse(dsn)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    db_name = (parsed.path or "").lstrip("/").strip()
+    if not host or not db_name:
+        raise HTTPException(status_code=400, detail="External PostgreSQL DSN must include both hostname and database name.")
+    if host in (
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "0.0.0.0",
+        "::1",
+    ) or host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        raise HTTPException(status_code=400, detail="SSRF guardrail: local or internal PostgreSQL hosts are not allowed.")
+    qparams = parse_qs(parsed.query or "")
+    ssl_vals = [v.strip().lower() for v in qparams.get("sslmode", []) if v.strip()]
+    ssl_mode = ssl_vals[-1] if ssl_vals else ""
+    if ssl_mode not in ("require", "verify-ca", "verify-full"):
+        raise HTTPException(
+            status_code=400,
+            detail="External PostgreSQL DSN must enforce TLS (sslmode=require, verify-ca, or verify-full).",
+        )
+    db_low = db_name.lower()
+    if db_low in ("eemp_db", "postgres", "template0", "template1") or db_low.startswith("eemp_tenant_"):
+        raise HTTPException(
+            status_code=400,
+            detail="Target database name conflicts with reserved platform or managed tenant databases.",
+        )
+    try:
+        platform_host = (urlparse(get_db_url()).hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        platform_host = ""
+    if platform_host and host == platform_host:
+        raise HTTPException(status_code=400, detail="External PostgreSQL host cannot match the platform database host.")
+    port = parsed.port or 5432
+    try:
+        ip_lit = ipaddress.ip_address(host)
+        if _is_forbidden_ip_obj(ip_lit):
+            raise HTTPException(
+                status_code=400,
+                detail="SSRF guardrail: private, loopback, link-local, or CGNAT PostgreSQL IPs are rejected.",
+            )
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+        except socket.gaierror as exc:
+            raise HTTPException(status_code=400, detail="Unable to resolve external PostgreSQL hostname.") from exc
+        if not infos:
+            raise HTTPException(status_code=400, detail="External PostgreSQL hostname resolved to no addresses.")
+        for info in infos:
+            addr = str(info[4][0]).split("%", 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if _is_forbidden_ip_obj(ip_obj):
+                raise HTTPException(
+                    status_code=400,
+                    detail="SSRF guardrail: external PostgreSQL hostname resolves to a non-public IP address.",
+                )
+    return dsn, _parse_masked_dsn_meta(dsn)
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,7 +320,50 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 import psycopg
 
-app = FastAPI(title="EEMP Python Service", version="0.5.0")
+logger = logging.getLogger("eemp")
+if not logger.handlers:
+    _log_handler = logging.StreamHandler()
+    _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logger.addHandler(_log_handler)
+    logger.setLevel(logging.INFO)
+
+_EPHEMERAL_FALLBACK_SEED = secrets.token_hex(32)
+_DB_CONNECT_OPTIONS = "-c statement_timeout=15000 -c lock_timeout=5000"
+
+
+def _log_internal_error(context_label: str, exc: Exception) -> str:
+    ref = f"err_{secrets.token_hex(4)}"
+    logger.exception("[%s] %s: %s", ref, context_label, type(exc).__name__)
+    return ref
+
+
+def _eemp_connect(dsn: str, *, connect_timeout: int = 5, autocommit: bool = False):
+    """Centralized PostgreSQL connector enforcing statement_timeout & lock_timeout (EEMP-PERF-001)."""
+    return psycopg.connect(
+        dsn,
+        connect_timeout=connect_timeout,
+        autocommit=autocommit,
+        options=_DB_CONNECT_OPTIONS,
+    )
+
+
+_IS_PROD_ENV = os.environ.get("APP_ENV", "").strip().lower() == "production"
+
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    _run_startup_init_tables()
+    yield
+
+
+app = FastAPI(
+    title="EEMP Python Service",
+    version="0.5.0",
+    lifespan=_app_lifespan,
+    docs_url=None if _IS_PROD_ENV else "/docs",
+    redoc_url=None if _IS_PROD_ENV else "/redoc",
+    openapi_url=None if _IS_PROD_ENV else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,9 +401,8 @@ async def add_security_headers_middleware(request: Request, call_next):
 
 PLATFORM_SLUG = "_platform"
 EEMP_TENANT_SLUG = "eemp"
-PLATFORM_SUPER_ADMIN_EMAIL = (
-    os.environ.get("EEMP_SUPER_ADMIN_EMAIL", "awadh.a.1987@gmail.com").strip().lower()
-)
+# Loaded from EEMP_SUPER_ADMIN_EMAIL env var; if unset, resolved lazily from eemp.auth_users at startup (no hardcoded email).
+PLATFORM_SUPER_ADMIN_EMAIL = os.environ.get("EEMP_SUPER_ADMIN_EMAIL", "").strip().lower()
 ALLOW_SUPER_ADMIN_WORKSPACE_BREAK_GLASS = (
     os.environ.get("EEMP_ALLOW_SUPER_ADMIN_BREAK_GLASS", "false").strip().lower() == "true"
 )
@@ -449,7 +781,9 @@ VALID_HISTORY_SEVERITIES = {"info", "warning", "critical"}
 
 _ops_tables_ready = False
 _initialized_tenant_dbs: set[str] = set()
-_fallback_tenant_slugs: set[str] = set()
+_fallback_tenant_slugs: dict[str, float] = {}
+_FALLBACK_RETRY_TTL_S = 60.0
+IDEMPOTENCY_TTL_MS = 30 * 86400 * 1000
 
 
 class PriceOfferIn(BaseModel):
@@ -653,7 +987,7 @@ def _ensure_auth_schema(conn: psycopg.Connection[Any]) -> None:
 
 @contextmanager
 def _auth_conn() -> Iterator[psycopg.Connection[Any]]:
-    with psycopg.connect(get_db_url(), connect_timeout=5) as conn:
+    with _eemp_connect(get_db_url(), connect_timeout=5) as conn:
         _ensure_auth_schema(conn)
         yield conn
 
@@ -662,9 +996,19 @@ def _auth_sha(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _extract_trusted_client_ip(request: Request) -> str:
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip[:64]
+    xff = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()]
+    if xff:
+        # Use rightmost hop appended by our reverse proxy rather than spoofable leftmost value.
+        return xff[-1][:64]
+    return (request.client.host if request.client else "unknown")[:64]
+
+
 def _auth_client_ip(request: Request) -> str:
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    return (fwd or (request.client.host if request.client else ""))[:64]
+    return _extract_trusted_client_ip(request)
 
 
 def _auth_audit(conn: psycopg.Connection[Any], event: str, request: Request | None, user_id: str = "", email: str = "", detail: dict[str, Any] | None = None) -> None:
@@ -684,7 +1028,14 @@ def _auth_audit(conn: psycopg.Connection[Any], event: str, request: Request | No
 
 
 def _auth_csrf_secret() -> bytes:
-    seed = os.environ.get("EEMP_AUTH_SIGNING_KEY") or os.environ.get("EEMP_COMMS_SIGNING_KEY") or os.environ.get("DATABASE_URL") or "eemp-auth"
+    seed = (
+        os.environ.get("EEMP_AUTH_SIGNING_KEY")
+        or os.environ.get("EEMP_COMMS_SIGNING_KEY")
+        or os.environ.get("DATABASE_URL")
+    )
+    if not seed:
+        logger.warning("EEMP_AUTH_SIGNING_KEY/DATABASE_URL unset; using ephemeral CSPRNG CSRF signing seed.")
+        seed = _EPHEMERAL_FALLBACK_SEED
     return hashlib.sha256(("auth-csrf-v1:" + seed).encode("utf-8")).digest()
 
 
@@ -1132,7 +1483,7 @@ def resolve_write_tenant_scope(
     return normalize_tenant_slug(cleaned)
 
 
-WORKSPACE_ADMIN_ROLES = {
+WORKSPACE_STAFF_ROLES = {
     "tenant_admin",
     "agency_admin",
     "workspace_admin",
@@ -1143,6 +1494,13 @@ WORKSPACE_ADMIN_ROLES = {
     "sales_manager",
     "strategist",
     "designer",
+}
+
+WORKSPACE_ADMIN_ROLES = {
+    "tenant_admin",
+    "agency_admin",
+    "workspace_admin",
+    "owner",
 }
 
 
@@ -1184,7 +1542,7 @@ def _get_authenticated_portal_actor(
 def _is_portal_client_actor(actor: dict[str, Any] | None) -> bool:
     if not actor:
         return False
-    return str(actor.get("role") or "client").strip().lower() not in WORKSPACE_ADMIN_ROLES
+    return str(actor.get("role") or "client").strip().lower() not in WORKSPACE_STAFF_ROLES
 
 
 def _reject_portal_client(
@@ -2223,47 +2581,76 @@ def ensure_ops_tables(conn: psycopg.Connection[Any]) -> None:
 
 
 def _dsn_cipher_key() -> bytes:
-    secret = (os.environ.get("EEMP_ADMIN_PASSCODE") or "") + "|" + (os.environ.get("DATABASE_URL") or "eemp-local")
-    return hashlib.sha256(secret.encode("utf-8")).digest()
+    explicit = (os.environ.get("EEMP_DSN_ENCRYPTION_KEY") or "").strip()
+    if explicit:
+        return hashlib.sha256(("dsn-v2:" + explicit).encode("utf-8")).digest()
+    env_pass = os.environ.get("EEMP_ADMIN_PASSCODE") or ""
+    env_db = os.environ.get("DATABASE_URL") or ""
+    if not (env_pass or env_db):
+        logger.warning("EEMP_DSN_ENCRYPTION_KEY unset and no env secret available; using ephemeral CSPRNG key.")
+        return hashlib.sha256(("dsn-v2-ephem:" + _EPHEMERAL_FALLBACK_SEED).encode("utf-8")).digest()
+    return hashlib.sha256((env_pass + "|" + env_db).encode("utf-8")).digest()
 
 
 def _encrypt_dsn(raw_dsn: str) -> str:
     if not raw_dsn:
         return ""
     nonce = secrets.token_bytes(16)
-    key = _dsn_cipher_key()
+    master = _dsn_cipher_key()
+    enc_key = hmac.new(master, b"enc-subkey-v2", hashlib.sha256).digest()
+    mac_key = hmac.new(master, b"mac-subkey-v2", hashlib.sha256).digest()
     plain = raw_dsn.encode("utf-8")
     out = bytearray(len(plain))
     for i in range(len(plain)):
         block_idx = i // 32
         if i % 32 == 0:
-            keystream = hmac.new(key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
+            keystream = hmac.new(enc_key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
         out[i] = plain[i] ^ keystream[i % 32]
-    mac = hmac.new(key, nonce + bytes(out), hashlib.sha256).digest()[:16]
-    return "v1:" + base64.urlsafe_b64encode(nonce + mac + bytes(out)).decode("ascii")
+    mac = hmac.new(mac_key, b"v2|" + nonce + bytes(out), hashlib.sha256).digest()
+    return "v2:" + base64.urlsafe_b64encode(nonce + mac + bytes(out)).decode("ascii")
 
 
 def _decrypt_dsn(enc: str) -> str:
-    if not enc or not enc.startswith("v1:"):
+    if not enc:
         return ""
     try:
-        blob = base64.urlsafe_b64decode(enc[3:].encode("ascii"))
-        if len(blob) < 32:
-            return ""
-        nonce, mac, ct = blob[:16], blob[16:32], blob[32:]
-        key = _dsn_cipher_key()
-        expected_mac = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
-        if not hmac.compare_digest(mac, expected_mac):
-            return ""
-        out = bytearray(len(ct))
-        for i in range(len(ct)):
-            block_idx = i // 32
-            if i % 32 == 0:
-                keystream = hmac.new(key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
-            out[i] = ct[i] ^ keystream[i % 32]
-        return out.decode("utf-8")
+        if enc.startswith("v2:"):
+            blob = base64.urlsafe_b64decode(enc[3:].encode("ascii"))
+            if len(blob) < 48:
+                return ""
+            nonce, mac, ct = blob[:16], blob[16:48], blob[48:]
+            master = _dsn_cipher_key()
+            enc_key = hmac.new(master, b"enc-subkey-v2", hashlib.sha256).digest()
+            mac_key = hmac.new(master, b"mac-subkey-v2", hashlib.sha256).digest()
+            expected_mac = hmac.new(mac_key, b"v2|" + nonce + ct, hashlib.sha256).digest()
+            if not hmac.compare_digest(mac, expected_mac):
+                return ""
+            out = bytearray(len(ct))
+            for i in range(len(ct)):
+                block_idx = i // 32
+                if i % 32 == 0:
+                    keystream = hmac.new(enc_key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
+                out[i] = ct[i] ^ keystream[i % 32]
+            return out.decode("utf-8")
+        if enc.startswith("v1:"):
+            blob = base64.urlsafe_b64decode(enc[3:].encode("ascii"))
+            if len(blob) < 32:
+                return ""
+            nonce, mac, ct = blob[:16], blob[16:32], blob[32:]
+            key = _dsn_cipher_key()
+            expected_mac = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+            if not hmac.compare_digest(mac, expected_mac):
+                return ""
+            out = bytearray(len(ct))
+            for i in range(len(ct)):
+                block_idx = i // 32
+                if i % 32 == 0:
+                    keystream = hmac.new(key, nonce + block_idx.to_bytes(4, "big"), hashlib.sha256).digest()
+                out[i] = ct[i] ^ keystream[i % 32]
+            return out.decode("utf-8")
     except Exception:
         return ""
+    return ""
 
 
 def _parse_masked_dsn_meta(dsn: str) -> dict[str, Any]:
@@ -2379,8 +2766,11 @@ def ensure_tenant_database(slug: str) -> tuple[str, bool]:
     t_url = build_tenant_db_url(norm)
     if db_name in _initialized_tenant_dbs:
         return t_url, True
-    if norm in _fallback_tenant_slugs:
-        return base_url, False
+    fb_until = _fallback_tenant_slugs.get(norm)
+    if fb_until is not None:
+        if time.monotonic() < fb_until:
+            return base_url, False
+        _fallback_tenant_slugs.pop(norm, None)
 
     if not TENANT_DB_NAME_RE.match(db_name):
         return base_url, False
@@ -2422,7 +2812,7 @@ def ensure_tenant_database(slug: str) -> tuple[str, bool]:
         _initialized_tenant_dbs.add(db_name)
         return t_url, True
     except Exception:
-        _fallback_tenant_slugs.add(norm)
+        _fallback_tenant_slugs[norm] = time.monotonic() + _FALLBACK_RETRY_TTL_S
         try:
             with psycopg.connect(base_url, connect_timeout=4) as conn:
                 ensure_ops_tables(conn)
@@ -2440,7 +2830,7 @@ def connect_tenant_db(slug: str) -> Iterator[psycopg.Connection[Any]]:
         if "does not exist" in str(exc).lower():
             norm = normalize_tenant_slug(slug)
             _initialized_tenant_dbs.discard(tenant_db_name(norm))
-            _fallback_tenant_slugs.discard(norm)
+            _fallback_tenant_slugs.pop(norm, None)
             db_url, is_isolated = ensure_tenant_database(slug)
             conn = psycopg.connect(db_url, connect_timeout=5)
         else:
@@ -2448,6 +2838,7 @@ def connect_tenant_db(slug: str) -> Iterator[psycopg.Connection[Any]]:
     with conn:
         if not is_isolated:
             ensure_ops_tables(conn)
+            _ensure_commerce_accounting_schema(conn, normalize_tenant_slug(slug))
         yield conn
 
 
@@ -2465,27 +2856,43 @@ def _list_registered_tenant_slugs() -> list[str]:
     return slugs
 
 
-@app.on_event("startup")
-def startup_init_tables() -> None:
+def _run_startup_init_tables() -> None:
+    global PLATFORM_SUPER_ADMIN_EMAIL
     db_url = os.environ.get("DATABASE_URL")
     if not db_url:
         return
+    if not os.environ.get("EEMP_DSN_ENCRYPTION_KEY"):
+        logger.warning("EEMP_DSN_ENCRYPTION_KEY is not set; using derived fallback key for external DSN encryption.")
+    if not os.environ.get("EEMP_AUTH_SIGNING_KEY"):
+        logger.warning("EEMP_AUTH_SIGNING_KEY is not set; deriving CSRF signing key from fallback secret.")
     try:
-        with psycopg.connect(db_url, connect_timeout=4) as conn:
+        with _eemp_connect(db_url, connect_timeout=4) as conn:
             ensure_ops_tables(conn)
-        # Provision EEMP's own isolated tenant database & migrate direct marketing customers
+            if not PLATFORM_SUPER_ADMIN_EMAIL:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT LOWER(email) FROM eemp.auth_users WHERE role = 'super_admin' AND status = 'active' ORDER BY created_at ASC LIMIT 1;"
+                        )
+                        sa_row = cur.fetchone()
+                        if sa_row and sa_row[0]:
+                            PLATFORM_SUPER_ADMIN_EMAIL = str(sa_row[0]).strip().lower()
+                except Exception as exc:
+                    logger.warning("Could not resolve PLATFORM_SUPER_ADMIN_EMAIL from DB: %s", type(exc).__name__)
         ensure_tenant_database(EEMP_TENANT_SLUG)
         _seed_eemp_migrated_customers()
-        # Ensure all active registered tenants have full schema/CoA/trigger parity on startup
         for active_slug in _list_registered_tenant_slugs():
             if active_slug and active_slug not in (EEMP_TENANT_SLUG, PLATFORM_SLUG, "all"):
                 try:
                     ensure_tenant_database(active_slug)
-                except Exception:
-                    pass
-    except Exception:
-        # Will retry lazily on first ops request
-        pass
+                except Exception as exc:
+                    logger.warning("Startup tenant init failed for %s: %s", active_slug, type(exc).__name__)
+    except Exception as exc:
+        logger.warning("Startup table initialization deferred: %s", type(exc).__name__)
+
+
+def startup_init_tables() -> None:
+    _run_startup_init_tables()
 
 
 async def parse_optional_json(request: Request) -> dict[str, Any]:
@@ -2625,13 +3032,14 @@ def root():
 def health():
     db_url = get_db_url()
     try:
-        with psycopg.connect(db_url, connect_timeout=3) as conn:
+        with _eemp_connect(db_url, connect_timeout=3) as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT current_database(), current_user, current_schema();")
-                db, user, schema = cur.fetchone()
-        return {"status": "ok", "database": db, "user": user, "schema": schema}
+                cur.execute("SELECT 1;")
+                cur.fetchone()
+        return {"status": "ok"}
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"DB connection failed: {exc}") from exc
+        ref = _log_internal_error("health", exc)
+        raise HTTPException(status_code=503, detail=f"Service temporarily unavailable ({ref}).") from exc
 
 
 @app.get("/api/eemp/studio-meta")
@@ -2678,11 +3086,13 @@ def list_offers(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch offers: {exc}") from exc
+        ref = _log_internal_error("list_offers", exc)
+        raise HTTPException(status_code=500, detail=f"Failed to fetch offers ({ref}).") from exc
 
 
 @app.post("/api/eemp/offers", status_code=201)
 def create_offer(request: Request, payload: PriceOfferIn):
+    _comms_rate_guard(f"offers_ip:{_comms_client_ip(request)}", 5, 600)
     resolved_tenant = resolve_write_tenant_scope(request, payload.tenant_slug)
     _reject_portal_client(request, resolved_tenant)
     try:
@@ -2710,7 +3120,6 @@ def create_offer(request: Request, payload: PriceOfferIn):
         return {
             "id": row_id,
             "tenant_slug": resolved_tenant,
-            "database": tenant_db_name(resolved_tenant),
             "created_at": created_at.isoformat(),
         }
     except HTTPException:
@@ -3334,7 +3743,12 @@ def _money_float(d: Decimal) -> float:
 
 
 def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: str) -> None:
-    key = f"{tenant_db_name(tenant)}::{tenant}::p3"
+    actual_db = ""
+    try:
+        actual_db = str(getattr(getattr(conn, "info", None), "dbname", "") or "")
+    except Exception:
+        actual_db = ""
+    key = f"{actual_db or tenant_db_name(tenant)}::{tenant}::p4"
     if key in _commerce_schema_done:
         return
     with conn.cursor() as cur:
@@ -3418,7 +3832,7 @@ def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: st
             """
             CREATE TABLE IF NOT EXISTS eemp.accounting_journal_lines (
                 id BIGSERIAL PRIMARY KEY,
-                journal_entry_id TEXT NOT NULL REFERENCES eemp.accounting_journal_entries(id) ON DELETE CASCADE,
+                journal_entry_id TEXT NOT NULL REFERENCES eemp.accounting_journal_entries(id) ON DELETE RESTRICT,
                 tenant_slug TEXT NOT NULL,
                 account_code TEXT NOT NULL,
                 account_name TEXT NOT NULL DEFAULT '',
@@ -3515,6 +3929,63 @@ def _ensure_commerce_accounting_schema(conn: psycopg.Connection[Any], tenant: st
                     DEFERRABLE INITIALLY DEFERRED
                     FOR EACH ROW
                     EXECUTE FUNCTION eemp.fn_check_journal_entry_balanced();
+                END IF;
+            END $$;
+            """
+        )
+        cur.execute(
+            """
+            CREATE OR REPLACE FUNCTION eemp.fn_prevent_posted_je_mutation()
+            RETURNS TRIGGER AS $$
+            DECLARE
+                v_status TEXT;
+            BEGIN
+                IF TG_TABLE_NAME = 'accounting_journal_entries' THEN
+                    IF TG_OP = 'DELETE' THEN
+                        RAISE EXCEPTION 'Journal entry % cannot be deleted; post a reversal entry instead.', OLD.id;
+                    END IF;
+                    IF TG_OP = 'UPDATE' AND OLD.status = 'posted' THEN
+                        RAISE EXCEPTION 'Posted journal entry % is immutable; post a reversal entry instead.', OLD.id;
+                    END IF;
+                    RETURN NEW;
+                END IF;
+                IF TG_TABLE_NAME = 'accounting_journal_lines' THEN
+                    SELECT status INTO v_status
+                      FROM eemp.accounting_journal_entries
+                     WHERE id = OLD.journal_entry_id;
+                    IF v_status = 'posted' THEN
+                        RAISE EXCEPTION 'Lines of posted journal entry % are immutable.', OLD.journal_entry_id;
+                    END IF;
+                    RETURN COALESCE(NEW, OLD);
+                END IF;
+                RETURN COALESCE(NEW, OLD);
+            END;
+            $$ LANGUAGE plpgsql;
+            """
+        )
+        cur.execute(
+            """
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_trigger
+                    WHERE tgname = 'trg_acc_je_immutable'
+                      AND tgrelid = 'eemp.accounting_journal_entries'::regclass
+                ) THEN
+                    CREATE TRIGGER trg_acc_je_immutable
+                    BEFORE UPDATE OR DELETE ON eemp.accounting_journal_entries
+                    FOR EACH ROW
+                    EXECUTE FUNCTION eemp.fn_prevent_posted_je_mutation();
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_trigger
+                    WHERE tgname = 'trg_acc_jl_immutable'
+                      AND tgrelid = 'eemp.accounting_journal_lines'::regclass
+                ) THEN
+                    CREATE TRIGGER trg_acc_jl_immutable
+                    BEFORE UPDATE OR DELETE ON eemp.accounting_journal_lines
+                    FOR EACH ROW
+                    EXECUTE FUNCTION eemp.fn_prevent_posted_je_mutation();
                 END IF;
             END $$;
             """
@@ -3777,16 +4248,30 @@ def _get_idempotency_key(request: Request, body: dict[str, Any] | None = None) -
     return _clean_str(raw, "", 128)
 
 
+def _idempotency_payload_hash(payload: Any) -> str:
+    try:
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    except Exception:
+        canonical = str(payload)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _check_idempotency(
-    conn: psycopg.Connection[Any], tenant: str, idem_key: str, endpoint: str
+    conn: psycopg.Connection[Any],
+    tenant: str,
+    idem_key: str,
+    endpoint: str,
+    request_hash: str = "",
 ) -> tuple[int, dict[str, Any]] | None:
     if not idem_key:
         return None
+    now_ms = int(time.time() * 1000)
+    cutoff_ms = now_ms - IDEMPOTENCY_TTL_MS
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s));", (f"idem:{tenant}:{idem_key}",))
         cur.execute(
             """
-            SELECT status_code, response_json
+            SELECT endpoint, status_code, response_json, created_at_ms
             FROM eemp.accounting_idempotency
             WHERE tenant_slug = %s AND idempotency_key = %s
             LIMIT 1;
@@ -3794,8 +4279,29 @@ def _check_idempotency(
             (tenant, idem_key),
         )
         row = cur.fetchone()
-    if row and isinstance(row[1], dict):
-        return int(row[0]), row[1]
+        if not row:
+            return None
+        stored_endpoint, status_code, resp_json, created_ms = str(row[0] or ""), int(row[1]), row[2], int(row[3] or 0)
+        if created_ms and created_ms < cutoff_ms:
+            cur.execute(
+                "DELETE FROM eemp.accounting_idempotency WHERE tenant_slug = %s AND idempotency_key = %s;",
+                (tenant, idem_key),
+            )
+            return None
+        if stored_endpoint and stored_endpoint != endpoint:
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency-Key was already used for a different endpoint.",
+            )
+        if isinstance(resp_json, dict):
+            stored_hash = str(resp_json.get("_idempotencyRequestHash") or "")
+            if request_hash and stored_hash and stored_hash != request_hash:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Idempotency-Key conflict: request payload differs from the original request.",
+                )
+            clean_resp = {k: v for k, v in resp_json.items() if k != "_idempotencyRequestHash"}
+            return status_code, clean_resp
     return None
 
 
@@ -3807,10 +4313,19 @@ def _save_idempotency(
     status_code: int,
     payload: dict[str, Any],
     now_ms: int,
+    request_hash: str = "",
 ) -> None:
     if not idem_key:
         return
+    stored = dict(payload)
+    if request_hash:
+        stored["_idempotencyRequestHash"] = request_hash
+    cutoff_ms = now_ms - IDEMPOTENCY_TTL_MS
     with conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM eemp.accounting_idempotency WHERE tenant_slug = %s AND created_at_ms < %s;",
+            (tenant, cutoff_ms),
+        )
         cur.execute(
             """
             INSERT INTO eemp.accounting_idempotency (
@@ -3818,8 +4333,45 @@ def _save_idempotency(
             ) VALUES (%s, %s, %s, %s, %s::jsonb, %s)
             ON CONFLICT (tenant_slug, idempotency_key) DO NOTHING;
             """,
-            (tenant, idem_key, endpoint, status_code, json.dumps(payload, ensure_ascii=False), now_ms),
+            (tenant, idem_key, endpoint, status_code, json.dumps(stored, ensure_ascii=False), now_ms),
         )
+
+
+def _safe_cross_db_gl_sync(
+    sync_fn: Any,
+    event_ref: str,
+    tenant_slug: str,
+    actor_email: str,
+    request: Request | None,
+    *args: Any,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Wraps post-commit cross-DB GL sync so closed periods or transient DB errors record reconciliation events instead of throwing 500."""
+    try:
+        res = sync_fn(*args, **kwargs)
+        return res if isinstance(res, dict) else {"synced": True, "result": res}
+    except Exception as exc:
+        err_msg = str(getattr(exc, "detail", exc))[:300]
+        try:
+            with psycopg.connect(get_db_url(), connect_timeout=4) as aconn:
+                _record_governance_audit(
+                    aconn,
+                    "platform_governance",
+                    actor_email or "system",
+                    "system",
+                    "accounting.gl_sync_pending_reconciliation",
+                    "gl_sync",
+                    str(event_ref),
+                    {"tenantSlug": tenant_slug, "error": err_msg},
+                    request,
+                )
+        except Exception:
+            pass
+        return {
+            "synced": False,
+            "pendingReconciliation": True,
+            "error": err_msg,
+        }
 
 
 _ELEVATED_ACCOUNTING_ROLES = {
@@ -4090,6 +4642,8 @@ def _compute_sql_financial_reports(
 
     saas_rev = bal_by_code.get("4010", _ZERO)
     one_time_rev = bal_by_code.get("4020", _ZERO)
+    fx_gain_rev = bal_by_code.get("4090", _ZERO)
+    other_rev = (total_revenue - saas_rev - one_time_rev - fx_gain_rev).quantize(_CENT, rounding=ROUND_HALF_UP)
     net_profit = total_revenue - total_expenses
     total_equity = total_equity_base + net_profit
 
@@ -4107,6 +4661,8 @@ def _compute_sql_financial_reports(
         "profitAndLoss": {
             "saasRevenueUsd": _money_float(saas_rev),
             "oneTimeRevenueUsd": _money_float(one_time_rev),
+            "fxGainRevenueUsd": _money_float(fx_gain_rev),
+            "otherRevenueUsd": _money_float(other_rev),
             "totalRevenueUsd": _money_float(total_revenue),
             "expenses": expenses_rows,
             "totalExpensesUsd": _money_float(total_expenses),
@@ -4385,7 +4941,13 @@ def _compute_sql_cash_flow(
 ) -> dict[str, Any]:
     """IAS 7 direct-method SQL Cash Flow statement across cash/clearing accounts (1010, 1020)."""
     _ensure_commerce_accounting_schema(conn, tenant)
-    clauses = ["je.tenant_slug = %s", "je.status = 'posted'", "jl.tenant_slug = %s", "jl.account_code IN ('1010', '1020')"]
+    clauses = [
+        "je.tenant_slug = %s",
+        "je.status = 'posted'",
+        "jl.tenant_slug = %s",
+        "jl.account_code IN ('1010', '1020')",
+        "NOT (SELECT COALESCE(bool_and(x.account_code IN ('1010', '1020')), FALSE) FROM eemp.accounting_journal_lines x WHERE x.journal_entry_id = je.id)",
+    ]
     params: list[Any] = [tenant, tenant]
     if from_date:
         clauses.append("je.date >= %s")
@@ -4398,19 +4960,36 @@ def _compute_sql_cash_flow(
     with conn.cursor() as cur:
         cur.execute(
             f"""
-            SELECT je.source_type,
+            SELECT COALESCE(orig.source_type, je.source_type) AS effective_source_type,
                    jl.account_code,
                    COALESCE(SUM(jl.debit_usd), 0) AS inflows,
                    COALESCE(SUM(jl.credit_usd), 0) AS outflows
             FROM eemp.accounting_journal_lines jl
             JOIN eemp.accounting_journal_entries je ON je.id = jl.journal_entry_id
+            LEFT JOIN eemp.accounting_journal_entries orig ON orig.id = je.reversed_entry_id
             WHERE {where_sql}
-            GROUP BY je.source_type, jl.account_code
-            ORDER BY je.source_type ASC, jl.account_code ASC;
+            GROUP BY COALESCE(orig.source_type, je.source_type), jl.account_code
+            ORDER BY COALESCE(orig.source_type, je.source_type) ASC, jl.account_code ASC;
             """,
             params,
         )
         rows = cur.fetchall()
+
+        beg_total = _ZERO
+        if from_date:
+            cur.execute(
+                """
+                SELECT COALESCE(SUM(jl.debit_usd - jl.credit_usd), 0)
+                FROM eemp.accounting_journal_lines jl
+                JOIN eemp.accounting_journal_entries je ON je.id = jl.journal_entry_id
+                WHERE je.tenant_slug = %s AND je.status = 'posted'
+                  AND jl.tenant_slug = %s AND jl.account_code IN ('1010', '1020')
+                  AND je.date < %s;
+                """,
+                (tenant, tenant, from_date),
+            )
+            brow = cur.fetchone()
+            beg_total = _money(brow[0] if brow else 0)
 
         end_clauses = ["je.tenant_slug = %s", "je.status = 'posted'", "jl.tenant_slug = %s", "jl.account_code IN ('1010', '1020')"]
         end_params: list[Any] = [tenant, tenant]
@@ -4487,6 +5066,7 @@ def _compute_sql_cash_flow(
         "investing": {"inflowsUsd": _money_float(inv_in), "outflowsUsd": _money_float(inv_out), "netUsd": _money_float(inv_net)},
         "financing": {"inflowsUsd": _money_float(fin_in), "outflowsUsd": _money_float(fin_out), "netUsd": _money_float(fin_net)},
         "netCashChangeUsd": _money_float(net_change),
+        "beginningCashUsd": _money_float(beg_total),
         "endingCashUsd": _money_float(ending_total),
         "endingCashByAccount": ending_by_account,
         "breakdown": breakdown,
@@ -4577,6 +5157,9 @@ def commerce_report_export(
         writer.writerow(["Section", "Line Item", "Amount (USD)"])
         writer.writerow(["Revenue", "4010 SaaS Recurring Subscription Revenue", f"{data['saasRevenueUsd']:.2f}"])
         writer.writerow(["Revenue", "4020 One-Time Client Project Revenue", f"{data['oneTimeRevenueUsd']:.2f}"])
+        writer.writerow(["Revenue", "4090 Foreign Exchange Gain", f"{data.get('fxGainRevenueUsd', 0.0):.2f}"])
+        if data.get("otherRevenueUsd", 0.0):
+            writer.writerow(["Revenue", "Other Revenue", f"{data['otherRevenueUsd']:.2f}"])
         writer.writerow(["Revenue", "Total Revenue", f"{data['totalRevenueUsd']:.2f}"])
         for ex in data["expenses"]:
             writer.writerow(["Expense", f"{ex['code']} {ex['nameEn']}", f"{ex['balanceUsd']:.2f}"])
@@ -4958,16 +5541,22 @@ async def commerce_create_journal_entry(request: Request):
     raw_lines = body.get("lines") if isinstance(body.get("lines"), list) else []
     if not desc or len(raw_lines) < 2:
         return JSONResponse(status_code=400, content={"error": "description and at least 2 journal lines are required."})
-    require_approval = bool(body.get("requireApproval")) or str(body.get("status") or "").lower() == "pending_approval"
+    # Non-elevated roles cannot bypass Maker-Checker SoD by setting requireApproval=False.
+    require_approval = (
+        actor_role not in _ELEVATED_ACCOUNTING_ROLES
+        or bool(body.get("requireApproval"))
+        or str(body.get("status") or "").lower() == "pending_approval"
+    )
     je_status = "pending_approval" if require_approval else "posted"
     now_dt = datetime.now(timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
     today = _normalize_iso_date(body.get("date"), now_dt)
     je_id = f"je_{uuid.uuid4().hex[:14]}"
+    req_hash = _idempotency_payload_hash(body)
 
     with connect_tenant_db(tenant) as conn:
         _ensure_commerce_accounting_schema(conn, tenant)
-        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/journal-entries")
+        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/journal-entries", request_hash=req_hash)
         if cached is not None:
             return JSONResponse(status_code=cached[0], content=cached[1])
         _assert_period_open(conn, tenant, today)
@@ -5022,7 +5611,7 @@ async def commerce_create_journal_entry(request: Request):
         snap = _load_commerce_snapshot(conn, tenant)
         entry_obj = next((j for j in snap["journalEntries"] if j["id"] == je_id), None)
         resp_body = {"ok": True, "entry": entry_obj, "snapshot": snap}
-        _save_idempotency(conn, tenant, idem_key, "/api/commerce/journal-entries", 201, resp_body, now_ms)
+        _save_idempotency(conn, tenant, idem_key, "/api/commerce/journal-entries", 201, resp_body, now_ms, request_hash=req_hash)
         conn.commit()
     return JSONResponse(status_code=201, content=resp_body)
 
@@ -5112,7 +5701,7 @@ async def commerce_reverse_journal_entry(je_id: str, request: Request):
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT entry_number, description, status
+                SELECT entry_number, description, status, source_type
                 FROM eemp.accounting_journal_entries
                 WHERE tenant_slug = %s AND id = %s
                 FOR UPDATE;
@@ -5122,7 +5711,9 @@ async def commerce_reverse_journal_entry(je_id: str, request: Request):
             row = cur.fetchone()
             if not row:
                 return JSONResponse(status_code=404, content={"error": "Journal entry not found."})
-            orig_num, orig_desc, orig_status = row[0], row[1], (row[2] or "posted")
+            orig_num, orig_desc, orig_status, orig_source_type = row[0], row[1], (row[2] or "posted"), str(row[3] or "")
+            if orig_source_type == "reversal":
+                return JSONResponse(status_code=409, content={"error": "Reversal journal entries cannot be reversed."})
             if orig_status != "posted":
                 return JSONResponse(status_code=409, content={"error": "Only posted journal entries can be reversed."})
             cur.execute(
@@ -5327,7 +5918,16 @@ def _build_year_end_closing_plan(conn: psycopg.Connection[Any], tenant: str, fis
 
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT id, entry_number FROM eemp.accounting_journal_entries WHERE tenant_slug = %s AND source_type = 'year_end_close' AND source_ref = %s LIMIT 1;",
+            """
+            SELECT e.id, e.entry_number
+            FROM eemp.accounting_journal_entries e
+            WHERE e.tenant_slug = %s AND e.source_type = 'year_end_close' AND e.source_ref = %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM eemp.accounting_journal_entries r
+                  WHERE r.tenant_slug = e.tenant_slug AND r.reversed_entry_id = e.id
+              )
+            LIMIT 1;
+            """,
             (tenant, f"FY-{fiscal_year}"),
         )
         already = cur.fetchone()
@@ -5386,9 +5986,12 @@ async def commerce_year_end_execute(request: Request):
     now_dt = datetime.now(timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
 
+    req_hash = _idempotency_payload_hash(body)
     with connect_tenant_db(tenant) as conn:
         _ensure_commerce_accounting_schema(conn, tenant)
-        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/closing/year-end")
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s));", (f"ye_close:{tenant}:{fiscal_year}",))
+        cached = _check_idempotency(conn, tenant, idem_key, "/api/commerce/closing/year-end", request_hash=req_hash)
         if cached is not None:
             return JSONResponse(status_code=cached[0], content=cached[1])
         plan = _build_year_end_closing_plan(conn, tenant, fiscal_year)
@@ -5401,7 +6004,8 @@ async def commerce_year_end_execute(request: Request):
         if len(raw_lines) < 2:
             return JSONResponse(status_code=400, content={"error": f"No revenue or expense balances to close for FY-{fiscal_year}."})
         je_id = f"je_{uuid.uuid4().hex[:14]}"
-        je_num = _next_doc_number(conn, tenant, "JE", now_dt)
+        fy_close_dt = datetime(fiscal_year, 12, 31, tzinfo=timezone.utc)
+        je_num = _next_doc_number(conn, tenant, "JE", fy_close_dt)
         _insert_journal_entry(
             conn,
             tenant,
@@ -5973,7 +6577,8 @@ def commerce_ap_aging(
                 SELECT id, bill_number, vendor, category, account_code, total_usd, paid_usd, status, issued_date, due_date
                 FROM eemp.accounting_vendor_bills
                 WHERE tenant_slug = %s
-                ORDER BY due_date ASC;
+                ORDER BY due_date ASC
+                LIMIT 500;
                 """,
                 (tenant,),
             )
@@ -6187,7 +6792,8 @@ def commerce_bank_reconciliation(
                 LEFT JOIN eemp.accounting_bank_statements bs
                        ON bs.tenant_slug = jl.tenant_slug AND bs.matched_journal_line_id = jl.id
                 WHERE jl.tenant_slug = %s AND jl.account_code = %s AND je.status = 'posted'
-                ORDER BY je.date DESC, jl.id DESC;
+                ORDER BY je.date DESC, jl.id DESC
+                LIMIT 500;
                 """,
                 (tenant, acc),
             )
@@ -6197,7 +6803,8 @@ def commerce_bank_reconciliation(
                 SELECT id, statement_date, description, reference, amount_usd, matched_journal_line_id
                 FROM eemp.accounting_bank_statements
                 WHERE tenant_slug = %s AND account_code = %s
-                ORDER BY statement_date DESC, created_at_ms DESC;
+                ORDER BY statement_date DESC, created_at_ms DESC
+                LIMIT 500;
                 """,
                 (tenant, acc),
             )
@@ -6368,7 +6975,8 @@ def commerce_fx_unrealized_revaluation(
                 SELECT id, invoice_number, company_name, currency, total_usd, paid_usd, fx_rate_to_usd
                 FROM eemp.accounting_invoices
                 WHERE tenant_slug = %s AND currency <> 'USD' AND status IN ('issued', 'partial')
-                ORDER BY issued_date ASC;
+                ORDER BY issued_date ASC
+                LIMIT 500;
                 """,
                 (tenant,),
             )
@@ -6388,7 +6996,7 @@ def commerce_fx_unrealized_revaluation(
                 if ccy not in missing_rates:
                     missing_rates.append(ccy)
                 continue
-            orig_rem = (rem_usd_booked / booked_fx).quantize(_CENT, rounding=ROUND_HALF_UP)
+            orig_rem = (rem_usd_booked / booked_fx).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
             revalued_usd = (orig_rem * closing_fx).quantize(_CENT, rounding=ROUND_HALF_UP)
             diff = (revalued_usd - rem_usd_booked).quantize(_CENT, rounding=ROUND_HALF_UP)
             total_unrealized += diff
@@ -6412,6 +7020,7 @@ def commerce_fx_unrealized_revaluation(
         "asOfDate": ref_date,
         "totalUnrealizedFxDiffUsd": _money_float(total_unrealized),
         "missingRates": missing_rates,
+        "scopeNote": "Preview only: revalues open non-USD AR invoices (AP bills and foreign cash balances require currency columns).",
         "items": items,
     }
 
@@ -6449,44 +7058,33 @@ async def publish_media_webhook(request: Request):
     raw_url = _clean_str(body.get("webhookUrl"), "", 500)
     if not raw_url:
         return JSONResponse(status_code=400, content={"error": "webhookUrl is required."})
-    parsed = urlparse(raw_url)
-    host = (parsed.hostname or "").strip().lower()
-    if parsed.scheme != "https" or not host or host in ("localhost", "127.0.0.1", "::1"):
-        return JSONResponse(status_code=400, content={"error": "Webhook URL must use https:// and a public host."})
     try:
-        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-        if not infos:
-            return JSONResponse(status_code=400, content={"error": "Unable to resolve webhook hostname."})
-        for _, _, _, _, sockaddr in infos:
-            ip_obj = ipaddress.ip_address(sockaddr[0])
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_reserved
-                or ip_obj.is_multicast
-            ):
-                return JSONResponse(status_code=400, content={"error": "Webhook target resolves to a blocked internal IP."})
-    except Exception:
-        return JSONResponse(status_code=400, content={"error": "Invalid or unresolvable webhook hostname."})
+        validated_url, _, _, _ = _resolve_and_validate_public_url(raw_url, allow_http=False, max_len=500)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
 
     payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
     out_bytes = json.dumps({"tenantSlug": tenant, **payload}, ensure_ascii=False).encode("utf-8")
     if len(out_bytes) > 512_000:
         return JSONResponse(status_code=413, content={"error": "Webhook payload too large."})
     req = urllib.request.Request(
-        raw_url,
+        validated_url,
         data=out_bytes,
         headers={"Content-Type": "application/json", "User-Agent": "EEMP-Webhook/1.0"},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return {"ok": True, "tenantSlug": tenant, "statusCode": resp.status}
+        def _send_hook():
+            with _safe_public_urlopen(req, timeout=10, allow_http=False, allow_redirects=False) as resp:
+                return resp.status
+        hook_status = await asyncio.to_thread(_send_hook)
+        return {"ok": True, "tenantSlug": tenant, "statusCode": hook_status}
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
     except urllib.error.HTTPError as e:
         return JSONResponse(status_code=502, content={"error": f"Webhook endpoint returned HTTP {e.code}."})
-    except Exception as exc:
-        return JSONResponse(status_code=502, content={"error": f"Webhook delivery failed: {exc}"})
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "Webhook delivery failed."})
 
 
 VALID_COMM_CHANNEL_TYPES = {"email", "whatsapp", "sms", "phone"}
@@ -7101,7 +7699,7 @@ async def register_marketing_company_tenant(request: Request):
             conn.commit()
 
         # Create the tenant's initial admin account inside its own isolated DB
-        salt_hex, pw_hash = _hash_pbkdf2(password)
+        salt_hex, pw_hash = _hash_portal_password(password)
         user_id = f"pu_{uuid.uuid4().hex[:16]}"
         sec_q = _clean_str(body.get("securityQuestion"), "What was the name of your first company or school?", 200)
         sec_a = _clean_str(body.get("securityAnswer"), name_en, 160)
@@ -7325,12 +7923,20 @@ async def platform_update_tenant_custom_domain(slug: str, request: Request):
     resolved = _require_tenant_admin_or_super_admin(request, slug)
     _enforce_tenant_billing_gate(request, resolved, "custom_domain")
     body = await parse_optional_json(request)
-    custom_domain = _normalize_custom_domain(body.get("customDomain") or body.get("domain"))
+    raw_domain = body.get("customDomain") or body.get("domain")
+    custom_domain = _validate_custom_domain_hostname(str(raw_domain)) if raw_domain and str(raw_domain).strip() else ""
     next_dns = "pending_dns" if custom_domain else "verified"
     try:
         with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
             ensure_ops_tables(conn)
             with conn.cursor() as cur:
+                if custom_domain:
+                    cur.execute(
+                        "SELECT slug FROM eemp.tenants WHERE LOWER(custom_domain) = %s AND slug <> %s LIMIT 1;",
+                        (custom_domain.lower(), resolved),
+                    )
+                    if cur.fetchone():
+                        return _portal_error(409, f"Domain {custom_domain} is already claimed by another workspace.")
                 cur.execute(
                     """
                     UPDATE eemp.tenants
@@ -7353,7 +7959,8 @@ async def platform_update_tenant_custom_domain(slug: str, request: Request):
             return _portal_error(404, "Tenant not found.")
         return {"ok": True, "dnsStatus": next_dns, "tenant": _serialize_tenant_row(row, include_admin_fields=True)}
     except Exception as exc:
-        return _portal_error(500, f"Failed to update custom domain: {exc}")
+        ref = _log_internal_error("platform_update_tenant_custom_domain", exc)
+        return _portal_error(500, f"Failed to update custom domain ({ref}).")
 
 
 def _require_workspace_admin(request: Request, slug: str) -> tuple[str, str, str]:
@@ -9055,10 +9662,15 @@ async def update_tenant_site_config(slug: str, request: Request):
 @app.post("/api/tenants/{slug}/domain/verify")
 async def verify_tenant_domain(slug: str, request: Request):
     resolved = _require_tenant_admin_or_super_admin(request, slug)
+    _enforce_tenant_billing_gate(request, resolved, "custom_domain")
     body = await parse_optional_json(request)
     prod_domain = get_production_domain()
-    requested_domain = _clean_str(body.get("customDomain") or body.get("domain"), "", 180).lower()
-    requested_domain = requested_domain.replace("https://", "").replace("http://", "").split("/", 1)[0]
+    raw_req_domain = body.get("customDomain") or body.get("domain")
+    requested_domain = (
+        _validate_custom_domain_hostname(str(raw_req_domain))
+        if raw_req_domain and str(raw_req_domain).strip()
+        else ""
+    )
 
     with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
         ensure_ops_tables(conn)
@@ -9067,27 +9679,53 @@ async def verify_tenant_domain(slug: str, request: Request):
             row = cur.fetchone()
             if not row:
                 return _portal_error(404, "Tenant not found.")
-            target_domain = requested_domain or (row[0] or "")
+            target_domain = requested_domain or _normalize_custom_domain(row[0] or "")
             subdomain = row[1] or f"{resolved}.{prod_domain}"
+            if target_domain:
+                target_domain = _validate_custom_domain_hostname(target_domain)
+                cur.execute(
+                    "SELECT slug FROM eemp.tenants WHERE LOWER(custom_domain) = %s AND slug <> %s LIMIT 1;",
+                    (target_domain.lower(), resolved),
+                )
+                if cur.fetchone():
+                    return _portal_error(409, f"Domain {target_domain} is already claimed by another workspace.")
 
+            resolved_ips: list[str] = []
+            txt_matched = False
+            expected_txt = _workspace_domain_verification_token(resolved, target_domain or subdomain)
+            legacy_txt = f"eemp-tenant={resolved}"
             if not target_domain:
                 dns_status = "verified"
-                resolved_ips: list[str] = []
+                txt_matched = True
                 note = f"Subdomain route /tenants/{resolved} and {subdomain} are active."
             else:
                 try:
                     infos = socket.getaddrinfo(target_domain, 443, proto=socket.IPPROTO_TCP)
                     resolved_ips = sorted({str(info[4][0]) for info in infos})
-                    dns_status = "verified" if resolved_ips else "pending_dns"
-                    note = (
-                        f"DNS resolved for {target_domain} ({', '.join(resolved_ips[:3])})."
-                        if resolved_ips
-                        else f"No A/CNAME record found yet for {target_domain}."
-                    )
                 except Exception:
                     resolved_ips = []
+                try:
+                    proc = subprocess.run(
+                        ["dig", "+short", "TXT", f"_eemp-verify.{target_domain}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=4,
+                        check=False,
+                    )
+                    txt_out = proc.stdout or ""
+                    if expected_txt in txt_out or legacy_txt in txt_out:
+                        txt_matched = True
+                except Exception:
+                    txt_matched = False
+                if txt_matched:
+                    dns_status = "verified"
+                    note = f"Ownership TXT verified for {target_domain}."
+                else:
                     dns_status = "pending_dns"
-                    note = f"Pending DNS propagation for {target_domain}. Point CNAME to {prod_domain}."
+                    note = (
+                        f"Ownership TXT record not found yet for _eemp-verify.{target_domain}. "
+                        f"Add TXT value '{expected_txt}' to prove domain ownership."
+                    )
 
             cur.execute(
                 """
@@ -9106,10 +9744,11 @@ async def verify_tenant_domain(slug: str, request: Request):
         "customDomain": target_domain,
         "dnsStatus": dns_status,
         "resolvedIps": resolved_ips,
+        "txtMatched": txt_matched,
         "note": note,
         "dnsRecords": [
             {"type": "CNAME", "host": target_domain or subdomain, "value": prod_domain, "ttl": "Auto / 300"},
-            {"type": "TXT", "host": f"_eemp-verify.{target_domain or subdomain}", "value": f"eemp-tenant={resolved}", "ttl": "Auto / 300"},
+            {"type": "TXT", "host": f"_eemp-verify.{target_domain or subdomain}", "value": expected_txt, "ttl": "Auto / 300"},
         ],
     }
 
@@ -9153,7 +9792,7 @@ async def create_tenant_user(slug: str, request: Request):
     pw_err = _validate_password_strength(password)
     if pw_err:
         return _portal_error(400, pw_err)
-    salt_hex, pw_hash = _hash_pbkdf2(password)
+    salt_hex, pw_hash = _hash_portal_password(password)
     user_id = f"pu_{uuid.uuid4().hex[:16]}"
     try:
         with connect_tenant_db(resolved) as conn:
@@ -9217,7 +9856,7 @@ async def update_tenant_user(slug: str, user_id: str, request: Request):
         with connect_tenant_db(resolved) as conn:
             with conn.cursor() as cur:
                 if new_pw:
-                    s_hex, p_hash = _hash_pbkdf2(new_pw)
+                    s_hex, p_hash = _hash_portal_password(new_pw)
                     cur.execute(
                         f"""
                         UPDATE eemp.portal_users
@@ -9418,12 +10057,11 @@ def tenant_database_status(slug: str, request: Request):
 
 @app.post("/api/tenants/{slug}/database/test-connection")
 async def tenant_database_test_connection(slug: str, request: Request):
-    resolved = _require_tenant_admin_or_super_admin(request, slug)
+    resolved, _, actor_role = _require_workspace_admin(request, slug)
+    if actor_role not in INFRA_DB_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Owner or tenant admin role required for external database operations.")
     body = await parse_optional_json(request)
-    dsn = (body.get("dsn") or "").strip() if isinstance(body.get("dsn"), str) else ""
-    if not dsn.startswith(("postgres://", "postgresql://")):
-        return _portal_error(400, "Please provide a valid PostgreSQL DSN starting with postgresql://")
-    masked = _parse_masked_dsn_meta(dsn)
+    dsn, masked = _validate_external_pg_dsn(body.get("dsn") if isinstance(body.get("dsn"), str) else "")
     t0 = time.monotonic()
     try:
         with psycopg.connect(dsn, connect_timeout=6) as ext_conn:
@@ -9454,7 +10092,8 @@ async def tenant_database_test_connection(slug: str, request: Request):
             "canWrite": True,
         }
     except Exception as exc:
-        return _portal_error(400, f"External PostgreSQL connection test failed: {exc}")
+        ref = _log_internal_error("tenant_database_test_connection", exc)
+        return _portal_error(400, f"External PostgreSQL connection test failed ({ref}).")
 
 
 @app.post("/api/tenants/{slug}/database/export")
@@ -9465,8 +10104,32 @@ def tenant_database_export(slug: str, request: Request):
     filename = f"{tenant_db_name(resolved)}_{ts}.sql"
     sql_dump = ""
     try:
+        parsed_db = urlparse(db_url)
+        dump_q = parse_qs(parsed_db.query or "")
+        dump_env = dict(os.environ)
+        if parsed_db.password is not None:
+            dump_env["PGPASSWORD"] = urllib.parse.unquote(parsed_db.password)
+        ssl_vals = [v.strip() for v in dump_q.get("sslmode", []) if v.strip()]
+        if ssl_vals:
+            dump_env["PGSSLMODE"] = ssl_vals[-1]
+        pg_dump_cmd = [
+            "/usr/bin/pg_dump",
+            "--schema=eemp",
+            "--no-owner",
+            "--no-privileges",
+            "--inserts",
+        ]
+        if parsed_db.hostname:
+            pg_dump_cmd.extend(["-h", parsed_db.hostname])
+        if parsed_db.port:
+            pg_dump_cmd.extend(["-p", str(parsed_db.port)])
+        if parsed_db.username:
+            pg_dump_cmd.extend(["-U", urllib.parse.unquote(parsed_db.username)])
+        pg_dbname = (parsed_db.path or "").lstrip("/") or tenant_db_name(resolved)
+        pg_dump_cmd.extend(["-d", pg_dbname])
         proc = subprocess.run(
-            ["/usr/bin/pg_dump", "--schema=eemp", "--no-owner", "--no-privileges", "--inserts", db_url],
+            pg_dump_cmd,
+            env=dump_env,
             capture_output=True,
             text=True,
             timeout=30,
@@ -9500,23 +10163,35 @@ def tenant_database_export(slug: str, request: Request):
             "sql": sql_dump,
         }
     except Exception as exc:
-        return _portal_error(500, f"Failed to export tenant SQL backup: {exc}")
+        ref = _log_internal_error("tenant_database_export", exc)
+        return _portal_error(500, f"Failed to export tenant SQL backup ({ref}).")
 
 
 @app.post("/api/tenants/{slug}/database/migrate")
 async def tenant_database_migrate(slug: str, request: Request):
-    resolved = _require_tenant_admin_or_super_admin(request, slug)
+    resolved, _, actor_role = _require_workspace_admin(request, slug)
+    if actor_role not in INFRA_DB_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Owner or tenant admin role required for external database migration.")
     _enforce_tenant_billing_gate(request, resolved, "external_db_migration")
     body = await parse_optional_json(request)
-    target_dsn = (body.get("dsn") or "").strip() if isinstance(body.get("dsn"), str) else ""
-    if not target_dsn.startswith(("postgres://", "postgresql://")):
-        return _portal_error(400, "Valid target PostgreSQL DSN (postgresql://...) is required.")
-    masked = _parse_masked_dsn_meta(target_dsn)
+    target_dsn, masked = _validate_external_pg_dsn(body.get("dsn") if isinstance(body.get("dsn"), str) else "")
+    confirm_overwrite = body.get("confirmOverwriteExistingData") is True
 
     try:
-        # 1. Initialize schema on target external DB
+        # 1. Initialize schema on target external DB & refuse blind overwrite of non-empty tables
         with psycopg.connect(target_dsn, connect_timeout=8) as dst_conn:
             ensure_tenant_tables(dst_conn)
+            non_empty_tables: list[str] = []
+            with dst_conn.cursor() as dcur:
+                for tbl in TENANT_TABLE_COPY_ORDER:
+                    dcur.execute(f"SELECT COUNT(*) FROM eemp.{tbl};")
+                    if int(dcur.fetchone()[0] or 0) > 0:
+                        non_empty_tables.append(f"eemp.{tbl}")
+            if non_empty_tables and not confirm_overwrite:
+                return _portal_error(
+                    409,
+                    f"Target database already contains data in {len(non_empty_tables)} table(s); migration aborted to prevent destructive overwrite.",
+                )
 
         # 2. Copy all tenant tables in deterministic FK order & verify 100% row counts
         table_results: list[dict[str, Any]] = []
@@ -9601,7 +10276,8 @@ async def tenant_database_migrate(slug: str, request: Request):
     except HTTPException:
         raise
     except Exception as exc:
-        return _portal_error(500, f"Database migration failed (live routing unchanged): {exc}")
+        ref = _log_internal_error("tenant_database_migrate", exc)
+        return _portal_error(500, f"Database migration failed ({ref}). Live routing unchanged.")
 
 
 @app.post("/api/tenants/{slug}/database/rollback")
@@ -10207,43 +10883,75 @@ def _consume_ai_credits(
             "paygCreditsBalance": 0,
         }
 
-    state = _compute_tenant_billing_state(norm)
-    inc_rem = int(state["includedCreditsRemaining"])
-    payg_bal = int(state["paygCreditsBalance"])
-    payg_enabled = bool(state["paygEnabled"])
-    payg_cap = float(state["paygMonthlyCapUsd"])
-    payg_spent = float(state["paygSpentUsd"])
-    est_usd = round(cost * PAYG_CREDIT_RATE_USD, 4)
+    est_usd_dec = (Decimal(cost) * Decimal(str(PAYG_CREDIT_RATE_USD))).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
     bucket = ""
     unit_cost = 0.0
     with psycopg.connect(get_db_url(), connect_timeout=4) as conn:
         ensure_ops_tables(conn)
         with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT included_credits_monthly, included_credits_used,
+                       payg_credits_balance, payg_enabled,
+                       payg_monthly_cap_usd, payg_spent_usd
+                FROM eemp.tenants
+                WHERE slug = %s
+                FOR UPDATE;
+                """,
+                (norm,),
+            )
+            trow = cur.fetchone()
+            if not trow:
+                raise HTTPException(status_code=404, detail="Tenant not found.")
+            inc_rem = max(0, int(trow[0] or 0) - int(trow[1] or 0))
+            payg_bal = int(trow[2] or 0)
+            payg_enabled = bool(trow[3])
+            payg_cap = _money(trow[4])
+            payg_spent_dec = _money(trow[5])
+            payg_spent = float(payg_spent_dec)
             if inc_rem >= cost:
                 bucket = "included"
                 unit_cost = 0.0
                 cur.execute(
-                    "UPDATE eemp.tenants SET included_credits_used = included_credits_used + %s, updated_at = NOW() WHERE slug = %s;",
-                    (cost, norm),
+                    """
+                    UPDATE eemp.tenants
+                    SET included_credits_used = included_credits_used + %s, updated_at = NOW()
+                    WHERE slug = %s AND (included_credits_monthly - included_credits_used) >= %s;
+                    """,
+                    (cost, norm, cost),
                 )
+                if cur.rowcount != 1:
+                    raise HTTPException(status_code=402, detail={"code": "CREDITS_EXHAUSTED", "action": action_key})
                 inc_rem -= cost
             elif payg_bal >= cost:
                 bucket = "payg"
                 unit_cost = PAYG_CREDIT_RATE_USD
                 cur.execute(
-                    "UPDATE eemp.tenants SET payg_credits_balance = payg_credits_balance - %s, updated_at = NOW() WHERE slug = %s;",
-                    (cost, norm),
+                    """
+                    UPDATE eemp.tenants
+                    SET payg_credits_balance = payg_credits_balance - %s, updated_at = NOW()
+                    WHERE slug = %s AND payg_credits_balance >= %s;
+                    """,
+                    (cost, norm, cost),
                 )
+                if cur.rowcount != 1:
+                    raise HTTPException(status_code=402, detail={"code": "CREDITS_EXHAUSTED", "action": action_key})
                 payg_bal -= cost
-            elif payg_enabled and (payg_spent + est_usd) <= payg_cap + 1e-6:
+            elif payg_enabled and (payg_spent_dec + est_usd_dec) <= payg_cap:
                 bucket = "payg"
                 unit_cost = PAYG_CREDIT_RATE_USD
                 cur.execute(
-                    "UPDATE eemp.tenants SET payg_spent_usd = payg_spent_usd + %s, updated_at = NOW() WHERE slug = %s;",
-                    (est_usd, norm),
+                    """
+                    UPDATE eemp.tenants
+                    SET payg_spent_usd = payg_spent_usd + %s, updated_at = NOW()
+                    WHERE slug = %s AND payg_enabled = TRUE AND (payg_spent_usd + %s) <= payg_monthly_cap_usd;
+                    """,
+                    (est_usd_dec, norm, est_usd_dec),
                 )
-                payg_spent = round(payg_spent + est_usd, 2)
+                if cur.rowcount != 1:
+                    raise HTTPException(status_code=402, detail={"code": "CREDITS_EXHAUSTED", "action": action_key})
+                payg_spent = float((payg_spent_dec + est_usd_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
             else:
                 raise HTTPException(
                     status_code=402,
@@ -10259,7 +10967,7 @@ def _consume_ai_credits(
                         "includedCreditsRemaining": inc_rem,
                         "paygCreditsBalance": payg_bal,
                         "paygEnabled": payg_enabled,
-                        "paygMonthlyCapUsd": payg_cap,
+                        "paygMonthlyCapUsd": float(payg_cap),
                         "paygSpentUsd": payg_spent,
                     },
                 )
@@ -10499,13 +11207,14 @@ async def purchase_tenant_payg_topup(slug: str, request: Request):
     pack = next((p for p in PAYG_TOPUP_PACKS if p["id"] == pack_id), None)
     if pack:
         credits_qty = int(pack["credits"])
-        amount_usd = float(pack["priceUsd"])
+        amount_usd_dec = _money(pack["priceUsd"])
     else:
         try:
             credits_qty = max(20, min(100000, int(body.get("credits") or 200)))
         except (TypeError, ValueError):
             return _portal_error(400, "Invalid credit top-up quantity.")
-        amount_usd = round(credits_qty * PAYG_CREDIT_RATE_USD, 2)
+        amount_usd_dec = (Decimal(credits_qty) * Decimal(str(PAYG_CREDIT_RATE_USD))).quantize(_CENT, rounding=ROUND_HALF_UP)
+    amount_usd = _money_float(amount_usd_dec)
 
     method = _clean_str(body.get("paymentMethod"), "card_ref", 32).lower()
     if method not in VALID_PAYMENT_METHODS:
@@ -10513,7 +11222,7 @@ async def purchase_tenant_payg_topup(slug: str, request: Request):
     currency = _clean_str(body.get("currency"), "USD", 8).upper()
     if currency not in BILLING_FX_RATES:
         currency = "USD"
-    amount_local = round(amount_usd * float(BILLING_FX_RATES[currency]["rate"]), 2)
+    amount_local = _money_float((amount_usd_dec * Decimal(str(BILLING_FX_RATES[currency]["rate"]))).quantize(_CENT, rounding=ROUND_HALF_UP))
     reference_code = _clean_str(body.get("referenceCode"), "", 120)
     raw_receipt = body.get("receiptDataUrl") if isinstance(body.get("receiptDataUrl"), str) else ""
     receipt_data_url = (
@@ -10599,7 +11308,17 @@ async def purchase_tenant_payg_topup(slug: str, request: Request):
             conn.commit()
         gl_sync = None
         if auto_paid:
-            gl_sync = _sync_subscription_payment_to_gl(pay_row, submitted_by, "super_admin" if is_super else "tenant_admin", request)
+            gl_sync = _safe_cross_db_gl_sync(
+                _sync_subscription_payment_to_gl,
+                pay_code,
+                resolved,
+                submitted_by,
+                request,
+                pay_row,
+                submitted_by,
+                "super_admin" if is_super else "tenant_admin",
+                request,
+            )
         res_payload = {
             "ok": True,
             "creditsAdded": credits_qty if auto_paid else 0,
@@ -10615,7 +11334,8 @@ async def purchase_tenant_payg_topup(slug: str, request: Request):
                 t_conn.commit()
         return JSONResponse(status_code=201, content=res_payload)
     except Exception as exc:
-        return _portal_error(500, f"Failed to record PAYG top-up: {exc}")
+        ref = _log_internal_error("purchase_tenant_payg_topup", exc)
+        return _portal_error(500, f"Failed to record PAYG top-up ({ref}).")
 
 
 def _serialize_subscription_payment(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -10700,13 +11420,14 @@ async def submit_tenant_subscription_payment(slug: str, request: Request):
     notes = _clean_str(body.get("notes"), "", 500)
 
     plan_obj = next((p for p in BILLING_PLANS_CATALOG if p["id"] == tier), BILLING_PLANS_CATALOG[2])
-    amount_usd = float(plan_obj["annualTotalUsd"] if cycle == "annual" else plan_obj["monthlyPriceUsd"])
-    fx_rate = float(BILLING_FX_RATES[currency]["rate"])
-    amount_local = round(amount_usd * fx_rate, 2)
+    amount_usd_dec = _money(plan_obj["annualTotalUsd"] if cycle == "annual" else plan_obj["monthlyPriceUsd"])
+    fx_rate_dec = Decimal(str(BILLING_FX_RATES[currency]["rate"]))
+    amount_usd = _money_float(amount_usd_dec)
+    amount_local = _money_float((amount_usd_dec * fx_rate_dec).quantize(_CENT, rounding=ROUND_HALF_UP))
 
     is_super = get_verified_admin_email(request) == PLATFORM_SUPER_ADMIN_EMAIL
-    # Free tier, super-admin recording, or card_ref with a reference activates immediately; bank/wallet/receipt starts as pending_verification
-    auto_paid = tier == "free" or is_super or (method == "card_ref" and len(reference_code) >= 4)
+    # Only free tier or verified super-admin recording activates immediately; all tenant-submitted references (incl. card_ref) require review/gateway webhook
+    auto_paid = tier == "free" or is_super
     pay_status = "paid" if auto_paid else "pending_verification"
     submitted_by = (
         get_verified_admin_email(request)
@@ -10781,7 +11502,17 @@ async def submit_tenant_subscription_payment(slug: str, request: Request):
             conn.commit()
         gl_sync = None
         if auto_paid:
-            gl_sync = _sync_subscription_payment_to_gl(pay_row, submitted_by, "super_admin" if is_super else "tenant_admin", request)
+            gl_sync = _safe_cross_db_gl_sync(
+                _sync_subscription_payment_to_gl,
+                pay_code,
+                resolved,
+                submitted_by,
+                request,
+                pay_row,
+                submitted_by,
+                "super_admin" if is_super else "tenant_admin",
+                request,
+            )
         res_payload = {
             "ok": True,
             "payment": _serialize_subscription_payment(pay_row),
@@ -10795,7 +11526,8 @@ async def submit_tenant_subscription_payment(slug: str, request: Request):
                 t_conn.commit()
         return JSONResponse(status_code=201, content=res_payload)
     except Exception as exc:
-        return _portal_error(500, f"Failed to record subscription payment: {exc}")
+        ref = _log_internal_error("submit_tenant_subscription_payment", exc)
+        return _portal_error(500, f"Failed to record subscription payment ({ref}).")
 
 
 @app.patch("/api/platform/billing/payments/{payment_id}")
@@ -10890,7 +11622,17 @@ async def super_admin_verify_subscription_payment(payment_id: int, request: Requ
             conn.commit()
         gl_sync = None
         if next_status == "paid":
-            gl_sync = _sync_subscription_payment_to_gl(pay_row, admin_email, "super_admin", request)
+            gl_sync = _safe_cross_db_gl_sync(
+                _sync_subscription_payment_to_gl,
+                str(pay_row[1]),
+                str(pay_row[2]),
+                admin_email,
+                request,
+                pay_row,
+                admin_email,
+                "super_admin",
+                request,
+            )
             if unlock_info and unlock_info.get("autoUnlocked"):
                 try:
                     with connect_tenant_db(str(pay_row[2])) as t_conn:
@@ -10911,7 +11653,8 @@ async def super_admin_verify_subscription_payment(payment_id: int, request: Requ
     except HTTPException:
         raise
     except Exception as exc:
-        return _portal_error(500, f"Failed to verify payment: {exc}")
+        ref = _log_internal_error("super_admin_verify_subscription_payment", exc)
+        return _portal_error(500, f"Failed to verify payment ({ref}).")
 
 
 def _serialize_client_payment(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -11003,14 +11746,14 @@ async def create_tenant_client_payment(slug: str, request: Request):
         customer_id = actor_cid
         customer_email = actor_email
     invoice_ref = _clean_str(body.get("invoiceRef"), f"INV-{resolved[:4].upper()}", 80)
-    try:
-        amount_usd = max(0.0, float(body.get("amountUsd") or 0))
-    except (TypeError, ValueError):
-        amount_usd = 0.0
+    amount_usd_dec = _money(body.get("amountUsd"))
+    if amount_usd_dec <= _ZERO:
+        return _portal_error(400, "amountUsd must be greater than 0.")
+    amount_usd = _money_float(amount_usd_dec)
     currency = _clean_str(body.get("currency"), "USD", 8).upper()
     if currency not in BILLING_FX_RATES:
         currency = "USD"
-    amount_local = round(amount_usd * float(BILLING_FX_RATES[currency]["rate"]), 2)
+    amount_local = _money_float((amount_usd_dec * Decimal(str(BILLING_FX_RATES[currency]["rate"]))).quantize(_CENT, rounding=ROUND_HALF_UP))
     method = _clean_str(body.get("paymentMethod"), "bank_iban", 32).lower()
     if method not in VALID_PAYMENT_METHODS:
         return _portal_error(400, "Invalid payment method.")
@@ -11071,7 +11814,8 @@ async def create_tenant_client_payment(slug: str, request: Request):
         )
         return JSONResponse(status_code=201, content=res_payload)
     except Exception as exc:
-        return _portal_error(500, f"Failed to submit client payment: {exc}")
+        ref = _log_internal_error("create_tenant_client_payment", exc)
+        return _portal_error(500, f"Failed to submit client payment ({ref}).")
 
 
 @app.patch("/api/tenants/{slug}/client-payments/{payment_id}")
@@ -13004,14 +13748,14 @@ COMMS_QUICK_REPLIES = [
 # ---------------------- Abuse controls / PII redaction -----------------------
 
 _rate_buckets: dict[str, list[float]] = {}
+_rate_windows: dict[str, int] = {}
 _rate_lock = threading.Lock()
 _PII_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PII_PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d")
 
 
 def _comms_client_ip(request: Request) -> str:
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    return fwd or (request.client.host if request.client else "unknown")
+    return _extract_trusted_client_ip(request)
 
 
 def _comms_rate_ok(key: str, limit: int, window_s: int) -> bool:
@@ -13020,12 +13764,27 @@ def _comms_rate_ok(key: str, limit: int, window_s: int) -> bool:
         bucket = [t for t in _rate_buckets.get(key, []) if now - t < window_s]
         if len(bucket) >= limit:
             _rate_buckets[key] = bucket
+            _rate_windows[key] = window_s
             return False
         bucket.append(now)
         _rate_buckets[key] = bucket
+        _rate_windows[key] = window_s
         if len(_rate_buckets) > 5000:
-            for k in list(_rate_buckets)[:1000]:
+            expired_keys = [
+                k for k, ts_list in _rate_buckets.items()
+                if not ts_list or (now - ts_list[-1]) >= _rate_windows.get(k, window_s)
+            ]
+            for k in expired_keys:
                 _rate_buckets.pop(k, None)
+                _rate_windows.pop(k, None)
+            if len(_rate_buckets) > 10000:
+                victims = sorted(
+                    _rate_buckets.items(),
+                    key=lambda kv: (len(kv[1]), kv[1][-1] if kv[1] else 0.0),
+                )[:2000]
+                for k, _ in victims:
+                    _rate_buckets.pop(k, None)
+                    _rate_windows.pop(k, None)
     return True
 
 
@@ -13207,7 +13966,10 @@ def _comms_deep_link(tenant: str, ref_type: str, ref_id: str, thread_id: str = "
 
 
 def _comms_secret() -> bytes:
-    seed = os.environ.get("EEMP_COMMS_SIGNING_KEY") or os.environ.get("DATABASE_URL") or "eemp-comms"
+    seed = os.environ.get("EEMP_COMMS_SIGNING_KEY") or os.environ.get("DATABASE_URL")
+    if not seed:
+        logger.warning("EEMP_COMMS_SIGNING_KEY/DATABASE_URL unset; using ephemeral CSPRNG comms signing seed.")
+        seed = _EPHEMERAL_FALLBACK_SEED
     return hashlib.sha256(("comms-v1:" + seed).encode("utf-8")).digest()
 
 
@@ -15240,7 +16002,7 @@ def admin_auth_status(request: Request):
     return {
         "configured": True,
         "source": "postgres_session",
-        "requiredEmail": PLATFORM_SUPER_ADMIN_EMAIL,
+        "requiredEmail": verified_email or "",
         "authenticated": verified_email is not None,
         "authenticatedEmail": verified_email,
     }
@@ -15252,7 +16014,8 @@ def admin_auth_status(request: Request):
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 VALID_PORTAL_TIERS = {"free", "starter", "growth", "enterprise"}
-PBKDF2_ITERATIONS = 120_000
+PBKDF2_ITERATIONS = 600_000
+PBKDF2_LEGACY_ITERATIONS = 120_000
 PORTAL_SESSION_TTL_DAYS = 14
 DEFAULT_PORTAL_NOTIFICATIONS = {
     "emailUpdates": True,
@@ -15288,23 +16051,50 @@ def _check_super_admin_portal_block(email: str) -> JSONResponse | None:
     return None
 
 
-def _hash_pbkdf2(secret: str, salt_hex: str | None = None) -> tuple[str, str]:
+def _hash_portal_password(secret: str) -> tuple[str, str]:
+    """Hash portal user passwords with Argon2id (stored in password_hash; salt='argon2id')."""
+    return "argon2id", _auth_ph().hash(secret)
+
+
+def _portal_hash_needs_rehash(stored_hash: str) -> bool:
+    if not stored_hash or not stored_hash.startswith("$argon2"):
+        return True
+    try:
+        return bool(_auth_ph().check_needs_rehash(stored_hash))
+    except Exception:
+        return True
+
+
+def _hash_pbkdf2(secret: str, salt_hex: str | None = None, iterations: int = PBKDF2_ITERATIONS) -> tuple[str, str]:
     salt = salt_hex or secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac(
         "sha256",
         secret.encode("utf-8"),
         bytes.fromhex(salt),
-        PBKDF2_ITERATIONS,
+        iterations,
     ).hex()
-    return salt, digest
+    return salt, f"pbkdf2_sha256${iterations}${digest}"
 
 
 def _verify_pbkdf2(secret: str, salt_hex: str, expected_hash: str) -> bool:
-    if not salt_hex or not expected_hash:
+    if not expected_hash:
+        return False
+    if expected_hash.startswith("$argon2"):
+        try:
+            _auth_ph().verify(expected_hash, secret)
+            return True
+        except Exception:
+            return False
+    if not salt_hex:
         return False
     try:
-        _, computed = _hash_pbkdf2(secret, salt_hex)
-        return hmac.compare_digest(computed, expected_hash)
+        if expected_hash.startswith("pbkdf2_sha256$"):
+            _, iter_str, target_hex = expected_hash.split("$", 2)
+            iters = int(iter_str)
+            _, computed = _hash_pbkdf2(secret, salt_hex, iterations=iters)
+            return hmac.compare_digest(computed.split("$", 2)[2], target_hex)
+        _, computed = _hash_pbkdf2(secret, salt_hex, iterations=PBKDF2_LEGACY_ITERATIONS)
+        return hmac.compare_digest(computed.split("$", 2)[2], expected_hash)
     except Exception:
         return False
 
@@ -15545,7 +16335,7 @@ async def portal_auth_register(request: Request):
     prefix = re.sub(r"[^A-Z0-9]", "", tenant_slug.upper())[:4] or "EEMP"
     customer_id = f"CUST-{prefix}-{uuid.uuid4().hex[:6].upper()}"
 
-    salt_hex, pw_hash = _hash_pbkdf2(password)
+    salt_hex, pw_hash = _hash_portal_password(password)
     user_id = f"pu_{uuid.uuid4().hex[:16]}"
 
     try:
@@ -15683,15 +16473,27 @@ async def portal_auth_login(request: Request):
                                 403,
                                 "This portal account has been suspended. Contact your administrator. / تم تعليق هذا الحساب.",
                             )
-                        cur.execute(
-                            f"""
-                            UPDATE eemp.portal_users
-                            SET last_login_at = NOW(), updated_at = NOW()
-                            WHERE id = %s
-                            RETURNING {PORTAL_USER_SELECT_COLS};
-                            """,
-                            (row[0],),
-                        )
+                        if _portal_hash_needs_rehash(str(row[13] or "")):
+                            new_salt, new_hash = _hash_portal_password(password)
+                            cur.execute(
+                                f"""
+                                UPDATE eemp.portal_users
+                                SET password_hash = %s, salt = %s, last_login_at = NOW(), updated_at = NOW()
+                                WHERE id = %s
+                                RETURNING {PORTAL_USER_SELECT_COLS};
+                                """,
+                                (new_hash, new_salt, row[0]),
+                            )
+                        else:
+                            cur.execute(
+                                f"""
+                                UPDATE eemp.portal_users
+                                SET last_login_at = NOW(), updated_at = NOW()
+                                WHERE id = %s
+                                RETURNING {PORTAL_USER_SELECT_COLS};
+                                """,
+                                (row[0],),
+                            )
                         updated_row = cur.fetchone() or row
                     token = _create_portal_session(conn, updated_row[0], updated_row[1])
                     conn.commit()
@@ -15722,6 +16524,8 @@ async def portal_auth_reset_lookup(request: Request):
     if super_admin_block is not None:
         return super_admin_block
 
+    _comms_rate_guard(f"portal_reset_lookup_ip:{_comms_client_ip(request)}", 5, 900)
+    _comms_rate_guard(f"portal_reset_lookup_email:{email}", 3, 900)
     explicit_tenant = _resolve_portal_request_tenant(request, body, require_explicit=False)
     candidate_slugs = [explicit_tenant] if explicit_tenant else _list_registered_tenant_slugs()
 
@@ -15754,10 +16558,11 @@ async def portal_auth_reset_lookup(request: Request):
                     }
             except Exception:
                 continue
-        return _portal_error(
-            404,
-            "No client portal account found for this email address. / لا يوجد حساب مسجّل بهذا البريد الإلكتروني.",
-        )
+        return {
+            "tenantSlug": explicit_tenant or "",
+            "securityQuestion": "What was the name of your first company or school?",
+            "hasAdminRecoveryCode": True,
+        }
     except HTTPException:
         raise
     except Exception as exc:
@@ -15775,9 +16580,11 @@ async def portal_auth_request_reset_code(request: Request):
     if super_admin_block is not None:
         return super_admin_block
 
+    _comms_rate_guard(f"portal_reset_ip:{_comms_client_ip(request)}", 5, 900)
+    _comms_rate_guard(f"portal_reset_email:{email}", 3, 900)
     explicit_tenant = _resolve_portal_request_tenant(request, body, require_explicit=False)
     candidate_slugs = [explicit_tenant] if explicit_tenant else _list_registered_tenant_slugs()
-    raw_code = f"RST-{secrets.token_hex(3).upper()}"
+    raw_code = f"RST-{secrets.token_hex(16).upper()}"
     code_hash = _hash_salted_pair(raw_code)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
 
@@ -15801,16 +16608,17 @@ async def portal_auth_request_reset_code(request: Request):
                     row = cur.fetchone()
                 if row:
                     conn.commit()
-                    return {
-                        "ok": True,
-                        "tenantSlug": row[1],
-                        "resetCode": raw_code,
-                        "expiresAt": expires_at.isoformat(),
-                        "message": "A 15-minute self-service reset code has been generated. / تم إنشاء رمز إعادة تعيين صالح لمدة 15 دقيقة.",
-                    }
+                    break
         except Exception:
             continue
-    return _portal_error(404, "No portal account found for this email. / لا يوجد حساب مسجّل بهذا البريد.")
+    return {
+        "ok": True,
+        "message": (
+            "If a portal account matches this email, a 15-minute password reset request has been registered. "
+            "Obtain your reset code via your verified delivery channel or workspace administrator. / "
+            "إذا كان البريد مسجلاً، فقد تم تسجيل طلب إعادة التعيين لمدة 15 دقيقة. يرجى الحصول على الرمز عبر قناتك الموثّقة أو مسؤول مساحة العمل."
+        ),
+    }
 
 
 @app.post("/api/portal-auth/reset-confirm")
@@ -15832,6 +16640,9 @@ async def portal_auth_reset_confirm(request: Request):
     super_admin_block = _check_super_admin_portal_block(email)
     if super_admin_block is not None:
         return super_admin_block
+
+    _comms_rate_guard(f"portal_reset_confirm_ip:{_comms_client_ip(request)}", 5, 900)
+    _comms_rate_guard(f"portal_reset_confirm_email:{email}", 5, 900)
 
     pw_err = _validate_password_strength(new_password)
     if pw_err:
@@ -15896,7 +16707,7 @@ async def portal_auth_reset_confirm(request: Request):
                                 "Security answer or recovery code did not match. / إجابة الأمان أو رمز الاسترداد غير صحيحة.",
                             )
 
-                        new_salt, new_hash = _hash_pbkdf2(new_password)
+                        new_salt, new_hash = _hash_portal_password(new_password)
                         cur.execute(
                             f"""
                             UPDATE eemp.portal_users
@@ -16085,7 +16896,7 @@ async def portal_auth_change_password(request: Request):
                     401,
                     "Current password is incorrect. / كلمة المرور الحالية غير صحيحة.",
                 )
-            new_salt, new_hash = _hash_pbkdf2(new_password)
+            new_salt, new_hash = _hash_portal_password(new_password)
             with conn.cursor() as cur:
                 cur.execute(
                     f"""
@@ -16351,33 +17162,8 @@ class _SiteMetaParser(HTMLParser):
 
 
 def _validate_public_http_url(raw_url: str) -> str:
-    url = raw_url.strip()
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise HTTPException(status_code=400, detail="Valid http:// or https:// URL is required")
-    hostname = parsed.hostname.strip().lower()
-    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
-        raise HTTPException(status_code=400, detail="Private or local hosts cannot be inspected")
-    try:
-        addr_infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror:
-        return url
-    for info in addr_infos:
-        ip_str = info[4][0]
-        try:
-            ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_multicast
-                or ip_obj.is_reserved
-                or ip_obj.is_unspecified
-            ):
-                raise HTTPException(status_code=400, detail="Private or loopback IP addresses cannot be inspected")
-        except ValueError:
-            continue
-    return url
+    validated, _, _, _ = _resolve_and_validate_public_url(raw_url, allow_http=True)
+    return validated
 
 
 class _SafePublicRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -16441,11 +17227,14 @@ async def inspect_site(request: Request):
 
     try:
         try:
-            opener = urllib.request.build_opener(
-                _SafePublicRedirectHandler(),
-                urllib.request.HTTPSHandler(context=ssl_ctx),
-            )
-            with opener.open(req, timeout=6) as resp:
+            with _safe_public_urlopen(
+                req,
+                timeout=6,
+                allow_http=True,
+                allow_redirects=True,
+                max_redirects=3,
+                ssl_context=ssl_ctx,
+            ) as resp:
                 http_status = int(getattr(resp, "status", 200))
                 reachable = 200 <= http_status < 400
                 content_type = (resp.headers.get("Content-Type") or "").lower()
@@ -17926,6 +18715,18 @@ async def ai_concierge_chat(request: Request):
     followups_grounded, actions_grounded = _eemp_grounded_chips(envelope, voice_accent)
     confirmation_gate = _detect_eemp_confirmation_gate(txt, is_ar, envelope)
 
+    # Rate limits, multimodal caps & privacy gating for AI concierge chat
+    client_ip = _comms_client_ip(request)
+    is_visitor = envelope["actorType"] == "visitor"
+    raw_attachments = b.get("attachments") if isinstance(b.get("attachments"), list) else []
+    if is_visitor:
+        _comms_rate_guard(f"ai_concierge_visitor_10m:{client_ip}", 6, 600)
+        _comms_rate_guard(f"ai_concierge_visitor_24h:{client_ip}", 20, 86400)
+        if raw_attachments:
+            raise HTTPException(status_code=401, detail="Sign in to attach images or PDFs for AI analysis.")
+    else:
+        _comms_rate_guard(f"ai_concierge_auth:{envelope.get('actorEmail') or client_ip}", 30, 600)
+
     # Hard Privacy Gate: Super Admin is STRICTLY aggregate-only (never expose <slug> end-client PII/briefs/creatives!)
     if envelope["actorType"] == "platform_super_admin":
         if _EEMP_PII_PROBE_RE.search(txt or "") or active_sub == "super_admin_oversight" or teacher_mode:
@@ -17940,10 +18741,9 @@ async def ai_concierge_chat(request: Request):
     agency_name_ar = envelope.get("agencyNameAr") or envelope["workspaceLabel"]
     agency_name_en = envelope.get("agencyNameEn") or envelope["workspaceLabel"]
     tenant_name = agency_name_ar if is_ar else agency_name_en
-    is_visitor = envelope["actorType"] == "visitor"
     live_db_context = (
         ""
-        if envelope["actorType"] == "platform_super_admin"
+        if (envelope["actorType"] == "platform_super_admin" or is_visitor)
         else _load_concierge_tenant_context(
             tenant_slug,
             agency_name_en,
@@ -17951,8 +18751,8 @@ async def ai_concierge_chat(request: Request):
         )
     )
     accent_style = _CONCIERGE_ACCENT_STYLES[voice_accent]["chat_hint"]
-    if slang_hint:
-        accent_style = f"{accent_style} {slang_hint}"
+    # Do not interpolate arbitrary client-supplied slang_hint text into the system prompt (prompt-injection guardrail).
+    _ = slang_hint
 
     provider_rule = (
         f"- **INDEPENDENT AGENCY IDENTITY (`{tenant_slug}`)**: You ARE the dedicated AI Customer Care & Teacher Assistant for **{agency_name_en} ({agency_name_ar})**. Present yourself exclusively as **{agency_name_en} / {agency_name_ar}** (NEVER greet visitors as generic EEMP platform support, NEVER mention unrelated agencies, and NEVER expose the word `tenant` or `tenanthome`)."
@@ -17986,10 +18786,12 @@ async def ai_concierge_chat(request: Request):
 6. Return ONLY valid JSON with keys: `reply`, `speechFriendlyReply`, `primarySubagent`, `consultingSubagents`, `reasoningSummary`, `confidenceNote`, `suggestedActions`, `followUpChips`."""
 
     contents: list[dict[str, Any]] = []
-    for turn in raw_history[-12:]:
+    history_slice = raw_history[-4:] if is_visitor else raw_history[-12:]
+    history_char_cap = 800 if is_visitor else 1800
+    for turn in history_slice:
         if not isinstance(turn, dict):
             continue
-        t_text = _clean_str(turn.get("text") or turn.get("content"), "", 1800)
+        t_text = _clean_str(turn.get("text") or turn.get("content"), "", history_char_cap)
         if not t_text:
             continue
         t_role = "model" if turn.get("role") in ("assistant", "model") else "user"
@@ -18017,18 +18819,18 @@ async def ai_concierge_chat(request: Request):
             }
         )
 
-    # Attach optional base64 images/PDFs for multimodal analysis
-    raw_attachments = b.get("attachments") if isinstance(b.get("attachments"), list) else []
-    for att in raw_attachments[:3]:
-        if not isinstance(att, dict):
-            continue
-        data_url = str(att.get("dataUrl") or "")
-        match = re.match(r"^data:([a-zA-Z0-9/+.-]+);base64,(.+)$", data_url, flags=re.DOTALL)
-        if match:
-            mime_type = match.group(1)
-            b64_data = match.group(2).strip()
-            if mime_type in ("image/jpeg", "image/png", "image/webp", "application/pdf") and len(b64_data) < 6_000_000:
-                current_parts.append({"inlineData": {"mimeType": mime_type, "data": b64_data}})
+    # Attach optional base64 images/PDFs for authenticated multimodal analysis (strictly capped)
+    if not is_visitor:
+        for att in raw_attachments[:2]:
+            if not isinstance(att, dict):
+                continue
+            data_url = str(att.get("dataUrl") or "")
+            match = re.match(r"^data:([a-zA-Z0-9/+.-]+);base64,(.+)$", data_url, flags=re.DOTALL)
+            if match:
+                mime_type = match.group(1)
+                b64_data = match.group(2).strip()
+                if mime_type in ("image/jpeg", "image/png", "image/webp", "application/pdf") and len(b64_data) < 2_500_000:
+                    current_parts.append({"inlineData": {"mimeType": mime_type, "data": b64_data}})
 
     if contents and contents[-1]["role"] == "user":
         contents[-1]["parts"].extend(current_parts)
@@ -19687,60 +20489,10 @@ def _mask_webhook_secret(secret: str) -> str:
     return f"whsec_••••••••{s[-4:]}"
 
 
-def _is_forbidden_ip_obj(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    )
-
-
 def _validate_webhook_target_url(raw_url: str) -> str:
-    cleaned = (raw_url or "").strip()
-    if not cleaned or len(cleaned) > 512:
-        raise HTTPException(status_code=400, detail="Valid webhook URL is required (max 512 chars).")
-    parsed = urlparse(cleaned)
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("https", "http"):
-        raise HTTPException(status_code=400, detail="Webhook URL must use https:// (or public http://).")
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
-        raise HTTPException(status_code=400, detail="Webhook URL must include a valid hostname.")
-    if host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0", "::1") or host.endswith(
-        (".localhost", ".local", ".internal", ".home.arpa")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="SSRF guardrail: localhost and private/internal webhook targets are rejected.",
-        )
-    try:
-        ip_lit = ipaddress.ip_address(host)
-        if _is_forbidden_ip_obj(ip_lit):
-            raise HTTPException(
-                status_code=400,
-                detail="SSRF guardrail: private, loopback, or link-local IP webhook targets are rejected.",
-            )
-    except ValueError:
-        # Hostname — resolve DNS and block any private/loopback/metadata resolution
-        try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-        except socket.gaierror:
-            infos = []
-        for info in infos:
-            addr = str(info[4][0]).split("%", 1)[0]
-            try:
-                resolved_ip = ipaddress.ip_address(addr)
-                if _is_forbidden_ip_obj(resolved_ip):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="SSRF guardrail: webhook hostname resolves to a private or loopback IP.",
-                    )
-            except ValueError:
-                continue
-    return cleaned
+    allow_http = os.environ.get("EEMP_ALLOW_HTTP_WEBHOOKS", "false").strip().lower() == "true"
+    validated, _, _, _ = _resolve_and_validate_public_url(raw_url, allow_http=allow_http, max_len=512)
+    return validated
 
 
 def _dispatch_signed_webhook(
@@ -19773,11 +20525,15 @@ def _dispatch_signed_webhook(
         method="POST",
     )
     t0 = time.monotonic()
+    allow_http = os.environ.get("EEMP_ALLOW_HTTP_WEBHOOKS", "false").strip().lower() == "true"
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _safe_public_urlopen(req, timeout=8, allow_http=allow_http, allow_redirects=False) as resp:
             code = int(getattr(resp, "status", 200) or 200)
             latency_ms = int((time.monotonic() - t0) * 1000)
             return code, latency_ms, "", 200 <= code < 300
+    except HTTPException as exc:
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return None, latency_ms, str(exc.detail)[:300], False
     except urllib.error.HTTPError as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
         return int(exc.code), latency_ms, f"HTTP {exc.code}: {exc.reason}", False
@@ -20439,20 +21195,29 @@ async def verify_workspace_custom_domain(slug: str, request: Request):
                 raise HTTPException(status_code=404, detail="Workspace not found")
             custom_domain = _normalize_custom_domain(row[0])
             subdomain = row[1] or f"{resolved}.{prod_domain}"
+            if custom_domain:
+                cur.execute(
+                    "SELECT slug FROM eemp.tenants WHERE LOWER(custom_domain) = %s AND slug <> %s LIMIT 1;",
+                    (custom_domain.lower(), resolved),
+                )
+                if cur.fetchone():
+                    raise HTTPException(status_code=409, detail=f"Domain {custom_domain} is already claimed by another workspace.")
             resolved_ips: list[str] = []
             txt_matched = False
             expected_txt = _workspace_domain_verification_token(resolved, custom_domain or subdomain)
             if not custom_domain:
                 dns_status = "verified"
+                txt_matched = True
                 note = f"Subdomain {subdomain} is active."
             else:
                 try:
-                    infos = socket.getaddrinfo(custom_domain, 443, proto=socket.IPPROTO_TCP)
+                    infos = await asyncio.to_thread(socket.getaddrinfo, custom_domain, 443, 0, socket.SOCK_STREAM)
                     resolved_ips = sorted({str(info[4][0]) for info in infos})
                 except Exception:
                     resolved_ips = []
                 try:
-                    proc = subprocess.run(
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
                         ["dig", "+short", "TXT", f"_eemp-verify.{custom_domain}"],
                         capture_output=True,
                         text=True,
@@ -20464,15 +21229,18 @@ async def verify_workspace_custom_domain(slug: str, request: Request):
                 except Exception:
                     txt_matched = False
 
-                if resolved_ips or txt_matched:
+                if txt_matched:
                     dns_status = "verified"
                     note = (
-                        f"DNS verified for {custom_domain} ({', '.join(resolved_ips[:3]) or 'TXT matched'}). "
+                        f"Ownership TXT record verified for {custom_domain}. "
                         "SSL certificate provisioning is pending manual Nginx/Certbot reload."
                     )
                 else:
                     dns_status = "pending_dns"
-                    note = f"Pending DNS propagation for {custom_domain}. Configure CNAME to {prod_domain} or TXT record."
+                    note = (
+                        f"Ownership TXT record not found yet for _eemp-verify.{custom_domain}. "
+                        f"Configure TXT value '{expected_txt}' to verify domain ownership."
+                    )
             cur.execute(
                 "UPDATE eemp.tenants SET dns_status = %s, updated_at = NOW() WHERE slug = %s;",
                 (dns_status, resolved),
@@ -21259,24 +22027,29 @@ async def submit_workspace_ai_payment_proof(slug: str, request: Request):
     pack = next((p for p in PAYG_TOPUP_PACKS if p["id"] == pack_id), None)
     if pack:
         credits_requested = int(pack["credits"])
-        amount_usd = float(pack["priceUsd"])
+        amount_usd_dec = _money(pack["priceUsd"])
     else:
         try:
-            amount_usd = round(float(body.get("amountUsd") or 0), 2)
-        except (TypeError, ValueError):
+            amount_usd_dec = Decimal(str(body.get("amountUsd") or "0")).quantize(_CENT, rounding=ROUND_HALF_UP)
+        except (InvalidOperation, TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Valid amountUsd is required.")
-        if amount_usd <= 0 or amount_usd > 50000:
+        if amount_usd_dec <= _ZERO or amount_usd_dec > Decimal("50000.00"):
             raise HTTPException(status_code=400, detail="amountUsd must be between $1 and $50,000.")
         raw_cr = body.get("creditsRequested")
         try:
-            credits_requested = int(raw_cr) if raw_cr else max(20, int(round(amount_usd / EEMP_CREDIT_UNIT_PRICE_USD)))
+            credits_requested = int(raw_cr) if raw_cr else max(
+                20, int((amount_usd_dec / Decimal(str(EEMP_CREDIT_UNIT_PRICE_USD))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            )
         except (TypeError, ValueError):
-            credits_requested = max(20, int(round(amount_usd / EEMP_CREDIT_UNIT_PRICE_USD)))
+            credits_requested = max(
+                20, int((amount_usd_dec / Decimal(str(EEMP_CREDIT_UNIT_PRICE_USD))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            )
+    amount_usd = _money_float(amount_usd_dec)
 
     currency = _clean_str(body.get("currency"), "USD", 8).upper()
     if currency not in BILLING_FX_RATES:
         currency = "USD"
-    amount_local = round(amount_usd * float(BILLING_FX_RATES[currency]["rate"]), 2)
+    amount_local = _money_float((amount_usd_dec * Decimal(str(BILLING_FX_RATES[currency]["rate"]))).quantize(_CENT, rounding=ROUND_HALF_UP))
     reference_code = _clean_str(body.get("referenceCode"), "", 120)
     if len(reference_code) < 3:
         raise HTTPException(status_code=400, detail="Transaction reference code is required (min 3 characters).")
@@ -21516,7 +22289,8 @@ async def super_admin_review_ai_payment_submission(submission_id: int, request: 
                         "totalCredited": int(b_row[2] or 0),
                         "isUnlocked": bool(b_row[3]),
                     }
-                unlock_info = _auto_unlock_tenant_on_payment(cur, agency_slug, _money(row[4]), datetime.now(timezone.utc))
+                if credits_req <= 0:
+                    unlock_info = _auto_unlock_tenant_on_payment(cur, agency_slug, _money(row[4]), datetime.now(timezone.utc))
         conn.commit()
         _record_governance_audit(
             conn,
@@ -21531,7 +22305,17 @@ async def super_admin_review_ai_payment_submission(submission_id: int, request: 
         )
     gl_sync = None
     if decision == "approved":
-        gl_sync = _sync_ai_credit_approval_to_gl(row, admin_email, "super_admin", request)
+        gl_sync = _safe_cross_db_gl_sync(
+            _sync_ai_credit_approval_to_gl,
+            str(row[1]),
+            agency_slug,
+            admin_email,
+            request,
+            row,
+            admin_email,
+            "super_admin",
+            request,
+        )
     try:
         with connect_tenant_db(agency_slug) as t_conn:
             _record_governance_audit(
@@ -21729,7 +22513,12 @@ async def super_admin_settle_tenant_billing(request: Request):
         policy = _evaluate_tenant_billing_cycle(conn, target_slug, now_utc=now_utc, actor_email=admin_email, request=request, include_client_count=True)
         conn.commit()
 
-    gl_sync = _sync_billing_settlement_to_gl(
+    gl_sync = _safe_cross_db_gl_sync(
+        _sync_billing_settlement_to_gl,
+        ref_code,
+        target_slug,
+        admin_email,
+        request,
         ref_code,
         target_slug,
         amount,
@@ -21848,13 +22637,23 @@ async def direct_provider_client_url_intake(request: Request):
             headers={"User-Agent": "EEMP-DirectProvider-Audit/1.0"},
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            http_status = int(getattr(resp, "status", 200) or 200)
-            reachable = 200 <= http_status < 400
-            chunk = resp.read(24000).decode("utf-8", errors="ignore")
-            m_title = re.search(r"<title[^>]*>(.*?)</title>", chunk, flags=re.IGNORECASE | re.DOTALL)
-            if m_title:
-                page_title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:140]
+        def _fetch_intake():
+            with _safe_public_urlopen(
+                req,
+                timeout=6,
+                allow_http=True,
+                allow_redirects=True,
+                max_redirects=3,
+            ) as resp:
+                st = int(getattr(resp, "status", 200) or 200)
+                chk = resp.read(24000).decode("utf-8", errors="ignore")
+                return st, chk
+
+        http_status, chunk = await asyncio.to_thread(_fetch_intake)
+        reachable = 200 <= http_status < 400
+        m_title = re.search(r"<title[^>]*>(.*?)</title>", chunk, flags=re.IGNORECASE | re.DOTALL)
+        if m_title:
+            page_title = re.sub(r"\s+", " ", m_title.group(1)).strip()[:140]
     except Exception:
         reachable = False
     latency_ms = int((time.monotonic() - t0) * 1000)
